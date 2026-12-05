@@ -10,9 +10,12 @@ otherwise, following `CLAUDE.md`'s **Before opening a PR**.
 Pointing a general-purpose agent at a laptop checkout gives results that vary from
 person to person and session to session. Each session has a different setup, nobody
 can see what the agent did, and there's no safe way to let the agent work without
-prompting. Keelson fixes the base instead of the prompt. Each feature gets an
-identical, preloaded, isolated instance with its own test environment, a permission
-gate, and a log of everything the agent did.
+prompting. Across a whole project, those differences add up, and no two features
+are built quite the same way. Keelson fixes the base instead of the prompt. A
+project adopts it once, and from then on each feature gets an identical, preloaded,
+isolated instance built from the project's manifest, with its own test environment,
+a permission gate, and a log of everything the agent did. The whole project is built
+to one standard, one feature at a time.
 
 ## 2. Goals
 
@@ -21,14 +24,14 @@ gate, and a log of everything the agent did.
 2. **Show an approach to AI built on infrastructure you can trust, not vibe coding**:
    guardrails, evals, a threat model, measured results, and decisions recorded with
    their reasons.
-3. **Others can adopt it.** It runs on local Docker with no cloud account. App facts
+3. **Others can adopt it.** It runs on local Docker with no cloud account. Project facts
    live in a manifest, and the quickstart works on a public sample app.
 4. **A small team can share a baseline**: a pinned team config, so every member's
    instances are identical.
 
 ## 3. Constraints (apply to every step)
 
-- The rules in `CLAUDE.md`: no app facts in core, gates fail closed, disposable
+- The rules in `CLAUDE.md`: no project facts in core, gates fail closed, disposable
   instances, no secrets at rest, outward actions gated, measure first.
 - **Four seams, decided now so later goals don't force a rewrite.** Each is a field
   or a choice, not an abstraction layer:
@@ -92,7 +95,7 @@ gate, and a log of everything the agent did.
 ### Phase 3: Trust layer
 
 - [ ] **3.1 Policy file and gate.** A `PreToolUse` hook checks each action against
-  the app's policy. Every decision (allow, deny or ask) is logged with its reason.
+  the project's policy. Every decision (allow, deny or ask) is logged with its reason.
   The hook fails closed. Set a latency budget for the hook, since it runs on every
   tool call, and measure it in CI (D7).
 - [ ] **3.2 Work without prompts, but only inside the gate.** Prompt-free mode is
@@ -110,7 +113,7 @@ gate, and a log of everything the agent did.
 
 - [ ] **4.1 User store** kept outside instances, with three kinds kept apart:
   preferences (structured), learned memory (one user) and project knowledge (lives
-  in the app's repo).
+  in the project's repo).
 - [ ] **4.2 Load at `up`, save back before `down`.** Memory written during a session
   is reviewed before it's kept.
 - [ ] **4.3 Turn preferences into enforcement.** Structured preferences become hooks
@@ -192,7 +195,7 @@ gate, and a log of everything the agent did.
 - **S6 Token savers inside sessions.** Only where the event log shows waste that the
   harness-level controls in Phase 6 don't fix. Design them from Keelson's own
   measurements.
-- **S7 More integrations** (design tools, chat), added to an app's manifest as MCP
+- **S7 More integrations** (design tools, chat), added to a project's manifest as MCP
   servers behind the gate.
 
 ## 6. Decisions

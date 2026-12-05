@@ -1,15 +1,17 @@
 # Keelson
 
-A harness that creates disposable, fully preloaded instances for AI coding agents,
-each with its own test environment, permission gate, user memory and event log. See
+A harness that a project adopts once, so every feature in it is built the same way:
+each feature gets a disposable, fully preloaded instance built from the project's
+manifest, with its own test environment, permission gate, user memory and event
+log. See
 `README.md` for the pitch and `docs/plans/keelson-v1.md` for the plan, which is the
 current source of work.
 
 ## Layout (planned; update as it lands)
 
 - `docs/plans/`: multi-PR plans, each with phases, decisions and a progress log.
-- `docs/manifest.md`: the per-app manifest (`keelson.yaml`). **Its fields are the
-  contract** between Keelson and every app it runs.
+- `docs/manifest.md`: the per-project manifest (`keelson.yaml`). **Its fields are the
+  contract** between Keelson and every project it runs.
 - `docs/threat-model.md`: what the trust layer defends against, and which phase
   delivers each defence.
 - `src/`: TypeScript, run directly by Node 26 (`.nvmrc`), which strips the types.
@@ -29,8 +31,9 @@ current source of work.
 
 ## Rules
 
-1. **No app facts in Keelson's core.** Repo names, ports, commands and seed steps
-   belong in an app's manifest. If core needs a fact, add a manifest field first and
+1. **No project facts in Keelson's core.** Repo names, ports, commands and seed steps
+   belong in a project's manifest. (A project is one repository that adopts Keelson;
+   the app is the software it builds. See `docs/manifest.md`.) If core needs a fact, add a manifest field first and
    document it in `docs/manifest.md`.
 2. **Gates fail closed.** If the policy can't be read or a decision can't be made, the
    action is refused and the refusal is logged.

@@ -1,30 +1,56 @@
 # Keelson
 
-**Reproducible, guarded workspaces for AI coding agents.**
+**The foundation for building software with AI agents, from the first commit to the
+finished project.**
 
 *A keelson is the beam fastened along a ship's keel to stiffen the hull. Keelson is
 the structure underneath your agents.* Pronounced "KEL-sun".
 
-> Status: **planning**. Nothing runs yet. The plan is in
-> [docs/plans/keelson-v1.md](docs/plans/keelson-v1.md).
+> Status: **planning**. No instances run yet. What exists so far: the
+> [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a
+> draft [manifest](docs/manifest.md), and the checks and tests that guard this repo.
+> Results from real instances will be added here once Phase 1 runs.
 
-## What it is
+AI agents can build a feature in an afternoon. Building a whole project with them is
+harder. Every session starts from a different setup, nobody can see what the agent
+did, and quality varies from one feature to the next. Keelson is the infrastructure
+that keeps every feature to the same standard.
 
-Keelson creates disposable instances. Each one is a workspace for building a single
-feature, and it comes ready to use:
+You add it to a project once. From then on, every feature is built in an identical,
+preloaded instance with the same workflows, guardrails and checks. That works for one
+person now, and for a whole team once shared team baselines arrive (Phase 7 of the
+plan).
+
+## The stack
+
+Keelson and [agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) are
+companion projects by the same author, designed and maintained together. The kit holds
+the workflows, and Keelson runs them.
+
+| Layer | What it holds | Where it lives |
+|---|---|---|
+| **Workflows** | How work gets done: pick the next item, build it test-first, review it, ship it, record what was learned | [agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) |
+| **Runtime** | Where work happens: preloaded instances, test environments, the permission gate, memory, the event log | Keelson |
+| **Project facts** | What's specific to one project: commands, services, policy | The project's own repo: `keelson.yaml` for Keelson, `.claude/project-profile.md` for the kit's workflows |
+
+Each layer is versioned and tested on its own. The workflows improve through use:
+lessons from each project flow back into the kit. Keelson installs whichever plugins a
+project's manifest lists, normally the kit, and the kit doesn't depend on Keelson.
+
+## What every instance comes with
 
 - **The app is already installed**: its code, dependencies and toolchain.
 - **The agent is already set up**: skills, hooks, rules and integrations (MCP
   servers), all pinned to versions.
-- **Each instance has its own test environment**: a database, services and a preview
-  URL. Agents and people test there, not on a laptop.
-- **There's a permission gate.** Agents can work without prompting inside the
-  instance, because the instance is isolated and disposable, its credentials are
-  scoped, and every action that reaches outside it is checked against a policy.
-- **Memory and preferences follow the user from instance to instance.** Structured
-  preferences are enforced as hooks, not just remembered.
-- **Every instance writes an event log**: tool calls, gate decisions, tokens, cost and
-  outcomes. Usage reports, budgets and model recommendations are built from it.
+- **Its own test environment**: a database, services and a preview URL. Agents and
+  people test there, not on a laptop.
+- **A permission gate.** Agents can work without prompting inside the instance,
+  because the instance is isolated and disposable, its credentials are scoped, and
+  every action that reaches outside it is checked against a policy.
+- **Memory and preferences that follow the user** from instance to instance.
+  Structured preferences are enforced as hooks, not just remembered.
+- **An event log**: tool calls, gate decisions, tokens, cost and outcomes. Usage
+  reports, budgets and model recommendations are built from it.
 
 ## Principles
 
@@ -34,14 +60,30 @@ feature, and it comes ready to use:
    becomes a hook or a policy, not a sentence in a prompt.
 3. **Instances are disposable; nothing important lives only in one.**
 4. **Measure before optimizing.** Cost and quality claims come from the event log.
-5. **The app supplies its facts; Keelson supplies the workflow.** Every
-   app-specific detail lives in that app's manifest.
+5. **The project supplies its facts; the kit and Keelson supply everything else.**
+   Every project-specific detail lives in that project's own repo: the manifest for
+   Keelson, the profile for the kit's workflows.
 
-## How it relates to agent-skills-kit
+## Development
 
-[agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) holds reusable
-Claude Code workflows as plugins. Keelson is the runtime that installs those plugins
-into every instance. The kit doesn't depend on Keelson.
+**Built with:** TypeScript on Node 26, run directly without a build step; TypeScript 7
+for type checking; Node's built-in test runner; Bash and ShellCheck for repo scripts;
+GitHub Actions for CI. Instances will run Claude Code on Docker, with AWS as a second
+backend later (see the plan).
+
+There's nothing to install and run yet. A quickstart arrives with Phase 1, built
+around a public sample project (plan step 1.6). To work on Keelson itself:
+
+```sh
+npm ci                     # the pinned toolchain
+scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the checks
+scripts/check.sh           # everything CI runs, plus the private-name scan
+```
+
+You need Node 26, git, and ShellCheck. The private-name scan reads a gitignored
+`.forbidden-terms` file, one name per line, listing anything that must never be
+published. It fails closed, so create the file with at least one term before running
+the checks. [`CLAUDE.md`](CLAUDE.md) has the rules every change follows.
 
 ## License
 

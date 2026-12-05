@@ -10,7 +10,7 @@ export interface RunResult {
 }
 
 export const USAGE = `keelson ${pkg.version}
-Reproducible, guarded workspaces for AI coding agents.
+${pkg.description}
 
 Usage:
   keelson --version   Print the version
