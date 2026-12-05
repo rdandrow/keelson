@@ -23,6 +23,10 @@ plan).
 
 ## The stack
 
+Keelson and [agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) are
+companion projects by the same author, designed and maintained together. The kit holds
+the workflows, and Keelson runs them.
+
 | Layer | What it holds | Where it lives |
 |---|---|---|
 | **Workflows** | How work gets done: pick the next item, build it test-first, review it, ship it, record what was learned | [agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) |
@@ -59,6 +63,27 @@ project's manifest lists, normally the kit, and the kit doesn't depend on Keelso
 5. **The project supplies its facts; the kit and Keelson supply everything else.**
    Every project-specific detail lives in that project's own repo: the manifest for
    Keelson, the profile for the kit's workflows.
+
+## Development
+
+**Built with:** TypeScript on Node 26, run directly without a build step; TypeScript 7
+for type checking; Node's built-in test runner; Bash and ShellCheck for repo scripts;
+GitHub Actions for CI. Instances will run Claude Code on Docker, with AWS as a second
+backend later (see the plan).
+
+There's nothing to install and run yet. A quickstart arrives with Phase 1, built
+around a public sample project (plan step 1.6). To work on Keelson itself:
+
+```sh
+npm ci                     # the pinned toolchain
+scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the checks
+scripts/check.sh           # everything CI runs, plus the private-name scan
+```
+
+You need Node 26, git, and ShellCheck. The private-name scan reads a gitignored
+`.forbidden-terms` file, one name per line, listing anything that must never be
+published. It fails closed, so create the file with at least one term before running
+the checks. [`CLAUDE.md`](CLAUDE.md) has the rules every change follows.
 
 ## License
 
