@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# pre-push: refuse to publish anything that names a private repo, employer or person,
+# and any commit scripts/check.sh rejects. Installed by scripts/install-hooks.sh.
+#
+# Git passes one line per ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
+# For each ref, this scans with scripts/scan-terms.sh:
+#   - the ref names (a branch or tag name is published too)
+#   - an annotated tag's message
+#   - every commit not already on any remote (and not the ref's old remote tip): its
+#     message, its file names (renames included), and the lines it ADDS (merges
+#     against their first parent, binary-flagged files as text). Removed lines aren't
+#     scanned, so a commit that deletes a leaked term can be pushed. Each commit is
+#     scanned once, even when several refs share it.
+# Then it runs scripts/check.sh on each pushed tip, in a temporary checkout of exactly
+# that commit, so uncommitted or untracked files can't change the result.
+#
+# Never bypass it with `git push --no-verify`. If it blocks a push, fix the commit
+# (amend or rebase before pushing), don't skip the check.
+set -uo pipefail
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+scan=$root/scripts/scan-terms.sh
+zero=0000000000000000000000000000000000000000
+new_mark=$(printf '\036')   # marks added lines; a content line can't be mistaken for a header
+
+failed=0
+note() { echo "✘ pre-push: $*" >&2; }
+
+# scan_stdin <label>: scan stdin; record a match (1) or an unscannable input (2).
+# Feed it by redirection, never a pipe: at the end of a pipe it runs in a subshell
+# and failed=1 would be lost.
+scan_stdin() {
+	"$scan" - --label "$1"
+	case $? in
+		0) ;;
+		1) failed=1 ;;
+		*) note "couldn't scan $1 (see above); refusing to push unscanned content"; failed=1 ;;
+	esac
+}
+
+commits_seen=" "
+tips=()
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ "$local_sha" = "$zero" ] && continue   # deleting a ref publishes nothing new
+	scan_stdin "ref name $remote_ref" < <(printf '%s\n%s\n' "$local_ref" "$remote_ref")
+	if [ "$(git cat-file -t "$local_sha")" = "tag" ]; then
+		scan_stdin "tag $remote_ref" < <(git cat-file -p "$local_sha")
+	fi
+	exclude=(--remotes)
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		exclude+=("$remote_sha")
+	fi
+	commits=$(git rev-list "$local_sha^{commit}" --not "${exclude[@]}") \
+		|| { note "can't list commits for $local_ref"; exit 1; }
+	for c in $commits; do
+		case "$commits_seen" in *" $c "*) continue ;; esac
+		commits_seen="$commits_seen$c "
+		scan_stdin "commit ${c:0:12}" < <(
+			git log -1 --format=%B "$c"
+			git show --format= --name-only --diff-merges=first-parent "$c"
+			git show --format= --text --diff-merges=first-parent --output-indicator-new="$new_mark" "$c" \
+				| grep -a "^$new_mark"
+		)
+	done
+	tips+=("$(git rev-parse "$local_sha^{commit}")")
+done
+
+if [ $failed -ne 0 ]; then
+	note "push refused. Amend or rebase the commit(s) named above (or rename the ref), then push again."
+	exit 1
+fi
+
+# check.sh on each distinct pushed tip, in a throwaway checkout of that commit.
+checked=" "
+for tip in ${tips[@]+"${tips[@]}"}; do
+	case "$checked" in *" $tip "*) continue ;; esac
+	checked="$checked$tip "
+	wt=$(mktemp -d "${TMPDIR:-/tmp}/keelson-pre-push.XXXXXX") || exit 1
+	if ! git worktree add -q --detach "$wt" "$tip" 2>/dev/null; then
+		rm -rf "$wt"; note "couldn't check out ${tip:0:12} to run check.sh"; exit 1
+	fi
+	[ -d "$root/node_modules" ] && ln -s "$root/node_modules" "$wt/node_modules"
+	(cd "$wt" && scripts/check.sh) >"$wt.log" 2>&1
+	rc=$?
+	git worktree remove --force "$wt" >/dev/null 2>&1
+	if [ $rc -ne 0 ]; then
+		cat "$wt.log" >&2; rm -f "$wt.log"
+		note "scripts/check.sh failed on ${tip:0:12}; push refused."
+		exit 1
+	fi
+	rm -f "$wt.log"
+done
+echo "✔ pre-push: $(($(wc -w <<<"$commits_seen"))) commit(s) scanned, check.sh passed on $(($(wc -w <<<"$checked"))) tip(s)"

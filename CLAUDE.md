@@ -1,0 +1,73 @@
+# Keelson
+
+A harness that creates disposable, fully preloaded instances for AI coding agents,
+each with its own test environment, permission gate, user memory and event log. See
+`README.md` for the pitch and `docs/plans/keelson-v1.md` for the plan, which is the
+current source of work.
+
+## Layout (planned; update as it lands)
+
+- `docs/plans/`: multi-PR plans, each with phases, decisions and a progress log.
+- `docs/manifest.md`: the per-app manifest (`keelson.yaml`). **Its fields are the
+  contract** between Keelson and every app it runs.
+- `docs/threat-model.md`: what the trust layer defends against, and which phase
+  delivers each defence.
+- `src/`: TypeScript, run directly by Node 26 (`.nvmrc`), which strips the types.
+  `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
+  no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
+  Tests sit next to the code as `*.test.ts` and use `node:test`.
+- `scripts/check.sh`: run it before every commit. It checks for machine paths, scans
+  for private names, runs ShellCheck, the type check and the tests.
+- `scripts/scan-terms.sh`: the private-name scan, reading the gitignored
+  `.forbidden-terms`. It fails closed. Its cases are in `scripts/scan-terms.test.ts`.
+- `scripts/hooks/pre-push`, installed by `scripts/install-hooks.sh`: scans every
+  pushed commit, then runs `check.sh` on each pushed tip.
+- Keep dependencies few. Each new one needs a reason in its PR.
+- Licensed Apache-2.0 (`LICENSE`, `NOTICE`).
+
+## Rules
+
+1. **No app facts in Keelson's core.** Repo names, ports, commands and seed steps
+   belong in an app's manifest. If core needs a fact, add a manifest field first and
+   document it in `docs/manifest.md`.
+2. **Gates fail closed.** If the policy can't be read or a decision can't be made, the
+   action is refused and the refusal is logged.
+3. **Instances are disposable.** Anything a user would miss (memory, preferences,
+   work in progress) is saved outside the instance before teardown. Teardown always
+   runs, including after errors.
+4. **Secrets never go into images, manifests, event logs or memory.** They're issued
+   to each instance at creation, scoped to it, and expire with it.
+5. **Every action that leaves the instance is gated**: pushing, opening PRs, filing
+   issues, posting messages, and anything that bills.
+6. **Measure before optimizing.** Don't add a cost or quality feature unless the
+   event log can show whether it worked.
+7. **Never name private repos, employers or people** in commits, PRs or files.
+   This repo is meant to be public.
+
+## Before opening a PR
+
+Adapted from agent-skills-kit's `CLAUDE.md` (**Before opening a PR**). That file has
+the full reasoning behind each step.
+
+**Once per clone:** run `npm ci` and `scripts/install-hooks.sh`, and create
+`.forbidden-terms` (one private name per line). Never bypass the hook with
+`git push --no-verify`; fix the commit instead.
+
+1. `scripts/check.sh` passes locally. CI can't run the private-name scan, so local
+   runs and the pre-push hook are the only places it runs. New behavior gets tests,
+   and each new test is shown to fail when the behavior is broken.
+2. **Check it against the tool.** Every command, flag, API or library behavior the
+   branch relies on is confirmed against the tool's `--help`, official docs or
+   source. Mark anything you couldn't confirm as "unverified" in the code or docs.
+3. **Trial a behavior change** against a real instance (once Phase 1 exists), and
+   record what it actually did.
+4. `/code-review` on `main...HEAD`: `high` for code, scripts, CI or policy changes;
+   `medium` for docs only. Never `max` or `ultra` unless the user asks. Verify each
+   finding before fixing it.
+5. **Search the repo for the same topic** and make the other files agree.
+6. **The PR's test plan** records the check run, what was checked against the tool,
+   the trial run, the review level, each finding and how it was resolved, and the
+   consistency search.
+7. CI is green on the latest commit before merge.
+
+Push, open PRs and create GitHub repos only with the user's approval.
