@@ -17,8 +17,9 @@ did, and quality varies from one feature to the next. Keelson is the infrastruct
 that keeps every feature to the same standard.
 
 You add it to a project once. From then on, every feature is built in an identical,
-preloaded instance with the same workflows, guardrails and checks, whether one person
-is building or a whole team.
+preloaded instance with the same workflows, guardrails and checks. That works for one
+person now, and for a whole team once shared team baselines arrive (Phase 7 of the
+plan).
 
 ## The stack
 
@@ -26,11 +27,11 @@ is building or a whole team.
 |---|---|---|
 | **Workflows** | How work gets done: pick the next item, build it test-first, review it, ship it, record what was learned | [agent-skills-kit](https://github.com/rdandrow/agent-skills-kit) |
 | **Runtime** | Where work happens: preloaded instances, test environments, the permission gate, memory, the event log | Keelson |
-| **Project facts** | What's specific to one project: commands, services, policy | The project's own manifest and profile |
+| **Project facts** | What's specific to one project: commands, services, policy | The project's own repo: `keelson.yaml` for Keelson, `.claude/project-profile.md` for the kit's workflows |
 
 Each layer is versioned and tested on its own. The workflows improve through use:
-lessons from each project flow back into the kit. Keelson installs the kit into every
-instance, and the kit doesn't depend on Keelson.
+lessons from each project flow back into the kit. Keelson installs whichever plugins a
+project's manifest lists, normally the kit, and the kit doesn't depend on Keelson.
 
 ## What every instance comes with
 
@@ -56,7 +57,8 @@ instance, and the kit doesn't depend on Keelson.
 3. **Instances are disposable; nothing important lives only in one.**
 4. **Measure before optimizing.** Cost and quality claims come from the event log.
 5. **The project supplies its facts; the kit and Keelson supply everything else.**
-   Every project-specific detail lives in that project's manifest and profile.
+   Every project-specific detail lives in that project's own repo: the manifest for
+   Keelson, the profile for the kit's workflows.
 
 ## License
 

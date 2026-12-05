@@ -13,6 +13,7 @@ test("no arguments and --help both print usage", () => {
   assert.equal(run([]).stdout, USAGE);
   assert.equal(run(["--help"]).stdout, USAGE);
   assert.match(USAGE, /Usage:/);
+  assert.ok(USAGE.includes(pkg.description), "help shows the same tagline as package.json");
 });
 
 test("an unknown command is a usage error (exit 2) naming the command", () => {

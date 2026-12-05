@@ -10,7 +10,7 @@ export interface RunResult {
 }
 
 export const USAGE = `keelson ${pkg.version}
-The foundation for building software with AI agents.
+${pkg.description}
 
 Usage:
   keelson --version   Print the version
