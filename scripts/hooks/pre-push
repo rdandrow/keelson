@@ -6,8 +6,9 @@
 # For each ref, this scans with scripts/scan-terms.sh:
 #   - the ref names (a branch or tag name is published too)
 #   - an annotated tag's message
-#   - every commit not already on any remote (and not the ref's old remote tip): its
-#     message, its file names (renames included), and the lines it ADDS (merges
+#   - every commit not already on the TARGET remote (and not the ref's old remote
+#     tip; a commit only another remote has is still scanned): its message, its
+#     author and committer, its file names (renames included), and the lines it ADDS (merges
 #     against their first parent, binary-flagged files as text). Removed lines aren't
 #     scanned, so a commit that deletes a leaked term can be pushed. Each commit is
 #     scanned once, even when several refs share it.
@@ -18,8 +19,16 @@
 # (amend or rebase before pushing), don't skip the check.
 set -uo pipefail
 
+# Git passes the remote's name (or its URL, when there is no named remote) as $1.
+remote=${1:?pre-push: git passes the remote name as the first argument}
+
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
+# Git sets GIT_DIR (and may set GIT_WORK_TREE and GIT_INDEX_FILE) for hooks, for
+# example when pushing from a linked worktree. Left set, they'd make check.sh in the
+# temporary checkout below read the pushing worktree's index instead of the pushed
+# commit. From here on, git finds the repo from the current directory.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 scan=$root/scripts/scan-terms.sh
 zero=0000000000000000000000000000000000000000
 new_mark=$(printf '\036')   # marks added lines; a content line can't be mistaken for a header
@@ -47,7 +56,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	if [ "$(git cat-file -t "$local_sha")" = "tag" ]; then
 		scan_stdin "tag $remote_ref" < <(git cat-file -p "$local_sha")
 	fi
-	exclude=(--remotes)
+	# Only what the target remote already has is skipped. With a URL instead of a
+	# remote name the pattern matches nothing, so every new commit is scanned.
+	exclude=("--remotes=$remote")
 	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
 		exclude+=("$remote_sha")
 	fi
@@ -57,7 +68,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		case "$commits_seen" in *" $c "*) continue ;; esac
 		commits_seen="$commits_seen$c "
 		scan_stdin "commit ${c:0:12}" < <(
-			git log -1 --format=%B "$c"
+			git log -1 --format='%B%n%an <%ae>%n%cn <%ce>' "$c"
 			git show --format= --name-only --diff-merges=first-parent "$c"
 			git show --format= --text --diff-merges=first-parent --output-indicator-new="$new_mark" "$c" \
 				| grep -a "^$new_mark"

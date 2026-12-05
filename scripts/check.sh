@@ -17,11 +17,17 @@ need_tool() {
 #    -z keeps names with spaces or non-ASCII characters intact.
 publishable=()
 while IFS= read -r -d '' f; do
-	if [ -f "$f" ]; then publishable+=("$f"); else err "can't read listed file: $f"; fi
+	if [ -f "$f" ]; then
+		publishable+=("$f")
+	elif [ ! -e "$f" ] && [ ! -L "$f" ]; then
+		continue # deleted in the working tree but not yet staged: nothing to scan
+	else
+		err "can't read listed file: $f"
+	fi
 done < <(git ls-files -z -co --exclude-standard)
 
 # 2. No machine paths. This script is exempt because the pattern itself matches.
-if grep -nE '/Users/|/home/[a-z]|C:\\\\Users' "${publishable[@]}" | grep -v '^scripts/check.sh:'; then
+if grep -nE '/Users/|/home/[a-z]|[A-Za-z]:[/\\]+Users' "${publishable[@]}" | grep -v '^scripts/check.sh:'; then
 	err "absolute machine paths found (above)"
 fi
 

@@ -48,7 +48,8 @@ while [ $# -gt 0 ]; do
 done
 [ ${#args[@]} -ge 1 ] || { echo "usage: scan-terms.sh <file>... | - [--label <text>] | --terms-path" >&2; exit 2; }
 if [ ! -f "$terms_file" ]; then
-	echo "✘ scan-terms: no $terms_file. Create it (one private name per line; see CLAUDE.md, rule 7)." >&2
+	echo "✘ scan-terms: no $terms_file. Create it (one private name per line; see CLAUDE.md, rule 7)," >&2
+	echo "  or set FORBIDDEN_TERMS_FILE (needed with a bare repo or a separate git dir)." >&2
 	exit 2
 fi
 

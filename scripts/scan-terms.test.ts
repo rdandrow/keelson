@@ -1,15 +1,16 @@
 // Cases for scripts/scan-terms.sh. Every term here is made up; the real list lives
 // in the gitignored .forbidden-terms file and never appears in the repo.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./scan-terms.sh", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "keelson-scan-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
 
 function file(name: string, content: string): string {
   const path = join(dir, name);
@@ -36,7 +37,7 @@ test("a term is found case-insensitively, with file and line (exit 1)", () => {
   const f = file("leak.md", "line one\nbuilt at ZebraFoo last year\n");
   const r = scan([f]);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, new RegExp(`${f}:2:built at ZebraFoo`));
+  assert.ok(r.stdout.includes(`${f}:2:built at ZebraFoo`), r.stdout);
   assert.match(r.stderr, /forbidden term found/);
 });
 
@@ -60,6 +61,7 @@ test("a missing terms file fails closed (exit 2)", () => {
   const r = scan([file("x.md", "hi\n")], { termsFile: join(dir, "nope") });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no .*nope\. Create it/);
+  assert.match(r.stderr, /FORBIDDEN_TERMS_FILE/);
 });
 
 test("a terms file with only comments fails closed (exit 2)", () => {

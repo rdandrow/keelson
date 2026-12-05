@@ -21,7 +21,9 @@ current source of work.
 - `scripts/scan-terms.sh`: the private-name scan, reading the gitignored
   `.forbidden-terms`. It fails closed. Its cases are in `scripts/scan-terms.test.ts`.
 - `scripts/hooks/pre-push`, installed by `scripts/install-hooks.sh`: scans every
-  pushed commit, then runs `check.sh` on each pushed tip.
+  commit the target remote doesn't have yet (message, author, file names, added
+  lines), then runs `check.sh` on each pushed tip. `scripts/pre-push.test.ts` tests
+  the hook and `check.sh` end to end, in a throwaway clone with local remote repos.
 - Keep dependencies few. Each new one needs a reason in its PR.
 - Licensed Apache-2.0 (`LICENSE`, `NOTICE`).
 

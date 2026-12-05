@@ -22,6 +22,12 @@ test("an unknown command is a usage error (exit 2) naming the command", () => {
   assert.match(r.stderr, /unknown command: launch/);
 });
 
+test("an unknown command with arguments is reported as unknown, not as extra args", () => {
+  const r = run(["launch", "now"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /unknown command: launch/);
+});
+
 test("extra arguments are a usage error", () => {
   const r = run(["--version", "extra"]);
   assert.equal(r.code, 2);

@@ -23,20 +23,25 @@ Nothing else is built yet. See docs/plans/keelson-v1.md.
 // call it directly.
 export function run(argv: readonly string[]): RunResult {
   const [first, ...rest] = argv;
-  if (rest.length > 0) {
-    return usageError(`unexpected argument: ${rest[0]}`);
-  }
+  let result: RunResult;
   switch (first) {
     case undefined:
     case "--help":
     case "-h":
-      return { code: 0, stdout: USAGE, stderr: "" };
+      result = { code: 0, stdout: USAGE, stderr: "" };
+      break;
     case "--version":
     case "-v":
-      return { code: 0, stdout: `${pkg.version}\n`, stderr: "" };
+      result = { code: 0, stdout: `${pkg.version}\n`, stderr: "" };
+      break;
     default:
+      // An unknown command is reported before any extra arguments it was given.
       return usageError(`unknown command: ${first}`);
   }
+  if (rest.length > 0) {
+    return usageError(`unexpected argument: ${rest[0]}`);
+  }
+  return result;
 }
 
 function usageError(message: string): RunResult {
