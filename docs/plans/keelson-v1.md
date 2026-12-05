@@ -10,9 +10,12 @@ otherwise, following `CLAUDE.md`'s **Before opening a PR**.
 Pointing a general-purpose agent at a laptop checkout gives results that vary from
 person to person and session to session. Each session has a different setup, nobody
 can see what the agent did, and there's no safe way to let the agent work without
-prompting. Keelson fixes the base instead of the prompt. Each feature gets an
-identical, preloaded, isolated instance with its own test environment, a permission
-gate, and a log of everything the agent did.
+prompting. Across a whole project, those differences add up, and no two features
+are built quite the same way. Keelson fixes the base instead of the prompt. A
+project adopts it once, and from then on each feature gets an identical, preloaded,
+isolated instance built from the project's manifest, with its own test environment,
+a permission gate, and a log of everything the agent did. The whole project is built
+to one standard, one feature at a time.
 
 ## 2. Goals
 

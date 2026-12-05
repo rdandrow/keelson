@@ -10,8 +10,14 @@ the structure underneath your agents.* Pronounced "KEL-sun".
 
 ## What it is
 
-Keelson creates disposable instances. Each one is a workspace for building a single
-feature, and it comes ready to use:
+You add Keelson to a project once, at the start, and every feature after that is
+built the same way. The project's manifest describes its setup, its guardrails and
+how its work is checked. Each feature then gets its own disposable instance built
+from that manifest. The fiftieth feature gets the same setup and the same checks as
+the first, whether one person builds it or several. A whole project can be built
+this way, one feature at a time.
+
+Every instance comes ready to use:
 
 - **The app is already installed**: its code, dependencies and toolchain.
 - **The agent is already set up**: skills, hooks, rules and integrations (MCP

@@ -1,7 +1,9 @@
 # Keelson
 
-A harness that creates disposable, fully preloaded instances for AI coding agents,
-each with its own test environment, permission gate, user memory and event log. See
+A harness that a project adopts once, so every feature in it is built the same way:
+each feature gets a disposable, fully preloaded instance built from the project's
+manifest, with its own test environment, permission gate, user memory and event
+log. See
 `README.md` for the pitch and `docs/plans/keelson-v1.md` for the plan, which is the
 current source of work.
 
