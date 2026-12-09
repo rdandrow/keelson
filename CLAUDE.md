@@ -19,13 +19,18 @@ current source of work.
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
 - `scripts/check.sh`: run it before every commit. It checks for machine paths, scans
-  for private names, runs ShellCheck, the type check and the tests.
+  for private names, runs ShellCheck, `actionlint` on the workflows, the type check
+  and the tests. A missing tool is a warning locally and an error in CI.
 - `scripts/scan-terms.sh`: the private-name scan, reading the gitignored
   `.forbidden-terms`. It fails closed. Its cases are in `scripts/scan-terms.test.ts`.
 - `scripts/hooks/pre-push`, installed by `scripts/install-hooks.sh`: scans every
   commit the target remote doesn't have yet (message, author, file names, added
   lines), then runs `check.sh` on each pushed tip. `scripts/pre-push.test.ts` tests
   the hook and `check.sh` end to end, in a throwaway clone with local remote repos.
+- `.github/workflows/ci.yml`: **`Keelson checks`** (required) runs `check.sh` on
+  Ubuntu, with `actionlint` pinned by version and checksum; Dependabot doesn't bump
+  that pin, so change both by hand. **`Tests (macOS)`** runs the tests where the
+  scripts are mostly used, and isn't a required check.
 - Keep dependencies few. Each new one needs a reason in its PR.
 - Licensed Apache-2.0 (`LICENSE`, `NOTICE`).
 
@@ -54,9 +59,22 @@ current source of work.
 Adapted from agent-skills-kit's `CLAUDE.md` (**Before opening a PR**). That file has
 the full reasoning behind each step.
 
+**Before writing: map it.** For each rule, command, file name, step number or status
+the change touches, `git grep -n` it across the repo and list every place that states
+it. The first commit changes all of them. Step 5 then finds little.
+
 **Once per clone:** run `npm ci` and `scripts/install-hooks.sh`, and create
 `.forbidden-terms` (one private name per line). Never bypass the hook with
-`git push --no-verify`; fix the commit instead.
+`git push --no-verify`; fix the commit instead. What the hook does when the remote's
+tracking refs can't tell it what's new:
+
+- **A push to a URL no remote is configured with** skips the commits any remote
+  already has, and says so.
+- **A first push to a named remote just added** is scanned from the root: all of it
+  is new there. If that remote already has the history, `git fetch <remote>` first.
+- **A commit only another remote has is scanned as new.** To count a remote's commits
+  as published (a fork's upstream), name it:
+  `git config --add keelson.publishedRemotes <remote>`.
 
 1. `scripts/check.sh` passes locally. CI can't run the private-name scan, so local
    runs and the pre-push hook are the only places it runs. New behavior gets tests,
@@ -66,13 +84,18 @@ the full reasoning behind each step.
    source. Mark anything you couldn't confirm as "unverified" in the code or docs.
 3. **Trial a behavior change** against a real instance (once Phase 1 exists), and
    record what it actually did.
-4. `/code-review` on `main...HEAD`: `high` for code, scripts, CI or policy changes;
+4. `/code-review` on `origin/main...HEAD`, after a `git fetch` (a stale local `main`
+   makes the review read another PR's changes): `high` for code, scripts, CI or policy changes;
    `medium` for docs only. Never `max` or `ultra` unless the user asks. Verify each
    finding before fixing it.
 5. **Search the repo for the same topic** and make the other files agree.
 6. **The PR's test plan** records the check run, what was checked against the tool,
    the trial run, the review level, each finding and how it was resolved, and the
    consistency search.
-7. CI is green on the latest commit before merge.
+7. **Scan the PR title and body before posting them.** They never pass through
+   `git push`, so the hook can't see them. Write the body to a file and run
+   `scripts/scan-terms.sh <body-file>`, and pipe the title to `scripts/scan-terms.sh -`.
+   The same goes for issue and release text.
+8. CI (`Keelson checks`) is green on the latest commit before merge.
 
 Push, open PRs and create GitHub repos only with the user's approval.

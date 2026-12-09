@@ -82,7 +82,7 @@ scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the chec
 scripts/check.sh           # everything CI runs, plus the private-name scan
 ```
 
-You need Node 26, git, and ShellCheck. The private-name scan reads a gitignored
+You need Node 26, git, ShellCheck and actionlint. The private-name scan reads a gitignored
 `.forbidden-terms` file, one name per line, listing anything that must never be
 published. It fails closed, so create the file with at least one term before running
 the checks. [`CLAUDE.md`](CLAUDE.md) has the rules every change follows.

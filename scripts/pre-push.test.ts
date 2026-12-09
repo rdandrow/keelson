@@ -159,6 +159,64 @@ describe("pre-push hook and check.sh", { skip: nested ? "nested inside another c
     assert.ok(!originHas("mirrored"));
   });
 
+  // Gives origin a tracking ref that holds the first commit, whatever ran before.
+  function seedOrigin() {
+    git(work, "push", "-q", "--no-verify", "origin", "init^{commit}:refs/heads/seed");
+  }
+
+  test("a push to a remote's URL scans only what that remote lacks", () => {
+    seedOrigin();
+    branchFromInit("by-url");
+    commitFile(work, "docs/by-url.md", "fine content\n");
+    const r = sh(work, "git", ["push", "-q", origin, "by-url"]);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /pre-push: 1 commit\(s\) scanned/);
+    assert.doesNotMatch(r.out, /no remote is configured/);
+  });
+
+  test("a push to a URL no remote has skips what any remote has, and says so", () => {
+    seedOrigin();
+    const stray = join(base, "stray.git");
+    git(base, "init", "-q", "--bare", stray);
+    branchFromInit("to-stray");
+    commitFile(work, "docs/stray.md", "fine content\n");
+    const r = sh(work, "git", ["push", "-q", stray, "to-stray"]);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /no remote is configured for .*stray\.git; skipping commits any remote already has/);
+    assert.match(r.out, /pre-push: 1 commit\(s\) scanned/);
+  });
+
+  test("a named remote with no tracking refs is scanned from the root, and the hook says why", () => {
+    seedOrigin();
+    const fresh = join(base, "fresh.git");
+    git(base, "init", "-q", "--bare", fresh);
+    git(work, "remote", "add", "fresh", fresh);
+    branchFromInit("to-fresh");
+    commitFile(work, "docs/fresh.md", "fine content\n");
+    const r = sh(work, "git", ["push", "-q", "fresh", "to-fresh"]);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /no tracking refs for fresh yet/);
+    assert.match(r.out, /pre-push: 2 commit\(s\) scanned/);
+  });
+
+  test("keelson.publishedRemotes counts a named remote's commits as published", () => {
+    const upstream = join(base, "upstream.git");
+    git(base, "init", "-q", "--bare", upstream);
+    git(work, "remote", "add", "upstream", upstream);
+    branchFromInit("from-upstream");
+    // The term is only in the commit message, so only the hook's commit scan sees it.
+    commitFile(work, "docs/upstream.md", "fine content\n", `notes from ${TERM}`);
+    git(work, "push", "-q", "--no-verify", "upstream", "from-upstream");
+    git(work, "config", "--add", "keelson.publishedRemotes", "upstream");
+    git(work, "config", "--add", "keelson.publishedRemotes", "nosuch");
+    const r = sh(work, "git", ["push", "-q", "origin", "from-upstream"]);
+    git(work, "config", "--unset-all", "keelson.publishedRemotes");
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /skipping commits upstream already has too \(keelson\.publishedRemotes\)/);
+    assert.match(r.out, /keelson\.publishedRemotes names nosuch, which isn't a remote here/);
+    assert.ok(originHas("from-upstream"));
+  });
+
   test("a push from a linked worktree checks the pushed commit, not that worktree's index", () => {
     const linked = join(base, "linked");
     git(work, "worktree", "add", "-q", "-b", "linked", linked, "init");
@@ -184,6 +242,36 @@ describe("pre-push hook and check.sh", { skip: nested ? "nested inside another c
     unlinkSync(join(work, "win.md"));
     assert.notEqual(r.status, 0);
     assert.match(r.out, /absolute machine paths found/);
+  });
+
+  test("check.sh catches a Windows user path written in lower case", () => {
+    branchFromInit("windows-lower");
+    writeFileSync(join(work, "win.md"), `logs live in ${"c:"}\\users\\bob\\AppData\n`);
+    const r = sh(work, "scripts/check.sh", []);
+    unlinkSync(join(work, "win.md"));
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /absolute machine paths found/);
+  });
+
+  test("check.sh doesn't take a URL whose host starts with Users for a machine path", () => {
+    branchFromInit("users-url");
+    writeFileSync(join(work, "url.md"), "see https://Users.example.com/guide\n");
+    const r = sh(work, "scripts/check.sh", []);
+    unlinkSync(join(work, "url.md"));
+    assert.equal(r.status, 0, r.out);
+  });
+
+  const hasActionlint = spawnSync("actionlint", ["--version"]).status === 0;
+  // With CI set, a missing actionlint fails the case instead of skipping it.
+  const skipActionlint = !hasActionlint && !process.env.CI ? "actionlint isn't installed" : false;
+  test("check.sh runs actionlint on the workflows", { skip: skipActionlint }, () => {
+    branchFromInit("bad-workflow");
+    const bad = join(work, ".github/workflows/bad.yml");
+    writeFileSync(bad, "name: Bad\non: push\njobs:\n  broken:\n    steps:\n      - run: echo hi\n");
+    const r = sh(work, "scripts/check.sh", []);
+    unlinkSync(bad);
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /actionlint found problems/);
   });
 
   test("check.sh passes with a tracked file deleted but not yet staged", () => {

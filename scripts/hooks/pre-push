@@ -6,12 +6,24 @@
 # For each ref, this scans with scripts/scan-terms.sh:
 #   - the ref names (a branch or tag name is published too)
 #   - an annotated tag's message
-#   - every commit not already on the TARGET remote (and not the ref's old remote
-#     tip; a commit only another remote has is still scanned): its message, its
+#   - every commit not on the TARGET remote's tracking refs (refs/remotes/<remote>/*,
+#     as of the last fetch) and not the ref's old remote tip: its message, its
 #     author and committer, its file names (renames included), and the lines it ADDS (merges
 #     against their first parent, binary-flagged files as text). Removed lines aren't
 #     scanned, so a commit that deletes a leaked term can be pushed. Each commit is
 #     scanned once, even when several refs share it.
+#     A push to a URL uses the remote configured with that URL (its url or pushurl,
+#     after git's insteadOf rewrites, which is the form git hands the hook). For a URL
+#     no remote has, it skips commits ANY remote has, and says so: scanning from the
+#     root would refuse every push over a term an old commit added and a later one
+#     removed.
+#     A NAMED remote with no tracking refs yet (just added) gets no such fallback:
+#     everything sent to it is new there, so the scan starts at the root and the hook
+#     says why. If that remote already has the history, `git fetch <remote>` first.
+#     A commit only ANOTHER remote has is new here and is scanned: a private mirror
+#     may hold what this remote must not. To count a remote's commits as published
+#     everywhere (a fork's upstream), name it; each push then says it skipped them:
+#       git config --add keelson.publishedRemotes upstream
 # Then it runs scripts/check.sh on each pushed tip, in a temporary checkout of exactly
 # that commit, so uncommitted or untracked files can't change the result.
 #
@@ -19,8 +31,10 @@
 # (amend or rebase before pushing), don't skip the check.
 set -uo pipefail
 
-# Git passes the remote's name (or its URL, when there is no named remote) as $1.
+# Git passes the remote's name as $1 and its URL as $2; a push to a URL gives the URL
+# as both.
 remote=${1:?pre-push: git passes the remote name as the first argument}
+url=${2:-$1}
 
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
@@ -35,6 +49,43 @@ new_mark=$(printf '\036')   # marks added lines; a content line can't be mistake
 
 failed=0
 note() { echo "✘ pre-push: $*" >&2; }
+
+# Which commits count as already published: those on this remote's tracking refs.
+if git config --get "remote.$remote.url" >/dev/null 2>&1; then
+	published=("--remotes=$remote")
+else
+	# Git passes the URL after its insteadOf rewrite, and a remote may be stored before
+	# it: compare with each remote's URLs as get-url gives them, rewritten too.
+	name=""
+	while IFS= read -r r; do
+		while IFS= read -r u; do
+			if [ "$u" = "$url" ]; then name=$r; break 2; fi
+		done < <(git remote get-url --all "$r" 2>/dev/null; git remote get-url --push --all "$r" 2>/dev/null)
+	done < <(git remote)
+	if [ -n "$name" ]; then
+		remote=$name
+		published=("--remotes=$name")
+	else
+		published=(--remotes)
+		echo "ℹ pre-push: no remote is configured for $url; skipping commits any remote already has" >&2
+	fi
+fi
+# A named remote with no tracking refs yet: nothing is known to be on it, so every
+# commit is scanned, from the root. Not the URL fallback above: to a new, empty remote
+# the whole history really is new, and other remotes may hold what this one must not.
+if [ "${published[0]}" != --remotes ] && [ -z "$(git for-each-ref --count=1 "refs/remotes/$remote/")" ]; then
+	echo "ℹ pre-push: no tracking refs for $remote yet, so every commit sent to it is scanned as new. If it already has this history, run: git fetch $remote" >&2
+fi
+# Remotes whose commits count as published wherever they are pushed (a fork's upstream).
+while IFS= read -r also; do
+	[ -n "$also" ] || continue
+	if git config --get "remote.$also.url" >/dev/null 2>&1; then
+		published+=("--remotes=$also")
+		echo "ℹ pre-push: skipping commits $also already has too (keelson.publishedRemotes)" >&2
+	else
+		echo "⚠ pre-push: keelson.publishedRemotes names $also, which isn't a remote here; ignored" >&2
+	fi
+done < <(git config --get-all keelson.publishedRemotes 2>/dev/null)
 
 # scan_stdin <label>: scan stdin; record a match (1) or an unscannable input (2).
 # Feed it by redirection, never a pipe: at the end of a pipe it runs in a subshell
@@ -56,9 +107,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	if [ "$(git cat-file -t "$local_sha")" = "tag" ]; then
 		scan_stdin "tag $remote_ref" < <(git cat-file -p "$local_sha")
 	fi
-	# Only what the target remote already has is skipped. With a URL instead of a
-	# remote name the pattern matches nothing, so every new commit is scanned.
-	exclude=("--remotes=$remote")
+	# Only what this remote already has (and any remote keelson.publishedRemotes
+	# names): a commit another remote has (a mirror, a fork) is still new here.
+	exclude=("${published[@]}")
 	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
 		exclude+=("$remote_sha")
 	fi
