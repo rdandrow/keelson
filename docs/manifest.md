@@ -26,6 +26,9 @@ image:
   base: node:22-bookworm        # resolved to a digest in keelson.lock
   setup:                        # run once at image build
     - npm ci
+  setup_inputs:                 # `up` re-runs setup when one of these changed (1.3)
+    - package-lock.json
+  registry: ghcr.io/<owner>/<repo>   # where built images are pushed (1.2); optional
 
 agent:
   plugins:
@@ -73,6 +76,8 @@ tracker:                        # Phase 5, after V1
 | `version` | all | The manifest schema version. Keelson refuses versions it doesn't know |
 | `keelson` | all | The Keelson versions this manifest works with. Keelson refuses to run outside the range |
 | `project.*`, `image.*` | 1.2, 1.3 | `up` fetches `base_branch` and creates a work branch from it |
+| `image.setup_inputs` | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
+| `image.registry` | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Without it, images stay on the machine that built them |
 | `runtime` | 1.2 | One of the seams (plan §3) |
 | `agent.plugins`, `agent.mcp` | 1.2 | The versions actually used are recorded in `keelson.lock` |
 | `agent.model.endpoint` | 1.2, 1.5 | One of the seams (plan §3). The instance reaches it through the broker |
@@ -100,6 +105,6 @@ what the lock file names, so two people at the same commit get the same instance
 - **credentials**, issued at `up` and kept in a broker outside the instance (step 1.5)
 - the **backend** (`docker` or `aws`), chosen at `up`
 - what a team shares across projects: the policy floor, approvers, budget ceilings,
-  and where the shared store and registry are. Those go in the team config (step 7.1)
+  and where the shared store is. Those go in the team config (step 7.1)
 
 Secrets never go in a manifest or a lock file.

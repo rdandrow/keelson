@@ -45,8 +45,9 @@ current source of work.
 3. **Instances are disposable.** Anything a user would miss (memory, preferences,
    work in progress) is saved outside the instance before teardown. Teardown always
    runs, including after errors.
-4. **Secrets never go into images, manifests, event logs or memory.** They're issued
-   to each instance at creation, scoped to it, and expire with it.
+4. **Secrets never go into images, manifests, lock files, event logs or memory.**
+   They're issued for each instance at creation, scoped to it, held in a broker
+   outside it, and expire with it.
 5. **Every action that leaves the instance is gated**: pushing, opening PRs, filing
    issues, posting messages, and anything that bills.
 6. **Measure before optimizing.** Don't add a cost or quality feature unless the
@@ -68,10 +69,14 @@ it. The first commit changes all of them. Step 5 then finds little.
 `git push --no-verify`; fix the commit instead. What the hook does when the remote's
 tracking refs can't tell it what's new:
 
-- **A push to a URL no remote is configured with** skips the commits any remote
-  already has, and says so.
-- **A first push to a named remote just added** is scanned from the root: all of it
-  is new there. If that remote already has the history, `git fetch <remote>` first.
+- **A push to a URL no remote is configured with, or a first push to a named remote
+  just added,** is scanned from the root: nothing is known to be there, and the hook
+  fails closed. If it already has the history, add it as a remote and
+  `git fetch <remote>` first. A URL matches a remote only when spelled exactly as
+  `git remote get-url` prints it.
+- **After `git remote set-url`,** run `git fetch --prune <remote>` before pushing.
+  The tracking refs belong to the remote's name, so the hook would otherwise take
+  the old URL's commits for the new one's.
 - **A commit only another remote has is scanned as new.** To count a remote's commits
   as published (a fork's upstream), name it:
   `git config --add keelson.publishedRemotes <remote>`.

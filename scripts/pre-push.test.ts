@@ -174,16 +174,22 @@ describe("pre-push hook and check.sh", { skip: nested ? "nested inside another c
     assert.doesNotMatch(r.out, /no remote is configured/);
   });
 
-  test("a push to a URL no remote has skips what any remote has, and says so", () => {
+  test("a push to a URL no remote has scans everything, a commit another remote has included", () => {
     seedOrigin();
     const stray = join(base, "stray.git");
+    const vault = join(base, "vault.git");
     git(base, "init", "-q", "--bare", stray);
+    git(base, "init", "-q", "--bare", vault);
+    git(work, "remote", "add", "vault", vault);
     branchFromInit("to-stray");
-    commitFile(work, "docs/stray.md", "fine content\n");
+    // The term is only in the commit message, so only the hook's commit scan sees it.
+    commitFile(work, "docs/stray.md", "fine content\n", `notes from ${TERM}`);
+    git(work, "push", "-q", "--no-verify", "vault", "to-stray");
     const r = sh(work, "git", ["push", "-q", stray, "to-stray"]);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /no remote is configured for .*stray\.git; skipping commits any remote already has/);
-    assert.match(r.out, /pre-push: 1 commit\(s\) scanned/);
+    assert.notEqual(r.status, 0, r.out);
+    assert.match(r.out, /no remote is configured for .*stray\.git, so every commit sent there is scanned as new/);
+    assert.match(r.out, /forbidden term found/);
+    assert.equal(sh(stray, "git", ["rev-parse", "--verify", "--quiet", "refs/heads/to-stray"]).status, 1);
   });
 
   test("a named remote with no tracking refs is scanned from the root, and the hook says why", () => {

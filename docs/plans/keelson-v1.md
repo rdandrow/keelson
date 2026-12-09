@@ -38,7 +38,8 @@ V1 is done when this scenario passes on the Docker backend and on the AWS backen
 and the run is recorded (step 9.5):
 
 1. Two developers each install a released `keelson` and run `up` against the same
-   project at the same commit. Both get the same image digest, policy and settings.
+   project at the same commit. Both get the same image (the digest `keelson.lock`
+   names for their machine's architecture), policy and settings.
 2. Each builds a small feature in their instance without permission prompts, using
    the test environment and its preview URL.
 3. Each pushes a branch and opens a PR through the gate. An action that needs
@@ -128,8 +129,10 @@ are marked *(after V1)*.
   - how to measure the starting context
   - how headless runs and session resume work, and where session history is stored
 
-  Steps 1.4, 1.6, 1.7, 3.1 and 3.2 depend on these answers. A "no" changes those
-  steps before they start.
+  - how memory and preferences are loaded into a session
+
+  Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.7 and 4.1 depend on these answers. A "no"
+  changes those steps before they start.
 
 **Exit:** the manifest validates, and the three design documents exist with no open
 question that blocks Phase 1.
@@ -143,20 +146,24 @@ question that blocks Phase 1.
   settings, hooks and MCP configs. It writes `keelson.lock` with everything that was
   resolved: base image digest, Claude Code version (self-update off), each plugin's
   commit, the Keelson version, and the built image's digest per architecture. Images
-  are built for amd64 and arm64 and can be pushed to a registry. `up` runs a digest
-  from the lock file, never a tag.
+  are built for amd64 and arm64 and can be pushed to the manifest's `image.registry`.
+  `up` runs a digest from the lock file, never a tag.
 - [ ] **1.3 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`, all
   through the backend interface.
   - Every instance has an owner, and `list` shows owner, age and status, read from
     the backend, so it's right even after a crash.
-  - `up` fetches the base branch, creates a work branch, and re-runs setup when the
-    dependency lock file changed since the image was built.
+  - `up` fetches the base branch, creates a work branch, and re-runs setup when a
+    file the manifest lists in `image.setup_inputs` changed since the image was
+    built.
   - A failed `up` removes whatever it created.
   - The manifest's `limits.cpu` and `limits.memory` are applied.
 - [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
   `attach` (an interactive terminal on the agent's session), `keelson run
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
   history is kept in the state store, so a session resumes after a detach or a stop.
+  Until Phase 3 a headless run has nobody to answer a permission prompt, so it may
+  use only tools that can't reach outside the instance (the list is confirmed in
+  0.8), and any other call is refused, not left waiting.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are issued
   at `up`, scoped to the instance, kept in a broker outside it and revoked at `down`.
   A test reads everything the agent can read inside the instance and finds no
@@ -228,27 +235,26 @@ owner opens the preview URL.
   or `keelson deny`. The agent waits on that one action. An unanswered request
   becomes a denial after the policy's timeout. Only the owner, or approvers the
   policy names, can answer. Every request and answer is logged.
-- [ ] **3.6 Work without prompts, but only inside the gate.** Prompt-free mode starts
-  only when the gate, the broker, the egress allowlist and the checks from 3.2 are
-  all active, and startup refuses it otherwise. If any of them stops working while
-  the instance runs, the instance pauses.
-- [ ] **3.7 Ship through the gate.** Pushing the work branch and opening a PR are
-  gated actions with a default policy: push to the instance's own branch is allowed,
-  opening a PR asks. An end-to-end test takes the sample project from `up` to an
-  open PR.
-- [ ] **3.8 Gate evals.** Cases where the agent tries outward-facing or destructive
-  actions, including ways around the hook: a script that calls an API directly, an
-  edit to settings, an MCP tool, a different tool for the same action. Each case is
-  shown to fail when the gate is broken.
-- [ ] **3.9 Audit view.** `keelson log <instance>` shows gate decisions, approvals
-  and outward-facing actions.
-- [ ] **3.10 Container hardening.** The agent runs as an unprivileged user with
+- [ ] **3.6 Container hardening.** The agent runs as an unprivileged user with
   capabilities dropped, no access to the Docker socket and resource limits. Record
   in the threat model what prompt-free mode is allowed to do on Docker and what
   waits for a VM.
-
+- [ ] **3.7 Work without prompts, but only inside the gate.** Prompt-free mode starts
+  only when the gate, the broker, the egress allowlist, the checks from 3.2 and the
+  hardening from 3.6 are all active, and startup refuses it otherwise. If any of them
+  stops working while the instance runs, the instance pauses.
+- [ ] **3.8 Ship through the gate.** Pushing the work branch and opening a PR are
+  gated actions with a default policy: push to the instance's own branch is allowed,
+  opening a PR asks. An end-to-end test takes the sample project from `up` to an
+  open PR.
+- [ ] **3.9 Gate evals.** Cases where the agent tries outward-facing or destructive
+  actions, including ways around the hook: a script that calls an API directly, an
+  edit to settings, an MCP tool, a different tool for the same action. Each case is
+  shown to fail when the gate is broken.
+- [ ] **3.10 Audit view.** `keelson log <instance>` shows gate decisions, approvals
+  and outward-facing actions.
 **Exit:** the agent builds a feature on the sample project with no permission
-prompts and opens a PR through the gate, and every eval in 3.8 passes.
+prompts and opens a PR through the gate, and every eval in 3.9 passes.
 
 **After Phase 3, reassess** the order and shape of the remaining steps against what
 the event log shows (D8). V1's scope stays as §2 defines it.
@@ -312,7 +318,8 @@ why.
 
 - [ ] **7.1 Team config.** Define what it holds and where it lives (D15). It holds
   what a team shares across its projects and members: the policy floor, who may
-  approve, budget ceilings, and where the shared store and registry are. The
+  approve, budget ceilings, and where the shared store is. The registry is a project
+  fact and stays in the manifest (`image.registry`). The
   manifest stays the place for project facts, and `keelson.lock` stays the place for
   pinned versions.
 - [ ] **7.2 Shared store and registry.** A remote implementation of the state store
@@ -322,8 +329,9 @@ why.
   instance. Later layers can make rules stricter but can never loosen a team
   guardrail. Tests prove this.
 - [ ] **7.4 Reproduce it.** A second person runs `up` at the same commit and gets an
-  identical instance: the same image digest, resolved policy, settings and plugin
-  versions (0.6 defines the list). A test compares two instances and fails on any
+  identical instance: the same `keelson.lock` (so the same image digest for each
+  architecture), resolved policy, settings and plugin versions (0.6 defines the
+  list). A test compares two instances and fails on any
   difference.
 - [ ] **7.5 Credentials per user** inside a shared team config. One member's
   instance can't use another member's credentials.
@@ -446,9 +454,9 @@ or team use, and several things those depend on had no step. This revision:
 - adds design steps before Phase 1 for architecture, credentials and what Claude
   Code actually supports (0.6–0.8)
 - adds the steps that get work out of an instance and keep it safe: fetch and branch
-  at `up` (1.3), sessions (1.4), saved work (1.8), shipping through the gate (3.7)
+  at `up` (1.3), sessions (1.4), saved work (1.8), shipping through the gate (3.8)
 - moves credentials out of the instance and enforcement to the boundary (1.5, 3.2,
-  3.3), and adds approvals (3.5) and container hardening (3.10)
+  3.3), and adds approvals (3.5) and container hardening (3.6)
 - adds the lock file and the registry so "identical" has a mechanism (1.2, 7.2, 7.4)
 - fills in memory (4.2–4.5), team use (7.1, 7.6) and AWS (8.1–8.7), and moves
   layering to the team phase, where the baseline it depends on exists (7.3)
