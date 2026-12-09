@@ -27,7 +27,10 @@ while IFS= read -r -d '' f; do
 done < <(git ls-files -z -co --exclude-standard)
 
 # 2. No machine paths. This script is exempt because the pattern itself matches.
-if grep -nE '/Users/|/home/[a-z]|[A-Za-z]:[/\\]+Users' "${publishable[@]}" | grep -v '^scripts/check.sh:'; then
+#    Windows: any drive letter, one or more / or \, then Users in either case and
+#    another separator. Without that last one, a URL whose host starts with "users"
+#    reads as drive "s:" and a home directory.
+if grep -nE '/Users/|/home/[a-z]|[A-Za-z]:[/\\]+[Uu]sers[/\\]' "${publishable[@]}" | grep -v '^scripts/check.sh:'; then
 	err "absolute machine paths found (above)"
 fi
 
@@ -60,7 +63,21 @@ if [ ${#shell_scripts[@]} -gt 0 ]; then
 	fi
 fi
 
-# 5. Type-check and test, with the pinned toolchain from package-lock.json.
+# 5. actionlint on the workflows. A workflow GitHub can't parse fails as "invalid
+#    workflow" with no run to read.
+workflows=()
+while IFS= read -r -d '' f; do
+	[ -f "$f" ] && workflows+=("$f")
+done < <(git ls-files -z -co --exclude-standard -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+if [ ${#workflows[@]} -gt 0 ]; then
+	if command -v actionlint >/dev/null; then
+		actionlint "${workflows[@]}" || err "actionlint found problems (above)"
+	else
+		need_tool actionlint "actionlint on ${#workflows[@]} workflow(s)"
+	fi
+fi
+
+# 6. Type-check and test, with the pinned toolchain from package-lock.json.
 if [ -x node_modules/.bin/tsc ]; then
 	node_modules/.bin/tsc -p . || err "type check failed (above)"
 	npm test --silent || err "tests failed (above)"

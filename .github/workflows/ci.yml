@@ -34,9 +34,52 @@ jobs:
       - name: Install the pinned toolchain
         run: npm ci --no-audit --no-fund
 
+      # scripts/check.sh runs actionlint on this file. Pinned by version and by the
+      # archive's SHA-256 (from the release's checksums file): Dependabot doesn't
+      # bump it, so change both together by hand.
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
+          echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+
       - name: Keelson checks
         # The same script contributors run locally. ShellCheck is preinstalled on
         # GitHub's Ubuntu runners; with CI set, a missing tool fails the check. The
         # private-name scan needs the local-only .forbidden-terms, so it runs on the
         # author's machine and in the pre-push hook.
         run: scripts/check.sh
+
+  # The repo's scripts and hook run mostly on macOS (bash 3.2, BSD tools), and until
+  # this job only the maintainer's own machine ran the tests there. Not a required
+  # check: it runs the tests only, and a runner image change shouldn't block a merge.
+  macos-tests:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install the pinned toolchain
+        run: npm ci --no-audit --no-fund
+
+      # The hook tests run check.sh, which runs both; with CI set it fails without
+      # them. Unpinned: this job tests, it doesn't release.
+      - name: Install ShellCheck and actionlint
+        run: brew install shellcheck actionlint
+
+      - name: Tests
+        run: npm test

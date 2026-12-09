@@ -9,7 +9,9 @@ the structure underneath your agents.* Pronounced "KEL-sun".
 > Status: **planning**. No instances run yet. What exists so far: the
 > [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a
 > draft [manifest](docs/manifest.md), and the checks and tests that guard this repo.
-> Results from real instances will be added here once Phase 1 runs.
+> The plan defines V1 as two developers building in identical instances from one
+> repo, on Docker and on AWS. Results from real instances will be added here once
+> Phase 1 runs.
 
 AI agents can build a feature in an afternoon. Building a whole project with them is
 harder. Every session starts from a different setup, nobody can see what the agent
@@ -45,8 +47,8 @@ project's manifest lists, normally the kit, and the kit doesn't depend on Keelso
 - **Its own test environment**: a database, services and a preview URL. Agents and
   people test there, not on a laptop.
 - **A permission gate.** Agents can work without prompting inside the instance,
-  because the instance is isolated and disposable, its credentials are scoped, and
-  every action that reaches outside it is checked against a policy.
+  because the instance is isolated and disposable, its credentials are kept outside
+  it, and every action that reaches outside it is checked against a policy.
 - **Memory and preferences that follow the user** from instance to instance.
   Structured preferences are enforced as hooks, not just remembered.
 - **An event log**: tool calls, gate decisions, tokens, cost and outcomes. Usage
@@ -68,11 +70,11 @@ project's manifest lists, normally the kit, and the kit doesn't depend on Keelso
 
 **Built with:** TypeScript on Node 26, run directly without a build step; TypeScript 7
 for type checking; Node's built-in test runner; Bash and ShellCheck for repo scripts;
-GitHub Actions for CI. Instances will run Claude Code on Docker, with AWS as a second
-backend later (see the plan).
+GitHub Actions for CI. Instances will run Claude Code on Docker first, then on AWS
+running the same image (see the plan).
 
 There's nothing to install and run yet. A quickstart arrives with Phase 1, built
-around a public sample project (plan step 1.6). To work on Keelson itself:
+around a public sample project (plan steps 1.1 and 1.10). To work on Keelson itself:
 
 ```sh
 npm ci                     # the pinned toolchain
@@ -80,7 +82,7 @@ scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the chec
 scripts/check.sh           # everything CI runs, plus the private-name scan
 ```
 
-You need Node 26, git, and ShellCheck. The private-name scan reads a gitignored
+You need Node 26, git, ShellCheck and actionlint. The private-name scan reads a gitignored
 `.forbidden-terms` file, one name per line, listing anything that must never be
 published. It fails closed, so create the file with at least one term before running
 the checks. [`CLAUDE.md`](CLAUDE.md) has the rules every change follows.
