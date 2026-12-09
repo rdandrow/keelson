@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The keelson command. Only --version and --help exist so far: the plan
-// (docs/plans/keelson-v1.md) adds `up`, `list`, `attach` and `down` in step 1.2.
+// (docs/plans/keelson-v1.md) adds `up`, `list`, `attach` and `down` in step 1.3.
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {

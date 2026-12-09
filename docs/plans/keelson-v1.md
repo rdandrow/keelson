@@ -1,9 +1,10 @@
 # Plan: Keelson v1
 
-Status: **not started**. Created 2026-12-05. Tick a step's checkbox and add its
-**Progress log** row in the PR that completes it. Build it with `kit-dev:work-step`
-(once the kit is enabled here in step 0.5), one step per PR unless a step says
-otherwise, following `CLAUDE.md`'s **Before opening a PR**.
+Status: **Phase 0 in progress**. Created 2026-12-05. Revised 2026-12-08 after an
+audit of the plan (see **Revision notes** at the end). Tick a step's checkbox and add
+its **Progress log** row in the PR that completes it. Build it with
+`kit-dev:work-step` (once the kit is enabled here in step 0.5), one step per PR unless
+a step says otherwise, following `CLAUDE.md`'s **Before opening a PR**.
 
 ## 1. Why
 
@@ -19,113 +20,265 @@ to one standard, one feature at a time.
 
 ## 2. Goals
 
-1. **Show advanced agent workflows built, maintained and used.** Each phase ships
+1. **A developer can finish a feature with it.** From `up` to a merged PR, on a
+   laptop or in the cloud, without losing work or memory when the instance goes away.
+2. **Several developers can share one repo and build the same way**: a pinned team
+   baseline, so every member's instances are identical, on Docker and on AWS.
+3. **Show advanced agent workflows built, maintained and used.** Each phase ships
    something that works and can be demoed.
-2. **Show an approach to AI built on infrastructure you can trust, not vibe coding**:
+4. **Show an approach to AI built on infrastructure you can trust, not vibe coding**:
    guardrails, evals, a threat model, measured results, and decisions recorded with
    their reasons.
-3. **Others can adopt it.** It runs on local Docker with no cloud account. Project facts
+5. **Others can adopt it.** It runs on local Docker with no cloud account. Project facts
    live in a manifest, and the quickstart works on a public sample app.
-4. **A small team can share a baseline**: a pinned team config, so every member's
-   instances are identical.
+
+### What V1 is
+
+V1 is done when this scenario passes on the Docker backend and on the AWS backend,
+and the run is recorded (step 9.5):
+
+1. Two developers each install a released `keelson` and run `up` against the same
+   project at the same commit. Both get the same image digest, policy and settings.
+2. Each builds a small feature in their instance without permission prompts, using
+   the test environment and its preview URL.
+3. Each pushes a branch and opens a PR through the gate. An action that needs
+   approval reaches the owner, and the owner answers it.
+4. A script inside the instance that tries an outward action the policy forbids is
+   refused, and the refusal is in the event log.
+5. Each runs `down`. Nothing is left behind, and uncommitted work was saved first.
+6. Each runs `up` again. Their reviewed memory is loaded; the other developer's is
+   not.
+7. A usage report shows what each developer's instances cost.
+
+**In V1:** Phases 0–3, Phase 4 except 4.6, steps 6.1 and 6.2, and Phases 7, 8 and 9.
+**After V1:** step 4.6, Phase 5, steps 6.3–6.5, and the stretch goals. Steps after V1
+are marked *(after V1)*.
+
+**Build order:** 0, 1, 2, 3, 4, 6.1–6.2, 7, 8, 9.
 
 ## 3. Constraints (apply to every step)
 
 - The rules in `CLAUDE.md`: no project facts in core, gates fail closed, disposable
   instances, no secrets at rest, outward actions gated, measure first.
-- **Four seams, decided now so later goals don't force a rewrite.** Each is a field
-  or a choice, not an abstraction layer:
-  1. Every instance has an **owner** (a username).
+- **Six seams, decided now so later goals don't force a rewrite.** Each is a field, a
+  choice or one small interface, not a framework:
+  1. Every instance has an **owner**, taken from an authenticated identity, not the
+     operating system's username (D14).
   2. Every instance writes one **append-only event log**.
   3. The manifest names the **runtime** (`claude-code` is the only one for now).
   4. **Model endpoints are configuration**, so a gateway can be put in front of them
      later.
+  5. Everything that creates or touches an instance goes through one **backend
+     interface**: create, start, stop, destroy, exec, expose a port, list. Docker is
+     the first implementation and AWS the second.
+  6. Everything that must outlive an instance (event logs, memory, saved work, session
+     history) goes through one **state store interface**. A local directory is the
+     first implementation and a shared remote store the second.
+- **One image on every backend** (D11). The project's image is built once, pushed to a
+  registry and run by digest. A cloud host is a thin machine that runs that same
+  image. No backend builds the project a second way.
+- **Credentials stay outside the instance** (D13). A broker next to the instance adds
+  them to approved requests. The agent never holds a long-lived secret.
+- **No laptop assumptions in core.** No host bind mounts for state, no credentials
+  read from the developer's keychain into the instance, no fixed `localhost` ports.
+- **Claude Code's own permission prompts stay on until Phase 3.** Prompt-free mode
+  doesn't exist before the gate does.
 - **Claude Code is the only runtime** until stretch goal S2.
-- Docker is the only backend until Phase 8.
+- **Each step's PR states how the step is checked** before the code is written. Each
+  phase ends with an **Exit** check that can be demoed.
 
 ## 4. Phases
 
 ### Phase 0: Foundation
 
-- [ ] **0.1 Repo basics.** Apache-2.0 `LICENSE` and `NOTICE` (done 2026-12-05), the
-  TypeScript and Node toolchain (Node pinned in `.nvmrc`, strict `tsconfig`, schema
-  validation for manifests and policies), a check command,
-  CI with pinned actions and a read-only token, `.gitignore`, and a scan for private
-  names, as in the kit's `scan-terms.sh`. Note for the first npm release: Node won't
-  strip types from files under `node_modules`, so publishing needs a build step to
-  JavaScript (or a single executable). Until then, `bin` points at the `.ts` entry.
+- [x] **0.1 Repo basics.** Apache-2.0 `LICENSE` and `NOTICE`, the TypeScript and Node
+  toolchain (Node pinned in `.nvmrc`, strict `tsconfig`), a check command, CI with
+  pinned actions and a read-only token, `.gitignore`, and a scan for private names,
+  as in the kit's `scan-terms.sh`. Schema validation moved to 0.2 and 3.1, where the
+  schemas are written.
 - [ ] **0.2 Manifest spec v0.** Finish `docs/manifest.md`: every field, its
-  defaults, and which phase reads it. Add a JSON Schema and a validator command.
+  defaults, and which step reads it. Add a JSON Schema and `keelson validate`. The
+  manifest names the Keelson version it needs, and Keelson refuses a manifest it's
+  too old or too new for.
 - [ ] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
   the step that addresses it.
 - [ ] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
   `instance`, `owner`, `type` and `reason`. Types include `tool_call`, `gate`,
-  `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema from the
-  start.
+  `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
+  from the start. Define what is redacted before a line is written, and how long
+  logs are kept.
 - [ ] **0.5 Use the kit here.** Enable agent-skills-kit's `kit-dev` and `kit-ci` and
   create this repo's `.claude/project-profile.md`.
+- [ ] **0.6 Architecture: backend, state store and identity.** Write
+  `docs/architecture.md`: the backend interface and the state store interface
+  (seams 5 and 6), where the owner's identity comes from (D14), what `list` treats
+  as the source of truth, and what "identical" means for two instances (7.4).
+- [ ] **0.7 Credential design.** Decide, for each credential an instance needs, how
+  it's issued, scoped, kept outside the instance and revoked (D13). At least: GitHub
+  access to one repo, and model access. Check each mechanism against the provider's
+  current docs and record the result in `docs/credentials.md`, with anything not
+  confirmed marked "unverified".
+- [ ] **0.8 Runtime checks against Claude Code.** Confirm against its docs or source,
+  and record in `docs/runtime-claude-code.md`:
+  - whether `PreToolUse` hooks run in prompt-free mode, for sub-agents and for MCP
+    tools
+  - which settings the agent can't override from inside the instance
+  - how to pin the version and turn off self-update
+  - where token and cost figures come from (telemetry or the session transcript)
+  - how to measure the starting context
+  - how headless runs and session resume work, and where session history is stored
+
+  Steps 1.4, 1.6, 1.7, 3.1 and 3.2 depend on these answers. A "no" changes those
+  steps before they start.
+
+**Exit:** the manifest validates, and the three design documents exist with no open
+question that blocks Phase 1.
 
 ### Phase 1: A preloaded instance on Docker
 
-- [ ] **1.1 Image build from a manifest.** Includes the app checkout, dependencies,
-  Claude Code, the manifest's plugins, settings, hooks and MCP configs. Builds are
-  reproducible, with base images and tools pinned.
-- [ ] **1.2 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`.
-  Every instance has an owner, and `list` shows owner, age and status.
-- [ ] **1.3 Event log writer.** Hooks in the instance append tool calls, usage and
-  lifecycle events. The log is written outside the container, so it survives
-  `down`.
-- [ ] **1.4 Measure starting context.** Record the context size at the start of the
+- [ ] **1.1 Public sample project.** A small public app with a manifest. Every later
+  step is built and tested against it, and the quickstart uses it.
+- [ ] **1.2 Image build and lock file.** `keelson build` makes the image from the
+  manifest: the app checkout, dependencies, Claude Code, and the manifest's plugins,
+  settings, hooks and MCP configs. It writes `keelson.lock` with everything that was
+  resolved: base image digest, Claude Code version (self-update off), each plugin's
+  commit, the Keelson version, and the built image's digest per architecture. Images
+  are built for amd64 and arm64 and can be pushed to a registry. `up` runs a digest
+  from the lock file, never a tag.
+- [ ] **1.3 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`, all
+  through the backend interface.
+  - Every instance has an owner, and `list` shows owner, age and status, read from
+    the backend, so it's right even after a crash.
+  - `up` fetches the base branch, creates a work branch, and re-runs setup when the
+    dependency lock file changed since the image was built.
+  - A failed `up` removes whatever it created.
+  - The manifest's `limits.cpu` and `limits.memory` are applied.
+- [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
+  `attach` (an interactive terminal on the agent's session), `keelson run
+  <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
+  history is kept in the state store, so a session resumes after a detach or a stop.
+- [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are issued
+  at `up`, scoped to the instance, kept in a broker outside it and revoked at `down`.
+  A test reads everything the agent can read inside the instance and finds no
+  secret.
+- [ ] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
+  to the state store by a process the agent can't write to, so the agent can't edit
+  or delete its own log. The redaction rules from 0.4 run before each line is
+  written, and a test plants a secret in a tool call and shows it isn't logged.
+- [ ] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
-- [ ] **1.5 Credentials per instance.** Issued at `up`, scoped to the instance,
-  never written into the image, and revoked at `down`.
-- [ ] **1.6 Public sample app.** Write a manifest for a small public app, so the
-  quickstart works for anyone.
+- [ ] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
+  changes and unpushed commits are saved to the state store. `keelson up --resume
+  <instance>` restores them into a new instance. A test kills an instance mid-edit
+  and gets the work back.
+- [ ] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
+  a scripted session with the model stubbed, and `down`, then checks nothing is left
+  behind. It runs on every PR from here on.
+- [ ] **1.10 Quickstart and `keelson doctor`.** `doctor` checks Docker, disk, the
+  registry and credentials, and says how to fix what's wrong. The README quickstart
+  takes a new user from clone to an attached instance of the sample project.
+- [ ] **1.11 AWS spike.** Limited to three working days. Run one instance of the
+  sample project on a cloud host: a manually prepared account, a host that pulls the
+  image by digest, and `up`, `attach` and `down` through the backend interface.
+  Record boot time, what the interface was missing, and what Docker-only assumptions
+  turned up. Fix the interfaces now; leave hardening to Phase 8. The spike's code may
+  be thrown away.
+
+**Exit:** a new user follows the quickstart and builds a small change in an instance,
+with permission prompts on. The spike's findings are folded into
+`docs/architecture.md`.
 
 ### Phase 2: Disposable test environment
 
 - [ ] **2.1 Manifest `test_env`.** Services (Compose), seed command, readiness check
   and preview port.
-- [ ] **2.2 Preview URL** for each instance, reachable by the agent and by the owner.
-- [ ] **2.3 Teardown that always runs.** Runs on `down`, on errors and on interrupt,
-  and checks afterwards that no containers, volumes or networks are left behind.
-- [ ] **2.4 Idle timeout.** Pause or stop an instance after the manifest's
-  `limits.idle_timeout`, and log it.
+- [ ] **2.2 Preview URL** for each instance, reachable by the agent and by the owner
+  and by nobody else. Two instances of one project on one host don't collide on
+  ports, names or volumes, and a test runs two at once.
+- [ ] **2.3 Teardown that always runs.** Runs on `down`, on errors and on interrupt.
+  It saves work first (1.8), then checks that no containers, volumes or networks are
+  left behind.
+- [ ] **2.4 Idle timeout.** After the manifest's `limits.idle_timeout`, save work,
+  stop the instance and log it. `up --resume` brings it back.
+
+**Exit:** the agent runs the sample project's tests against its own database, and the
+owner opens the preview URL.
 
 ### Phase 3: Trust layer
 
-- [ ] **3.1 Policy file and gate.** A `PreToolUse` hook checks each action against
-  the project's policy. Every decision (allow, deny or ask) is logged with its reason.
-  The hook fails closed. Set a latency budget for the hook, since it runs on every
-  tool call, and measure it in CI (D7).
-- [ ] **3.2 Work without prompts, but only inside the gate.** Prompt-free mode is
-  allowed only in an instance where the gate is active. Startup refuses it
-  otherwise.
-- [ ] **3.3 Network egress allowlist** for each instance, set from the manifest.
-- [ ] **3.4 Gate evals.** Cases where the agent tries outward-facing or destructive
-  actions. Each case is shown to fail when the gate is broken.
-- [ ] **3.5 Audit view.** `keelson log <instance>` shows gate decisions and
-  outward-facing actions.
+- [ ] **3.1 Policy file and gate.** A policy format with a JSON Schema. A
+  `PreToolUse` hook checks each action against the project's policy: shell commands,
+  file tools and MCP tools. Every decision (allow, deny or ask) is logged with its
+  reason. The hook fails closed. Set a latency budget for the hook, since it runs on
+  every tool call, and measure it in CI (D7).
+- [ ] **3.2 The agent can't change its own guardrails.** Settings, hooks, the policy
+  and the event log are outside what the agent's user can write. Tests try to edit
+  each one from inside the instance and fail.
+- [ ] **3.3 Enforce at the boundary.** The hook sees a command, not what a script
+  does, so the broker (1.5) applies the same policy to every outward request before
+  it adds a credential. A script that calls an outside API directly is refused
+  unless the policy allows that action. The hook gives a fast answer and a readable
+  reason; the broker is what enforces.
+- [ ] **3.4 Network egress allowlist** for each instance, by domain, set from the
+  manifest. Traffic leaves only through the proxy: direct connections by IP address
+  and unlisted DNS lookups fail. The model endpoint is reached only through the
+  broker.
+- [ ] **3.5 Approvals.** An "ask" decision goes into a queue. The owner sees it in
+  the attached session and in `keelson approvals`, and answers with `keelson approve`
+  or `keelson deny`. The agent waits on that one action. An unanswered request
+  becomes a denial after the policy's timeout. Only the owner, or approvers the
+  policy names, can answer. Every request and answer is logged.
+- [ ] **3.6 Work without prompts, but only inside the gate.** Prompt-free mode starts
+  only when the gate, the broker, the egress allowlist and the checks from 3.2 are
+  all active, and startup refuses it otherwise. If any of them stops working while
+  the instance runs, the instance pauses.
+- [ ] **3.7 Ship through the gate.** Pushing the work branch and opening a PR are
+  gated actions with a default policy: push to the instance's own branch is allowed,
+  opening a PR asks. An end-to-end test takes the sample project from `up` to an
+  open PR.
+- [ ] **3.8 Gate evals.** Cases where the agent tries outward-facing or destructive
+  actions, including ways around the hook: a script that calls an API directly, an
+  edit to settings, an MCP tool, a different tool for the same action. Each case is
+  shown to fail when the gate is broken.
+- [ ] **3.9 Audit view.** `keelson log <instance>` shows gate decisions, approvals
+  and outward-facing actions.
+- [ ] **3.10 Container hardening.** The agent runs as an unprivileged user with
+  capabilities dropped, no access to the Docker socket and resource limits. Record
+  in the threat model what prompt-free mode is allowed to do on Docker and what
+  waits for a VM.
 
-**After Phase 3, reassess** phases 4–8 against what the event log shows (D8).
+**Exit:** the agent builds a feature on the sample project with no permission
+prompts and opens a PR through the gate, and every eval in 3.8 passes.
+
+**After Phase 3, reassess** the order and shape of the remaining steps against what
+the event log shows (D8). V1's scope stays as §2 defines it.
 
 ### Phase 4: Memory and preferences across instances
 
-- [ ] **4.1 User store** kept outside instances, with three kinds kept apart:
-  preferences (structured), learned memory (one user) and project knowledge (lives
-  in the project's repo).
-- [ ] **4.2 Load at `up`, save back before `down`.** Memory written during a session
-  is reviewed before it's kept.
-- [ ] **4.3 Turn preferences into enforcement.** Structured preferences become hooks
-  and settings, for example "pause before commit" becomes a gate on `git commit`.
-  Only fuzzy preferences go in as text.
-- [ ] **4.4 Layering with a floor.** Team baseline, then user, then project, then
-  instance. Later layers can make rules stricter but can never loosen a team
-  guardrail. Tests prove this.
-- [ ] **4.5 Projects stay separate.** Tests prove memory from project A never loads
-  into project B.
+- [ ] **4.1 User store** in the state store, keyed by owner and project, with three
+  kinds kept apart: preferences (structured), learned memory (one user) and project
+  knowledge (lives in the project's repo). Document the format and how each kind
+  reaches the runtime (0.8).
+- [ ] **4.2 Load at `up`, save as you go.** Memory written during a session is
+  checkpointed to the store at intervals and at `down`, so a crash loses at most one
+  interval. New entries are pending until the owner accepts them in `keelson memory
+  review`, and pending entries aren't loaded. Entries are scanned for secrets before
+  they're saved.
+- [ ] **4.3 Two instances, one user.** Two instances of the same user save back at
+  the same time without losing an entry. Conflicting entries show up in review.
+  Tests prove this.
+- [ ] **4.4 Projects and users stay separate.** Tests prove memory from project A
+  never loads into project B, and one user's memory never loads for another.
+- [ ] **4.5 Project knowledge goes back as a PR.** A lesson meant for the project's
+  repo is proposed through the gate like any other change, never written directly.
+- [ ] **4.6 Turn preferences into enforcement** *(after V1)*. Structured preferences
+  become hooks and settings, for example "pause before commit" becomes a gate on
+  `git commit`. Only fuzzy preferences go in as text.
 
-### Phase 5: Issue tracker (GitHub Issues first)
+**Exit:** a preference and a learned fact from one instance are present in the next
+one, after review, on a different machine when the store is shared (7.2).
+
+### Phase 5: Issue tracker (GitHub Issues first) *(after V1)*
 
 - [ ] **5.1 Tracker interface.** Read an issue, create an issue, search for
   duplicates, link a PR.
@@ -139,32 +292,89 @@ to one standard, one feature at a time.
 
 ### Phase 6: Cost and usage
 
-- [ ] **6.1 Usage report** per user, instance and task, from the event log.
+- [ ] **6.1 Usage report** per user, instance and task, from the event logs in the
+  state store, so it covers every machine that shares the store.
 - [ ] **6.2 Budgets.** Warn, then pause at the limit, per instance and per user.
-  Pausing waits for the owner and loses no work.
-- [ ] **6.3 Context budget per manifest.** Warn when a change to the manifest
-  increases the starting context past a threshold.
-- [ ] **6.4 Model recommender v1.** Readable rules based on task type and size. Each
-  recommendation shows its reason and a rough cost, and the user can override it.
-  Suggestions are per role (lead agent and sub-agents), and the model names come
-  from configuration.
-- [ ] **6.5 Tune from outcomes.** Compare cost, retries and review findings by model
-  and task type, and adjust the rules from that data.
+  Pausing saves work (1.8), waits for the owner and loses nothing.
+- [ ] **6.3 Context budget per manifest** *(after V1)*. Warn when a change to the
+  manifest increases the starting context past a threshold.
+- [ ] **6.4 Model recommender v1** *(after V1)*. Readable rules based on task type
+  and size. Each recommendation shows its reason and a rough cost, and the user can
+  override it. Suggestions are per role (lead agent and sub-agents), and the model
+  names come from configuration.
+- [ ] **6.5 Tune from outcomes** *(after V1)*. Compare cost, retries and review
+  findings by model and task type, and adjust the rules from that data.
+
+**Exit (V1 part):** an instance that reaches its budget pauses, and the report shows
+why.
 
 ### Phase 7: A shared baseline for a team
 
-- [ ] **7.1 Team config.** Pins the image recipe, plugin versions, policy and
-  integrations.
-- [ ] **7.2 Reproduce it.** A second person runs `up` from the same team config and
-  gets an identical instance. Write a test that checks this.
-- [ ] **7.3 Credentials per user** inside a shared team config.
+- [ ] **7.1 Team config.** Define what it holds and where it lives (D15). It holds
+  what a team shares across its projects and members: the policy floor, who may
+  approve, budget ceilings, and where the shared store and registry are. The
+  manifest stays the place for project facts, and `keelson.lock` stays the place for
+  pinned versions.
+- [ ] **7.2 Shared store and registry.** A remote implementation of the state store
+  interface, and images built once in CI, pushed, and pulled by digest by every
+  member. Nobody's instance runs an image built on their own machine.
+- [ ] **7.3 Layering with a floor.** Team baseline, then user, then project, then
+  instance. Later layers can make rules stricter but can never loosen a team
+  guardrail. Tests prove this.
+- [ ] **7.4 Reproduce it.** A second person runs `up` at the same commit and gets an
+  identical instance: the same image digest, resolved policy, settings and plugin
+  versions (0.6 defines the list). A test compares two instances and fails on any
+  difference.
+- [ ] **7.5 Credentials per user** inside a shared team config. One member's
+  instance can't use another member's credentials.
+- [ ] **7.6 Seeing and reaching each other's instances.** `list --all` shows the
+  team's instances. Only the owner can attach to or approve for an instance, unless
+  the team config names others. The usage report covers the team.
+
+**Exit:** two people on different machines get identical instances from one repo, and
+each sees only their own memory.
 
 ### Phase 8: AWS backend
 
-- [ ] **8.1 Packer AMIs** built from the same manifest.
-- [ ] **8.2 Same CLI, second backend.** `keelson up --backend aws`.
-- [ ] **8.3 Time and cost limits** for each cloud instance, plus cleanup of orphaned
-  resources.
+- [ ] **8.1 Account setup.** `keelson aws init` creates what the backend needs with
+  least privilege (roles, network, the store's bucket) and `keelson aws destroy`
+  removes it. Both are documented, and neither needs console clicks.
+- [ ] **8.2 Thin host image.** A Packer AMI that holds only what's needed to run the
+  project's image by digest. Its ID goes in `keelson.lock`. It contains no project
+  code and no secrets.
+- [ ] **8.3 Same CLI, second backend.** `keelson up --backend aws`, with `attach`,
+  `run`, `list` and `down` working as they do on Docker, and no inbound ports open
+  for access (D16).
+- [ ] **8.4 Preview URL with a login.** Reachable by the owner and the agent only.
+- [ ] **8.5 Broker and egress on AWS.** The same broker and domain allowlist as on
+  Docker. The host's own cloud role can't read another instance's data or the
+  store's other users.
+- [ ] **8.6 Time and cost limits** for each cloud instance: idle stop, a maximum
+  lifetime, tags for owner and instance, and `keelson aws sweep` to find and remove
+  orphaned resources.
+- [ ] **8.7 One test suite, two backends.** The backend tests and the gate evals run
+  against Docker on every PR and against AWS on demand and nightly. Record boot
+  time, and what prompt-free mode is allowed on a VM.
+
+**Exit:** the Phase 3 exit check passes on AWS, and a sweep afterwards finds nothing.
+
+### Phase 9: Adoption and release
+
+- [ ] **9.1 `keelson init`.** Scaffolds a manifest, a starting policy and a test
+  environment file in a project, then validates them.
+- [ ] **9.2 Install and release.** A build step to JavaScript or a single executable
+  (Node won't strip types under `node_modules`), a published package, and a version
+  the manifest can require. Until then, `bin` points at the `.ts` entry.
+- [ ] **9.3 Upgrades.** A newer Keelson reads older manifests, lock files, event logs
+  and stores, or `keelson migrate` converts them. It never guesses at a version it
+  doesn't know.
+- [ ] **9.4 Documentation.** Adopting Keelson in a project, the policy reference,
+  running it for a team, the AWS backend, and what to do when something breaks.
+- [ ] **9.5 V1 acceptance run.** Run the scenario in §2 with two people on Docker
+  and on AWS, building a real change to the sample project and one to Keelson
+  itself. Record the results in the README.
+
+**Exit:** the V1 scenario passes and is recorded.
 
 ## 5. Stretch goals (not scheduled)
 
@@ -209,10 +419,41 @@ to one standard, one feature at a time.
 | D5 | Use an existing third-party token-saving mod? | No. Cost work is Keelson's own, built from its own measurements (Phase 6, S6) | **No; build our own** (2026-12-05) |
 | D6 | License? | Apache-2.0: it includes a patent grant and contribution terms, which companies check before adopting infrastructure tools | **Apache-2.0** (2026-12-05) |
 | D7 | Implementation language? | TypeScript on Node. Keelson spends its time waiting on Docker, networks and model APIs, so language speed rarely matters. The TypeScript ecosystem has the Claude Agent SDK, the reference MCP SDK, Playwright and the kit's tools. The one place speed matters is the gate hook, which runs on every tool call: step 3.1 sets a latency budget for it, and the policy format and event log are language-neutral, so the gate alone could be rewritten later if it misses the budget | **TypeScript on Node** (2026-12-05) |
-| D8 | After Phase 3: what changes for phases 4–8? | Reassess from the event log and from how instances are actually used | Open (after Phase 3) |
-| D9 | Public from the first commit, or after Phase 1? | Public from the start, with the private-name scan from 0.1. The commit history shows how the project was built, which supports goals 1 and 2 | **Public from the start** (2026-12-05) |
+| D8 | After Phase 3: what changes for the remaining steps? | Reassess their order and shape from the event log and from how instances are actually used. V1's scope (D12) isn't reopened | Open (after Phase 3) |
+| D9 | Public from the first commit, or after Phase 1? | Public from the start, with the private-name scan from 0.1. The commit history shows how the project was built, which supports goals 3 and 4 | **Public from the start** (2026-12-05) |
+| D10 | Build on Docker before AWS, or AWS first? | Docker first: the manifest, gate, broker, log and memory are the unproven parts and behave the same on both, and Docker is fast, free and runs in CI. Design for the cloud from the start (seams 5 and 6), and run a short AWS spike right after Phase 1 (1.11), while the interfaces are cheap to change | **Docker first, cloud-shaped, early spike** (2026-12-08) |
+| D11 | How do the backends stay identical? | One image, built once, run by digest everywhere. The AMI is a thin host for that image, not a second build of the project. Cost: a second layer of networking and some boot time on AWS, measured in 1.11 | **One image on every backend** (2026-12-08) |
+| D12 | What is V1? | The scenario in §2. Memory, the team baseline, AWS and release are in; the tracker, the model recommender and preference enforcement come after | **As §2** (2026-12-08) |
+| D13 | Where do credentials live, and how is each issued? | Outside the instance, in a broker that adds them to approved requests. The mechanism for each credential comes from 0.7 | **Brokered** (2026-12-08); mechanisms open (0.7) |
+| D14 | Where does the owner's identity come from? | An authenticated identity, for example the GitHub login, so it means the same thing on every machine | **Authenticated identity** (2026-12-08); source open (0.6) |
+| D15 | Where does the team config live? | A repo the team owns, referenced at a pinned commit, so a change to the floor is reviewed like code | Open (7.1) |
+| D16 | How do people reach a cloud instance? | Through the provider's session service, with no inbound SSH. Confirm against current AWS docs in 1.11 | Open (1.11) |
 
 ## 7. Progress log
 
 | Step | PR | Date | Notes |
 |---|---|---|---|
+| 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
+
+## 8. Revision notes
+
+**2026-12-08, plan audit.** The first version would have produced a guarded
+single-developer tool on local Docker. It didn't commit to the cloud backend, memory
+or team use, and several things those depend on had no step. This revision:
+
+- defines V1 with an acceptance scenario and a scope line (§2, D12)
+- adds the backend and state store seams and the one-image rule (§3, D10, D11)
+- adds design steps before Phase 1 for architecture, credentials and what Claude
+  Code actually supports (0.6–0.8)
+- adds the steps that get work out of an instance and keep it safe: fetch and branch
+  at `up` (1.3), sessions (1.4), saved work (1.8), shipping through the gate (3.7)
+- moves credentials out of the instance and enforcement to the boundary (1.5, 3.2,
+  3.3), and adds approvals (3.5) and container hardening (3.10)
+- adds the lock file and the registry so "identical" has a mechanism (1.2, 7.2, 7.4)
+- fills in memory (4.2–4.5), team use (7.1, 7.6) and AWS (8.1–8.7), and moves
+  layering to the team phase, where the baseline it depends on exists (7.3)
+- adds an end-to-end test in CI (1.9), the early AWS spike (1.11) and a phase for
+  adoption and release (Phase 9)
+
+Steps were renumbered. `docs/manifest.md`, `docs/threat-model.md` and `README.md`
+use the new numbers.

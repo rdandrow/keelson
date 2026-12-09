@@ -13,6 +13,7 @@ This is a draft. Plan step 0.2 turns it into a spec with a JSON Schema.
 
 ```yaml
 version: 0
+keelson: ">=0.1"                # the Keelson version this manifest needs (0.2)
 
 project:
   name: example-project
@@ -22,7 +23,7 @@ project:
 runtime: claude-code            # the only runtime until stretch goal S2
 
 image:
-  base: node:22-bookworm        # pinned by digest in the built image
+  base: node:22-bookworm        # resolved to a digest in keelson.lock
   setup:                        # run once at image build
     - npm ci
 
@@ -48,37 +49,57 @@ test_env:                       # Phase 2
 policy: .keelson/policy.yaml    # Phase 3
 
 network:
-  egress_allow:                 # Phase 3.3
+  egress_allow:                 # step 3.4
     - registry.npmjs.org
     - api.github.com
 
 limits:
-  idle_timeout: 2h              # Phase 2.4
-  budget:                       # Phase 6.2
+  cpu: 2                        # step 1.3
+  memory: 4g                    # step 1.3
+  idle_timeout: 2h              # step 2.4
+  max_lifetime: 24h             # step 8.6
+  budget:                       # step 6.2
     warn_usd: 5
     pause_usd: 10
 
-tracker:                        # Phase 5
+tracker:                        # Phase 5, after V1
   kind: github-issues
 ```
 
-## Fields read by every phase
+## Fields and the steps that read them
 
 | Field | Read by | Notes |
 |---|---|---|
 | `version` | all | The manifest schema version. Keelson refuses versions it doesn't know |
-| `project.*`, `image.*` | 1.1 | |
-| `runtime` | 1.1 | One of the four seams (plan §3) |
-| `agent.plugins`, `agent.mcp` | 1.1 | Pinned versions come from the team config (Phase 7) |
-| `agent.model.endpoint` | 1.1 | One of the four seams (plan §3) |
-| `agent.context_budget_tokens` | 1.4, 6.3 | |
+| `keelson` | all | The Keelson versions this manifest works with. Keelson refuses to run outside the range |
+| `project.*`, `image.*` | 1.2, 1.3 | `up` fetches `base_branch` and creates a work branch from it |
+| `runtime` | 1.2 | One of the seams (plan §3) |
+| `agent.plugins`, `agent.mcp` | 1.2 | The versions actually used are recorded in `keelson.lock` |
+| `agent.model.endpoint` | 1.2, 1.5 | One of the seams (plan §3). The instance reaches it through the broker |
+| `agent.context_budget_tokens` | 1.7, 6.3 | |
 | `test_env.*` | Phase 2 | |
 | `policy`, `network.*` | Phase 3 | |
-| `limits.*` | 2.4, 6.2 | |
-| `tracker.*` | Phase 5 | |
+| `limits.cpu`, `limits.memory` | 1.3 | |
+| `limits.idle_timeout` | 2.4 | |
+| `limits.max_lifetime` | 8.6 | |
+| `limits.budget.*` | 6.2 | |
+| `tracker.*` | Phase 5 | After V1 |
 
-Instances also get fields that are **not** in the manifest:
-- the **owner**, from whoever ran `up`
-- **credentials**, issued at `up` (step 1.5)
+## The lock file (`keelson.lock`)
 
-Secrets never go in a manifest.
+`keelson build` writes `keelson.lock` next to the manifest (step 1.2), and the project
+commits it. It records what the manifest resolved to: the base image's digest, the
+Claude Code version, each plugin's commit, the Keelson version, the built image's
+digest for each architecture, and the cloud host image once Phase 8 exists. `up` runs
+what the lock file names, so two people at the same commit get the same instance
+(step 7.4).
+
+## What isn't in the manifest
+
+- the **owner**, from the authenticated identity of whoever ran `up` (plan D14)
+- **credentials**, issued at `up` and kept in a broker outside the instance (step 1.5)
+- the **backend** (`docker` or `aws`), chosen at `up`
+- what a team shares across projects: the policy floor, approvers, budget ceilings,
+  and where the shared store and registry are. Those go in the team config (step 7.1)
+
+Secrets never go in a manifest or a lock file.
