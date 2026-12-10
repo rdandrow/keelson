@@ -18,6 +18,10 @@ current source of work.
   `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
+- `.claude/settings.json`: enables agent-skills-kit's `kit-dev` and `kit-ci`, and makes
+  Claude Code ask before the usual commands that push, change a PR or run a workflow.
+- `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
+  kit's skills. Update it in the PR that changes one of them.
 - `scripts/check.sh`: run it before every commit. It checks for machine paths, scans
   for private names, runs ShellCheck, `actionlint` on the workflows, the type check
   and the tests. A missing tool is a warning locally and an error in CI.

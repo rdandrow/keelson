@@ -1,0 +1,104 @@
+# Project profile
+
+<!--
+Read by agent-skills-kit skills and agents (every kit plugin).
+Facts about THIS repo only: commands, ports, paths, conventions. The workflows
+and guidance live in the kit's skills. Keep the headings; write "n/a" for anything that doesn't apply
+rather than deleting the section, so skills can tell "not applicable" from
+"not filled in yet".
+-->
+
+## Stack
+
+TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
+Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
+package, npm. So far only `--version` and `--help` exist.
+
+## Run
+
+- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`
+- **Ready check:** n/a (no server)
+- **Port:** n/a
+- **Status / stop:** n/a (nothing stays running)
+- **Services:** n/a until plan step 1.3 starts instances on Docker. Update this section then
+- **Production build:** none: `tsc` only type-checks. Plan step 9.2 adds a release build
+- **Worktree setup:** `npm ci` is enough. `scripts/scan-terms.sh` reads the main clone's
+  `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
+- **Quirks:** code may use only syntax Node can erase: no `enum`, `namespace` or
+  parameter properties (the type check refuses them)
+
+## Test
+
+- **Baseline (all gates):** `scripts/check.sh` (about 10 seconds): machine paths, the
+  private-name scan, ShellCheck, actionlint, the type check and every test. Locally a
+  missing ShellCheck or actionlint is only a warning, so read the output
+- **Unit / one test:** `npm test`; one file: `node --test src/cli.test.ts`; by name:
+  `node --test --test-name-pattern="<text>" <file>`
+- **Scoped runs:** n/a (single package)
+- **E2E:** no browser tests. `scripts/pre-push.test.ts` runs the hook and `check.sh` end
+  to end in a throwaway clone with local remotes (most of the suite's time)
+- **Types / lint / format:** `npm run typecheck` (strict, see `tsconfig.json`);
+  ShellCheck and actionlint run inside `scripts/check.sh`. No TypeScript linter, no
+  formatter, no baseline file
+- **Generated code:** n/a
+- **Mutation testing:** no tool. Break the behavior by hand to show a new test can fail
+- **Test locations:** next to the code, `*.test.ts` in `src/` and `scripts/`
+
+## Plan
+
+- **Source of work:** `docs/plans/keelson-v1.md`
+- **Picking the next item:** the first unticked step, following the plan's **Build
+  order** line (6.1 and 6.2 come before 7, the rest of 6 after V1). Skip steps marked
+  *(after V1)*. Stop and ask when a step depends on an open decision (the plan's
+  **Decisions** section), unless settling it is what the step is for (0.6 and D14, 0.7
+  and D13): then bring the owner a recommendation
+- **Done when:** what the step says is built and checked, its checkbox is ticked, and
+  its **Progress log** row is in the same PR. Each phase ends with an **Exit** check.
+  A step's PR says how it will be checked before the code is written
+- **Conventions skill:** n/a. The rules are in `CLAUDE.md`; constraints for every step
+  are in the plan's section 3
+
+## Branching
+
+- **Base branch:** `main`
+- **Branch names:** `feature/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`
+- **Merge method:** merge commits. The owner merges
+- **Stacked PRs:** none so far; ask first
+- **PR body:** Summary, then the test plan `CLAUDE.md` lists (**Before opening a PR**,
+  step 6). Scan the title and body with `scripts/scan-terms.sh` before posting (step 7).
+  The repo is public: never name private repos, employers or people
+
+## Browser
+
+- **Harness:** n/a (no web pages yet; plan step 2.2 adds preview URLs)
+- **URLs / accounts:** n/a
+- **Viewports / themes:** n/a
+- **Stale-build guard:** n/a
+- **PR screenshots:** n/a
+- **Tool quirks:** n/a
+
+## CI
+
+- **Workflows:** `.github/workflows/ci.yml`, on PRs and pushes to `main`: `Keelson
+  checks` runs `scripts/check.sh` on Ubuntu (about 30 seconds); `Tests (macOS)` runs
+  `npm test` (about a minute once it gets a runner)
+- **Required checks:** `Keelson checks`, by the rule in `CLAUDE.md`. GitHub doesn't
+  enforce it: `main` had no ruleset or branch protection on 2026-12-10, so check it
+  before a merge. `Tests (macOS)` isn't required
+- **Artifacts:** n/a
+- **Lighthouse / perf budgets:** n/a
+- **CI quirks:**
+  - The private-name scan can't run on GitHub (`.forbidden-terms` is gitignored). It
+    runs in local checks and the pre-push hook only
+  - `Tests (macOS)` can wait for a runner until GitHub cancels it after 15 minutes,
+    which marks the whole run failed (seen on `main`, 2026-12-09). Read each job's
+    result, not the run's
+
+## Dependencies
+
+- **Package managers / lockfiles:** npm (`package-lock.json`)
+- **Upgrade policy:** Dependabot, monthly: actions in one group, dev minor and patch
+  updates in another, each major on its own. Each new dependency needs a reason in its PR
+- **Held packages:** none
+- **Tooling traps:** Dependabot doesn't bump the `actionlint` pin in `ci.yml`: change its
+  version and checksum together, by hand.
