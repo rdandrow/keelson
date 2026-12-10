@@ -108,7 +108,7 @@ are marked *(after V1)*.
   `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
   from the start. Define what is redacted before a line is written, and how long
   logs are kept.
-- [ ] **0.5 Use the kit here.** Enable agent-skills-kit's `kit-dev` and `kit-ci` and
+- [x] **0.5 Use the kit here.** Enable agent-skills-kit's `kit-dev` and `kit-ci` and
   create this repo's `.claude/project-profile.md`.
 - [ ] **0.6 Architecture: backend, state store and identity.** Write
   `docs/architecture.md`: the backend interface and the state store interface
@@ -442,6 +442,7 @@ each sees only their own memory.
 | Step | PR | Date | Notes |
 |---|---|---|---|
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
+| 0.5 | #? | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before a push, a PR change or a workflow run |
 
 ## 8. Revision notes
 
