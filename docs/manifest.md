@@ -38,7 +38,7 @@ agent:
       - kit-dev@agent-skills-kit
       - kit-testing@agent-skills-kit
   mcp:                          # names from Keelson's integrations catalog
-    - github
+    - github                    # goes through the broker (0.7)
   model:
     endpoint: default           # configuration, so a gateway can be put in front later
   context_budget_tokens: 40000  # warn when the starting context grows past this (6.3)
@@ -91,15 +91,17 @@ tracker:                        # Phase 5, after V1
 | `limits.idle_timeout` | 2.4 | |
 | `limits.run.*` | 1.4 | A headless run stops at whichever comes first |
 | `limits.max_lifetime` | 8.6 | |
-| `limits.budget.*` | 3.7, 6.2 | 3.7 enforces `pause_usd` at the broker. 6.2 adds warnings and per-user limits |
+| `limits.budget.*` | 3.7, 6.2 | 3.7 enforces `pause_usd` at the broker, and prompt-free mode needs it set. 6.2 adds warnings and per-user limits |
 | `tracker.*` | Phase 5 | After V1 |
 
 ## Which copy is used
 
 The agent can edit its own checkout, so Keelson reads the manifest, `keelson.lock`, the
 policy and the test environment file from the base branch, or from a path the owner
-passes on the host (step 1.3). A change the agent makes to one of them takes effect only
-once it's merged, and pushing it needs the owner's approval (step 3.8).
+passes on the host (step 1.3). With a path on the host, the lock file next to that
+manifest is used, which is how a locally built image is run (step 1.2). A change the
+agent makes to one of them takes effect only once it's merged, and pushing it needs the
+owner's approval (step 3.8).
 
 ## The lock file (`keelson.lock`)
 

@@ -40,9 +40,10 @@ prompt-free mode is unsafe, and step 3.7 refuses to start it or pauses the insta
 | A script or MCP tool performs an outward action the hook never sees | 3.3 enforcement at the broker, 3.4 egress, 3.9 evals for ways around the hook |
 | Secret exfiltration | 1.5 credentials kept outside the instance, 3.4 egress, 1.6 redaction, 3.8 secret scan on every pushed commit, 4.2 secret scan on memory |
 | The agent edits its settings, hooks, policy or event log | 3.2 guardrails outside the agent's reach, 1.6 log written from outside |
-| The agent loosens its next instance, or changes CI, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
-| Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo from outside, 3.9 evals |
-| The host process stops, and nothing enforces or logs | 0.6 and 1.3 no outside access while it's down, 3.7 pauses the instance |
+| The agent loosens its next instance, or changes a CI workflow, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
+| Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
+| The host process stops, and nothing enforces or logs | 3.4 no outside access while it's down, 3.7 stops the agent |
+| The model's server-side tools reach a host the egress allowlist refuses | 3.3 refused at the broker, 3.9 evals |
 | A request reaches the host's network or cloud metadata | 3.4 private and metadata addresses refused, 8.5 |
 | Destructive commands inside the instance | Disposable instance, 1.8 saved work, 2.3 teardown; host stays out of reach |
 | Escape to the host | 3.6 container hardening, Phase 8 VM isolation |
@@ -65,6 +66,10 @@ Accepted for V1. Step 0.3 reviews this list.
 - **Allowlisted hosts.** The proxy sees the host name, not the request. A script can
   send data to an allowlisted host that accepts uploads, such as a package registry,
   using an attacker's own credential. Keep the allowlist short.
+- **CI runs the agent's code.** Protected paths cover the workflow files, not the tests
+  and scripts they run. A pushed branch can run the agent's code in the project's CI,
+  outside the instance's network limits. Give CI on those branches no secrets and a
+  read-only token.
 - **Test results are the agent's word.** Tests run inside the instance, where the agent
   can fake them. CI on the PR is the check to rely on.
 - **Secret scans match known patterns.** An encoded or unusual secret can pass.
