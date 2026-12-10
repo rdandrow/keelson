@@ -50,7 +50,8 @@ package, npm. So far only `--version` and `--help` exist.
 - **Picking the next item:** the first unticked step, following the plan's **Build
   order** line (6.1 and 6.2 come before 7, the rest of 6 after V1). Skip steps marked
   *(after V1)*. Stop and ask when a step depends on an open decision (the plan's
-  **Decisions** section)
+  **Decisions** section), unless settling it is what the step is for (0.6 and D14, 0.7
+  and D13): then bring the owner a recommendation
 - **Done when:** what the step says is built and checked, its checkbox is ticked, and
   its **Progress log** row is in the same PR. Each phase ends with an **Exit** check.
   A step's PR says how it will be checked before the code is written

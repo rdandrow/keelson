@@ -442,7 +442,7 @@ each sees only their own memory.
 | Step | PR | Date | Notes |
 |---|---|---|---|
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
-| 0.5 | #? | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before a push, a PR change or a workflow run |
+| 0.5 | #? | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
 
 ## 8. Revision notes
 

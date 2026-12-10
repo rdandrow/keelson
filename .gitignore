@@ -7,3 +7,5 @@ dist/
 .env.*
 # local-only list of private names the scan in plan step 0.1 checks for
 .forbidden-terms
+# Claude Code puts its own git worktrees here; scripts/check.sh would fail on them
+.claude/worktrees/
