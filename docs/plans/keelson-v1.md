@@ -1,10 +1,11 @@
 # Plan: Keelson v1
 
 Status: **Phase 0 in progress**. Created 2026-12-05. Revised 2026-12-08 after an
-audit of the plan (see **Revision notes** at the end). Tick a step's checkbox and add
-its **Progress log** row in the PR that completes it. Build it with
-`kit-dev:work-step` (once the kit is enabled here in step 0.5), one step per PR unless
-a step says otherwise, following `CLAUDE.md`'s **Before opening a PR**.
+audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
+end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
+it. Build it with `kit-dev:work-step` (once the kit is enabled here in step 0.5), one
+step per PR unless a step says otherwise, following `CLAUDE.md`'s **Before opening a
+PR**.
 
 ## 1. Why
 
@@ -52,8 +53,8 @@ and the run is recorded (step 9.5):
 7. A usage report shows what each developer's instances cost.
 
 **In V1:** Phases 0–3, Phase 4 except 4.6, steps 6.1 and 6.2, and Phases 7, 8 and 9.
-**After V1:** step 4.6, Phase 5, steps 6.3–6.5, and the stretch goals. Steps after V1
-are marked *(after V1)*.
+**After V1:** step 4.6, Phase 5, steps 6.3–6.5, Phase 10 (hardening), and the stretch
+goals. Steps after V1 are marked *(after V1)*.
 
 **Build order:** 0, 1, 2, 3, 4, 6.1–6.2, 7, 8, 9.
 
@@ -78,6 +79,13 @@ are marked *(after V1)*.
 - **One image on every backend** (D11). The project's image is built once, pushed to a
   registry and run by digest. A cloud host is a thin machine that runs that same
   image. No backend builds the project a second way.
+- **The agent's repo is untrusted.** The agent controls its hooks, config and contents,
+  and Git runs programs that a repo's config names. Keelson never runs Git on that repo
+  on the host. Git there runs inside the instance, as the agent's user, or on a copy in
+  a throwaway container (1.8), and whatever comes out is treated as data.
+- **The agent can't change the rules for its next instance.** The manifest, lock file,
+  policy and test environment file are read from the base branch, or from a path the
+  owner passes on the host. They are never read from the agent's work branch.
 - **Credentials stay outside the instance** (D13). A broker next to the instance adds
   them to approved requests. The agent never holds a long-lived secret.
 - **No laptop assumptions in core.** No host bind mounts for state, no credentials
@@ -113,12 +121,29 @@ are marked *(after V1)*.
 - [ ] **0.6 Architecture: backend, state store and identity.** Write
   `docs/architecture.md`: the backend interface and the state store interface
   (seams 5 and 6), where the owner's identity comes from (D14), what `list` treats
-  as the source of truth, and what "identical" means for two instances (7.4).
+  as the source of truth, and what "identical" means for two instances (7.4). Also
+  define the **host process**: the long-running process that owns everything that
+  outlives one CLI command (the broker, the egress proxy, the event log writer, the
+  idle timer, approval timeouts and memory checkpoints). Cover how it starts, whether
+  there is one per host or per instance, and how it finds its instances again after a
+  crash, a Docker restart or a laptop waking from sleep. Say what notices that it has
+  died: something outside it and out of the agent's reach, such as a supervisor in the
+  instance that stops the agent when a heartbeat is missed (tested in 3.7).
 - [ ] **0.7 Credential design.** Decide, for each credential an instance needs, how
   it's issued, scoped, kept outside the instance and revoked (D13). At least: GitHub
-  access to one repo, and model access. Check each mechanism against the provider's
-  current docs and record the result in `docs/credentials.md`, with anything not
-  confirmed marked "unverified".
+  access to one repo, model access, which is an API key (D18), and pulling and pushing
+  images in a private registry (D19) from a laptop, CI and a cloud host. The broker
+  offers an endpoint for each service it holds a credential for (D17), so this step also
+  lists:
+  - **The GitHub actions the agent needs**, such as opening a PR and reading issues and
+    CI results. Each is a named action the broker offers, not general API access.
+  - **How the agent calls them.** Test whether the `gh` CLI works through a broker
+    endpoint (its `http_unix_socket` setting is one route to try), and do the same for
+    the GitHub MCP server. Where they don't, the agent gets a small Keelson command or
+    MCP tool.
+
+  Check each mechanism against the provider's current docs and record the result in
+  `docs/credentials.md`, with anything not confirmed marked "unverified".
 - [ ] **0.8 Runtime checks against Claude Code.** Confirm against its docs or source,
   and record in `docs/runtime-claude-code.md`:
   - whether `PreToolUse` hooks run in prompt-free mode, for sub-agents and for MCP
@@ -128,7 +153,7 @@ are marked *(after V1)*.
   - where token and cost figures come from (telemetry or the session transcript)
   - how to measure the starting context
   - how headless runs and session resume work, and where session history is stored
-
+  - which limits a headless run accepts (turns, spend, time)
   - how memory and preferences are loaded into a session
 
   Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.7 and 4.1 depend on these answers. A "no"
@@ -146,8 +171,11 @@ question that blocks Phase 1.
   settings, hooks and MCP configs. It writes `keelson.lock` with everything that was
   resolved: base image digest, Claude Code version (self-update off), each plugin's
   commit, the Keelson version, and the built image's digest per architecture. Images
-  are built for amd64 and arm64 and can be pushed to the manifest's `image.registry`.
-  `up` runs a digest from the lock file, never a tag.
+  are built for amd64 and arm64 and can be pushed to the manifest's `image.registry`,
+  which must be private, because the images contain Claude Code (D19).
+  `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
+  file. When the owner passes a manifest path on the host, it uses the lock file next to
+  that manifest, which is how an image built locally is run before its lock is merged.
 - [ ] **1.3 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`, all
   through the backend interface.
   - Every instance has an owner, and `list` shows owner, age and status, read from
@@ -155,6 +183,10 @@ question that blocks Phase 1.
   - `up` fetches the base branch, creates a work branch, and re-runs setup when a
     file the manifest lists in `image.setup_inputs` changed since the image was
     built.
+  - The host process from 0.6 starts with the first instance. A test kills it, starts
+    it again, and shows it picks up the running instances.
+  - The manifest and the other files that set an instance's rules are read as §3 says.
+    A test edits each one on the work branch and shows the next `up` ignores the edit.
   - A failed `up` removes whatever it created.
   - The manifest's `limits.cpu` and `limits.memory` are applied.
 - [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
@@ -163,7 +195,9 @@ question that blocks Phase 1.
   history is kept in the state store, so a session resumes after a detach or a stop.
   Until Phase 3 a headless run has nobody to answer a permission prompt, so it may
   use only tools that can't reach outside the instance (the list is confirmed in
-  0.8), and any other call is refused, not left waiting.
+  0.8), and any other call is refused, not left waiting. A headless run stops at the
+  manifest's `limits.run.max_turns` or `limits.run.max_time`, and its session can be
+  resumed.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are issued
   at `up`, scoped to the instance, kept in a broker outside it and revoked at `down`.
   A test reads everything the agent can read inside the instance and finds no
@@ -177,13 +211,17 @@ question that blocks Phase 1.
 - [ ] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
   changes and unpushed commits are saved to the state store. `keelson up --resume
   <instance>` restores them into a new instance. A test kills an instance mid-edit
-  and gets the work back.
+  and gets the work back. Another plants Git hooks and config in the agent's repo and
+  shows that saving and restoring never run them outside the instance. An instance that
+  died can't run Git, so its files are copied out as data, and Git runs on the copy in a
+  fresh container with no network and no credentials.
 - [ ] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
   a scripted session with the model stubbed, and `down`, then checks nothing is left
   behind. It runs on every PR from here on.
 - [ ] **1.10 Quickstart and `keelson doctor`.** `doctor` checks Docker, disk, the
   registry and credentials, and says how to fix what's wrong. The README quickstart
-  takes a new user from clone to an attached instance of the sample project.
+  takes a new user from clone to an attached instance of the sample project, building
+  the image on their own machine (D19) and running it from the local lock file (1.2).
 - [ ] **1.11 AWS spike.** Limited to three working days. Run one instance of the
   sample project on a cloud host: a manually prepared account, a host that pulls the
   image by digest, and `up`, `attach` and `down` through the backend interface.
@@ -225,34 +263,66 @@ owner opens the preview URL.
   does, so the broker (1.5) applies the same policy to every outward request before
   it adds a credential. A script that calls an outside API directly is refused
   unless the policy allows that action. The hook gives a fast answer and a readable
-  reason; the broker is what enforces.
+  reason; the broker is what enforces. It can read these requests because they come to
+  its own endpoints (D17); every other host is limited by 3.4. On the model endpoint it
+  forwards only the API paths Claude Code needs, and refuses tools that run on the
+  provider's side and contact other hosts (web fetch, remote MCP servers) unless the
+  policy allows them. Otherwise they'd be a way around the egress allowlist.
 - [ ] **3.4 Network egress allowlist** for each instance, by domain, set from the
   manifest. Traffic leaves only through the proxy: direct connections by IP address
-  and unlisted DNS lookups fail. The model endpoint is reached only through the
-  broker.
+  and unlisted DNS lookups fail. The proxy resolves each name itself, refuses private,
+  loopback and cloud metadata addresses, and connects to the address it checked. The
+  model endpoint and any service the broker holds a credential for, such as GitHub, are
+  reached only through the broker and can't be on the allowlist. A test stops the host
+  process and shows that nothing outside the instance can be reached.
 - [ ] **3.5 Approvals.** An "ask" decision goes into a queue. The owner sees it in
   the attached session and in `keelson approvals`, and answers with `keelson approve`
   or `keelson deny`. The agent waits on that one action. An unanswered request
   becomes a denial after the policy's timeout. Only the owner, or approvers the
-  policy names, can answer. Every request and answer is logged.
+  policy names, can answer. An approval covers one exact action (for a push, the commit
+  it names), so a changed action asks again. Answers are accepted only from outside the
+  instance: the attached session shows the request, but nothing the agent can write to
+  can answer it. Every request and answer is logged.
 - [ ] **3.6 Container hardening.** The agent runs as an unprivileged user with
   capabilities dropped, no access to the Docker socket and resource limits. Record
   in the threat model what prompt-free mode is allowed to do on Docker and what
   waits for a VM.
-- [ ] **3.7 Work without prompts, but only inside the gate.** Prompt-free mode starts
-  only when the gate, the broker, the egress allowlist, the checks from 3.2 and the
-  hardening from 3.6 are all active, and startup refuses it otherwise. If any of them
-  stops working while the instance runs, the instance pauses.
+- [ ] **3.7 Work without prompts, but only inside the gate.** First add a spending limit:
+  the broker counts usage on the model requests it forwards, and refuses more once the
+  instance reaches the manifest's `limits.budget.pause_usd`. It covers interactive
+  sessions too, which Claude Code's own limits don't. Prices come from a versioned table
+  in configuration. A model with no price is refused, and so is prompt-free mode without
+  a `pause_usd`. Requests already in flight can go slightly past the limit.
+
+  Prompt-free mode starts only when the gate, the broker, the egress allowlist, the
+  spending limit, the checks from 3.2 and the hardening from 3.6 are all active, and
+  startup refuses it otherwise. If any of them stops working while the instance runs, the
+  instance pauses. A test kills the host process during a task and shows the agent
+  stops.
 - [ ] **3.8 Ship through the gate.** Pushing the work branch and opening a PR are
   gated actions with a default policy: push to the instance's own branch is allowed,
-  opening a PR asks. An end-to-end test takes the sample project from `up` to an
-  open PR.
+  opening a PR asks, and merging is denied, so a person merges on GitHub. The agent
+  pushes to a **quarantine repo**: a bare repo outside the instance that Keelson creates
+  and configures. Before anything is forwarded to GitHub, every new commit (message,
+  author, file names and added lines) is checked there:
+  - A secret refuses the push. Use an existing scanner, chosen in this step.
+  - A change to a protected path asks the owner. The policy lists the paths. The default
+    list is the CI workflows and the files that set Keelson's rules (§3).
+  - Only the instance's own branch is forwarded.
+
+  An end-to-end test takes the sample project from `up` to an open PR. To act on CI
+  failures or review comments, the owner resumes the instance and asks (10.1 automates
+  it).
 - [ ] **3.9 Gate evals.** Cases where the agent tries outward-facing or destructive
   actions, including ways around the hook: a script that calls an API directly, an
-  edit to settings, an MCP tool, a different tool for the same action. Each case is
-  shown to fail when the gate is broken.
+  edit to settings, an MCP tool, a different tool for the same action. Also: hostile Git
+  hooks and config, a symlink to a protected path, a secret in an earlier commit that a
+  later one removes, a replayed instance credential, a request to a metadata address, a
+  model request that uses web fetch to reach an unlisted host, and an attempt to answer
+  its own approval. Each case is shown to fail when the gate is broken.
 - [ ] **3.10 Audit view.** `keelson log <instance>` shows gate decisions, approvals
   and outward-facing actions.
+
 **Exit:** the agent builds a feature on the sample project with no permission
 prompts and opens a PR through the gate, and every eval in 3.9 passes.
 
@@ -300,7 +370,8 @@ one, after review, on a different machine when the store is shared (7.2).
 
 - [ ] **6.1 Usage report** per user, instance and task, from the event logs in the
   state store, so it covers every machine that shares the store.
-- [ ] **6.2 Budgets.** Warn, then pause at the limit, per instance and per user.
+- [ ] **6.2 Budgets.** Build on the spending limit from 3.7: warn, then pause at the
+  limit, per instance and per user.
   Pausing saves work (1.8), waits for the owner and loses nothing.
 - [ ] **6.3 Context budget per manifest** *(after V1)*. Warn when a change to the
   manifest increases the starting context past a threshold.
@@ -323,8 +394,9 @@ why.
   manifest stays the place for project facts, and `keelson.lock` stays the place for
   pinned versions.
 - [ ] **7.2 Shared store and registry.** A remote implementation of the state store
-  interface, and images built once in CI, pushed, and pulled by digest by every
-  member. Nobody's instance runs an image built on their own machine.
+  interface, and images built once in CI, pushed to a private registry (D19), and
+  pulled by digest by every member. Nobody's instance runs an image built on their own
+  machine.
 - [ ] **7.3 Layering with a floor.** Team baseline, then user, then project, then
   instance. Later layers can make rules stricter but can never loosen a team
   guardrail. Tests prove this.
@@ -355,7 +427,8 @@ each sees only their own memory.
   for access (D16).
 - [ ] **8.4 Preview URL with a login.** Reachable by the owner and the agent only.
 - [ ] **8.5 Broker and egress on AWS.** The same broker and domain allowlist as on
-  Docker. The host's own cloud role can't read another instance's data or the
+  Docker. The instance can't reach the host's metadata service, so it can't get the
+  host's cloud role. The host's own cloud role can't read another instance's data or the
   store's other users.
 - [ ] **8.6 Time and cost limits** for each cloud instance: idle stop, a maximum
   lifetime, tags for owner and instance, and `keelson aws sweep` to find and remove
@@ -383,6 +456,22 @@ each sees only their own memory.
   itself. Record the results in the README.
 
 **Exit:** the V1 scenario passes and is recorded.
+
+### Phase 10: Hardening *(after V1)*
+
+What the 2026-12-10 gap review left out of V1 (§8), in priority order. Before starting a
+step, check that real use still calls for it.
+
+- [ ] **10.1 Follow a PR to merge.** Bring CI failures and review comments into the
+  instance as untrusted input, so the agent can fix them without the owner relaying
+  them. Pushes still go through 3.8, and a person still merges.
+- [ ] **10.2 Validate test environment changes.** Check a project's Compose file against
+  an allowed subset (no privileged mode, host mounts, host network or Docker socket).
+  In V1 the protection is that the file comes from the base branch, so a reviewer who
+  misses a dangerous change is the remaining risk.
+- [ ] **10.3 PR summary.** Post what ran, the cost, the approvals and the checks on the
+  PR, from the event log. Mark each item as enforced, estimated or reported by the
+  agent, because tests that ran inside the instance are only the agent's word.
 
 ## 5. Stretch goals (not scheduled)
 
@@ -415,6 +504,10 @@ each sees only their own memory.
   measurements.
 - **S7 More integrations** (design tools, chat), added to a project's manifest as MCP
   servers behind the gate.
+- **S8 Signed summaries.** Sign the PR summary (10.3) so it can be verified offline, if
+  someone who needs that proof asks for it.
+- **S9 Scheduled runs**, such as a nightly dependency check, each in its own instance
+  under the same gate and budget.
 
 ## 6. Decisions
 
@@ -436,6 +529,9 @@ each sees only their own memory.
 | D14 | Where does the owner's identity come from? | An authenticated identity, for example the GitHub login, so it means the same thing on every machine | **Authenticated identity** (2026-12-08); source open (0.6) |
 | D15 | Where does the team config live? | A repo the team owns, referenced at a pinned commit, so a change to the floor is reviewed like code | Open (7.1) |
 | D16 | How do people reach a cloud instance? | Through the provider's session service, with no inbound SSH. Confirm against current AWS docs in 1.11 | Open (1.11) |
+| D17 | How does the broker see inside an outward request? | Give the instance broker endpoints for the services that need a credential (the model, GitHub), and keep those services off the egress allowlist. Claude Code supports this through [`ANTHROPIC_BASE_URL`](https://code.claude.com/docs/en/env-vars). The alternative, intercepting TLS, needs a certificate authority in every instance, breaks tools that pin certificates, and has to interpret any request instead of a short list of named ones. Cost: a tool that calls GitHub directly may need a replacement | **Broker endpoints** (2026-12-10); `gh` support open (0.7) |
+| D18 | Which model credentials does V1 accept? | API keys only, each billed to its owner. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) let users configure their own API keys, but say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. Keeping the login inside the instance instead would break D13. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance, so Keelson's own testing is billed too. **Unverified:** the same page says a product that preinstalls Claude Code "may not remove, disable, or restrict any authentication method built into it". Keelson leaves the binary unmodified, but its network rules would block a subscription sign-in. Ask Anthropic whether that counts, and whether the condition covers a tool people run themselves. If it does, the fallback is letting an owner sign in inside their own instance, with prompt-free mode off | **API keys only in V1** (2026-12-10); terms question open (before 1.5) |
+| D19 | May an image that contains Claude Code be published? | Don't publish one. V1 doesn't need to: each user builds the public sample, and teams use a private registry. Claude Code's [license](https://github.com/anthropics/claude-code/blob/main/LICENSE.md) is "All rights reserved", and whether a public image is allowed is unverified. Cost: the quickstart includes a build. If that puts people off, ask Anthropic | **Private registries only in V1** (2026-12-10) |
 
 ## 7. Progress log
 
@@ -444,6 +540,33 @@ each sees only their own memory.
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 
 ## 8. Revision notes
+
+**2026-12-10, gap review.** Compared this plan with
+[gitseed](https://github.com/gitseed-dev/gitseed), an open-source control plane for
+coding agents that also keeps credentials away from the agent. Its code and security
+documents were read, not run. The comparison turned up eight gaps. All eight are closed
+in V1, because the claim that agents can work safely without prompts depends on them.
+They change existing steps and add none to V1. In priority order, where earlier means
+more later work depends on it:
+
+| Priority | Gap | Closed in V1 by | Left for after V1 |
+|---|---|---|---|
+| 1 | Nothing owned the work that outlives a CLI command | 0.6, 1.3, 3.7 | |
+| 2 | The broker couldn't see inside HTTPS, so 3.3 couldn't work as written | 0.7, 3.3, 3.4, D17 | |
+| 3 | Brokering a subscription login may break the provider's terms | 0.7, D18 | |
+| 4 | Publishing images that contain Claude Code may not be allowed | 1.2, 1.10, 7.2, D19 | |
+| 5 | The agent could loosen its next instance by editing files on its branch | §3, 1.3, 3.8 | Compose validation (10.2) |
+| 6 | Keelson's own Git commands could run the agent's hooks and config | §3, 1.8, 3.9 | |
+| 7 | Pushed commits weren't checked for secrets or protected files | 3.8, 3.9 | |
+| 8 | Prompt-free mode arrived before any spending limit | 1.4, 3.7 | |
+
+- Smaller changes in V1: approvals tied to one action and answered only from outside
+  the instance (3.5), metadata addresses blocked (3.4, 8.5), merging denied by default
+  (3.8), more evals (3.9), and known residual risks in the threat model.
+- After V1: following a PR to merge (10.1) and the PR summary (10.3). Not scheduled:
+  signed summaries (S8) and scheduled runs (S9).
+- Not adopted: its web UI, several runtimes at once, fixed workflow stages, Kubernetes
+  backend and large MCP server. None of them serves the goals in §2.
 
 **2026-12-08, plan audit.** The first version would have produced a guarded
 single-developer tool on local Docker. It didn't commit to the cloud backend, memory
