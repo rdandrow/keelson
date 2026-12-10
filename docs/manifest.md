@@ -79,7 +79,7 @@ tracker:                        # Phase 5, after V1
 | `keelson` | all | The Keelson versions this manifest works with. Keelson refuses to run outside the range |
 | `project.*`, `image.*` | 1.2, 1.3 | `up` fetches `base_branch` and creates a work branch from it |
 | `image.setup_inputs` | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
-| `image.registry` | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private while plan D19 is open. Without it, images stay on the machine that built them |
+| `image.registry` | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private (plan D19). Without it, images stay on the machine that built them |
 | `runtime` | 1.2 | One of the seams (plan §3) |
 | `agent.plugins`, `agent.mcp` | 1.2 | The versions actually used are recorded in `keelson.lock` |
 | `agent.model.endpoint` | 1.2, 1.5 | One of the seams (plan §3). The instance reaches it through the broker |

@@ -76,7 +76,7 @@ Accepted for V1. Step 0.3 reviews this list.
 
 - How strong the isolation is on Docker compared with a VM, and what that allows
   prompt-free mode to do on each backend (3.6, 8.7).
-- How each credential is issued and scoped, and how the broker sees inside a request
-  (0.7, plan D17 and D18).
+- How each credential is issued and scoped, and which GitHub actions the broker offers
+  (0.7, plan D17).
 - Who can approve a gated action in S3 collab threads.
 - How long event logs are kept (0.4).

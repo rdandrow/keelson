@@ -130,14 +130,16 @@ goals. Steps after V1 are marked *(after V1)*.
   can't reach anything outside itself.
 - [ ] **0.7 Credential design.** Decide, for each credential an instance needs, how
   it's issued, scoped, kept outside the instance and revoked (D13). At least: GitHub
-  access to one repo, and model access. Two choices belong here:
-  - **How the broker sees a request** (D17). An ordinary HTTPS proxy sees only the host
-    name, so 3.3 can't apply a policy to the request itself.
-  - **Which model credential V1 accepts** (D18).
+  access to one repo, and model access, which is an API key (D18). The broker offers an
+  endpoint for each service it holds a credential for (D17), so this step also lists:
+  - **The GitHub actions the agent needs**, such as opening a PR and reading issues and
+    CI results. Each is a named action the broker offers, not general API access.
+  - **How the agent calls them.** Test whether the `gh` CLI works through a broker
+    endpoint (its `http_unix_socket` setting is one route to try). If it doesn't, the
+    agent gets a small Keelson command or MCP tool.
 
-  Check each mechanism against the provider's
-  current docs and record the result in `docs/credentials.md`, with anything not
-  confirmed marked "unverified".
+  Check each mechanism against the provider's current docs and record the result in
+  `docs/credentials.md`, with anything not confirmed marked "unverified".
 - [ ] **0.8 Runtime checks against Claude Code.** Confirm against its docs or source,
   and record in `docs/runtime-claude-code.md`:
   - whether `PreToolUse` hooks run in prompt-free mode, for sub-agents and for MCP
@@ -166,7 +168,7 @@ question that blocks Phase 1.
   resolved: base image digest, Claude Code version (self-update off), each plugin's
   commit, the Keelson version, and the built image's digest per architecture. Images
   are built for amd64 and arm64 and can be pushed to the manifest's `image.registry`,
-  which must be private while D19 is open, because the images contain Claude Code.
+  which must be private, because the images contain Claude Code (D19).
   `up` runs a digest from the lock file, never a tag.
 - [ ] **1.3 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`, all
   through the backend interface.
@@ -253,8 +255,8 @@ owner opens the preview URL.
   does, so the broker (1.5) applies the same policy to every outward request before
   it adds a credential. A script that calls an outside API directly is refused
   unless the policy allows that action. The hook gives a fast answer and a readable
-  reason; the broker is what enforces. It can do so only for requests it can read
-  (D17).
+  reason; the broker is what enforces. It can read these requests because they come to
+  its own endpoints (D17); every other host is limited by 3.4.
 - [ ] **3.4 Network egress allowlist** for each instance, by domain, set from the
   manifest. Traffic leaves only through the proxy: direct connections by IP address
   and unlisted DNS lookups fail. The proxy resolves each name itself, refuses private,
@@ -510,9 +512,9 @@ step, check that real use still calls for it.
 | D14 | Where does the owner's identity come from? | An authenticated identity, for example the GitHub login, so it means the same thing on every machine | **Authenticated identity** (2026-12-08); source open (0.6) |
 | D15 | Where does the team config live? | A repo the team owns, referenced at a pinned commit, so a change to the floor is reviewed like code | Open (7.1) |
 | D16 | How do people reach a cloud instance? | Through the provider's session service, with no inbound SSH. Confirm against current AWS docs in 1.11 | Open (1.11) |
-| D17 | How does the broker see inside an outward request? | Give the instance broker endpoints for the services that need a credential (the model, GitHub), and keep those services off the egress allowlist. The alternative, intercepting TLS, needs a certificate authority in every instance and breaks tools that pin certificates | Open (0.7) |
-| D18 | Which model credentials does V1 accept? | API keys only. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance | Open (0.7) |
-| D19 | May an image that contains Claude Code be published? | Treat it as no until confirmed: private registries only, and the public sample is built by each user. Its [license](https://github.com/anthropics/claude-code/blob/main/LICENSE.md) is "All rights reserved", and the terms set conditions for preinstalling it. Whether a public image is allowed is unverified | Open (before 1.2) |
+| D17 | How does the broker see inside an outward request? | Give the instance broker endpoints for the services that need a credential (the model, GitHub), and keep those services off the egress allowlist. Claude Code supports this through [`ANTHROPIC_BASE_URL`](https://code.claude.com/docs/en/env-vars). The alternative, intercepting TLS, needs a certificate authority in every instance, breaks tools that pin certificates, and has to interpret any request instead of a short list of named ones. Cost: a tool that calls GitHub directly may need a replacement | **Broker endpoints** (2026-12-10); `gh` support open (0.7) |
+| D18 | Which model credentials does V1 accept? | API keys only. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. Keeping the login inside the instance instead would break D13. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance, so Keelson's own testing is billed too. Revisit after V1 if adopters ask | **API keys only in V1** (2026-12-10) |
+| D19 | May an image that contains Claude Code be published? | Don't publish one. V1 doesn't need to: each user builds the public sample, and teams use a private registry. Claude Code's [license](https://github.com/anthropics/claude-code/blob/main/LICENSE.md) is "All rights reserved", and whether a public image is allowed is unverified. Cost: the quickstart includes a build. If that puts people off, ask Anthropic | **Private registries only in V1** (2026-12-10) |
 
 ## 7. Progress log
 
