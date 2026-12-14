@@ -41,23 +41,34 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
   };
 }
 
-// A value for an error message. Unlike JSON.stringify, it can't throw.
+// A value for an error message. Unlike JSON.stringify, it can't throw, and it doesn't
+// print NaN as null.
 export function show(value: unknown): string {
   if (typeof value === "bigint") return `${value} (bigint)`;
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {
-    return "a value that contains itself";
+    return "a value that can't be shown as JSON";
   }
 }
+
+// How many objects and lists may sit inside one another. Far more than any format
+// here needs, and few enough that walking a value can't run out of stack.
+export const MAX_DEPTH = 64;
 
 type Step = { key: string } | { index: number };
 
 function pathOf(steps: readonly Step[]): string {
   let path = "";
   for (const s of steps) {
-    if ("index" in s) path += `[${s.index}]`;
-    else path += path === "" ? s.key : `.${s.key}`;
+    if ("index" in s) {
+      path += `[${s.index}]`;
+      continue;
+    }
+    // An empty key is printed as "", or the message would name no field.
+    const key = s.key === "" ? '""' : s.key;
+    path += path === "" ? key : `.${key}`;
   }
   return path;
 }
@@ -72,6 +83,7 @@ function notJson(value: unknown, steps: Step[], above: Set<object>): string | un
   if (typeof value === "number") return Number.isFinite(value) ? undefined : not(String(value));
   if (typeof value !== "object") return not(typeof value);
   if (above.has(value)) return at(pathOf(steps), "contains itself");
+  if (steps.length >= MAX_DEPTH) return at(pathOf(steps), `nested more than ${MAX_DEPTH} levels deep`);
   const isArray = Array.isArray(value);
   if (!isArray) {
     const proto: unknown = Object.getPrototypeOf(value);
@@ -80,10 +92,14 @@ function notJson(value: unknown, steps: Step[], above: Set<object>): string | un
     }
   }
   above.add(value);
+  // Array.from visits the holes of a sparse array, which `map` would skip.
   const entries: [Step, unknown][] = isArray
-    ? value.map((v, index) => [{ index }, v])
+    ? Array.from(value, (v, index) => [{ index }, v])
     : Object.keys(value).map((key) => [{ key }, (value as Record<string, unknown>)[key]]);
   for (const [step, child] of entries) {
+    // JSON.stringify leaves out a field set to undefined, so it is an absent field.
+    // In a list it would be written as null, which is a different value: refused.
+    if (child === undefined && "key" in step) continue;
     steps.push(step);
     const problem = notJson(child, steps, above);
     steps.pop();
@@ -116,8 +132,9 @@ function describe(e: ErrorObject, data: unknown): string {
     case "unevaluatedProperties":
       return at(path(String(e.params["unevaluatedProperty"])), "unknown field");
     case "required":
-    case "dependentRequired":
       return at(path(String(e.params["missingProperty"])), "required");
+    case "dependentRequired":
+      return at(path(String(e.params["missingProperty"])), `required with ${String(e.params["property"])}`);
     case "enum":
       return at(path(), `must be one of ${show(e.params["allowedValues"])}`);
     case "const":

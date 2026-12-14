@@ -173,9 +173,16 @@ function keysInText(json: string): number {
   return count;
 }
 
+// Walks with its own stack: a line can nest deeper than function calls can.
 function keysInValue(value: unknown): number {
-  if (typeof value !== "object" || value === null) return 0;
-  const children: unknown[] = Array.isArray(value) ? value : Object.values(value);
-  const own = Array.isArray(value) ? 0 : children.length;
-  return children.reduce<number>((sum, child) => sum + keysInValue(child), own);
+  let count = 0;
+  const todo: unknown[] = [value];
+  while (todo.length > 0) {
+    const next = todo.pop();
+    if (typeof next !== "object" || next === null) continue;
+    const children: unknown[] = Array.isArray(next) ? next : Object.values(next);
+    if (!Array.isArray(next)) count += children.length;
+    for (const child of children) todo.push(child);
+  }
+  return count;
 }

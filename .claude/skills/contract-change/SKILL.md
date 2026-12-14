@@ -58,6 +58,12 @@ Ajv checks the shape of plain JSON. Each of these got past it in the first versi
   on an alias with no anchor. Wrap it, and return an error line.
 - **An error message that throws.** `JSON.stringify` throws on a `BigInt` and on a
   value that contains itself. Use `show()` from `src/schema.ts`.
+- **Nesting deep enough to overflow the stack.** A function that walks a parsed value
+  by calling itself crashes on a line nested a few thousand deep. `compileSchema`
+  refuses past `MAX_DEPTH`; anything that walks a value before that uses its own stack.
+- **A parser that warns through `process.emitWarning`.** The YAML parser reports a
+  list used as a key that way, not in `doc.warnings`. Refuse the input before the
+  call that warns.
 - **A pattern that checks layout only.** Digits in the right places aren't a date, and
   a dotted name can be an IP address.
 

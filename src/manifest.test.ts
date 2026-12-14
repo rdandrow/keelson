@@ -115,7 +115,7 @@ test("a manifest for another schema version is refused before anything else", ()
 test("a manifest that refers to itself is refused, not crashed on", () => {
   assert.deepEqual(validateManifest("version: &v [*v]\n", "0.1.0"), {
     ok: false,
-    errors: ["version: this Keelson reads manifest version 0 only, and this manifest says a value that contains itself"],
+    errors: ["version: this Keelson reads manifest version 0 only, and this manifest says a value that can't be shown as JSON"],
   });
   assert.deepEqual(errorsFor((t) => t + "agent: &a\n  mcp: [*a]\n"), ["agent.mcp[0]: contains itself"]);
 });
@@ -143,6 +143,10 @@ test("unknown fields are refused at every level", () => {
   assert.deepEqual(errorsFor((t) => t + "__proto__:\n  policy: x\n"), ["__proto__: unknown field"]);
   assert.deepEqual(errorsFor((t) => t + "constructor: x\n"), ["constructor: unknown field"]);
   assert.deepEqual(errorsFor((t) => t + "123: x\n"), ["123: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "'': x\n"), ['"": unknown field']);
+  assert.deepEqual(errorsFor((t) => t.replace("version: 0", "version: .nan")), [
+    "version: this Keelson reads manifest version 0 only, and this manifest says NaN",
+  ]);
   assert.deepEqual(errorsFor((t) => t + "network:\n  egress_allow: [a1.example.com, xn--p1ai.xn--p1ai]\n"), []);
 });
 
@@ -203,6 +207,10 @@ test("YAML that can't be read, or that the parser had to guess at, is refused", 
     [MINIMAL + "policy: *shared\n", /^YAML: Unresolved alias/],
     [`a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\n${MINIMAL}`, /^YAML: Excessive alias count/],
     // YAML 1.1 reads the same text differently: dates, sets, yes and no.
+    // A list or a mapping as a key has no JSON form, and the parser would make one up.
+    [MINIMAL + "? [a, b]\n: x\n", /^YAML: a key must be plain text, at line 9/],
+    [MINIMAL + "limits:\n  ? {a: 1}\n  : x\n", /^YAML: a key must be plain text, at line 10/],
+    [MINIMAL + "x: &k cpu\nlimits:\n  *k : 1\n", /^YAML: a key must be plain text, at line 11/],
     ["%YAML 1.1\n---\n" + MINIMAL, /^YAML: only YAML 1\.2 is read/],
     ["%YAML 1.1\n---\n" + MINIMAL + "agent: 2001-12-14\n", /^YAML: only YAML 1\.2 is read/],
     ["%YAML 1.1\n---\n" + MINIMAL + "limits: !!set {}\n", /^YAML: only YAML 1\.2 is read/],

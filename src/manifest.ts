@@ -2,7 +2,7 @@
 // in docs/manifest.md and schemas/manifest.v0.schema.json. Everything here refuses
 // what it can't read: an unknown schema version, an unknown field, a version range
 // it can't parse.
-import { parseDocument } from "yaml";
+import { isScalar, LineCounter, parseDocument, visit } from "yaml";
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
 import { compileSchema, show } from "./schema.ts";
 import { checkVersionRange } from "./version-range.ts";
@@ -48,7 +48,8 @@ function isMapping(value: unknown): value is Record<string, unknown> {
 // `text` is the manifest file's contents. `keelsonVersion` is the running Keelson's
 // version, which the manifest's `keelson` range must include.
 export function validateManifest(text: string, keelsonVersion: string): ManifestResult {
-  const doc = parseDocument(text);
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(text, { lineCounter });
   // A YAML warning (an unknown tag, for one) means the parser guessed. Refuse it.
   const yamlProblems = [...doc.errors, ...doc.warnings];
   if (yamlProblems.length > 0) {
@@ -59,6 +60,18 @@ export function validateManifest(text: string, keelsonVersion: string): Manifest
   if (doc.schema.name !== "core") {
     return { ok: false, errors: ["YAML: only YAML 1.2 is read. Remove the %YAML directive"] };
   }
+  // A list, a mapping or an alias as a key has no JSON form. The parser would turn it
+  // into text and say so only through a Node warning.
+  const badKeys: string[] = [];
+  visit(doc, {
+    Pair(_, pair) {
+      if (isScalar(pair.key)) return;
+      const offset = (pair.key as { range?: [number, number, number] } | null)?.range?.[0];
+      const where = offset === undefined ? "" : `, at line ${lineCounter.linePos(offset).line}`;
+      badKeys.push(`YAML: a key must be plain text${where}`);
+    },
+  });
+  if (badKeys.length > 0) return { ok: false, errors: badKeys };
   let data: unknown;
   try {
     // Throws on an alias with no anchor, and on aliases that expand without end.

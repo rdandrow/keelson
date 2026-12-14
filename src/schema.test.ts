@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compileSchema, show } from "./schema.ts";
+import { compileSchema, MAX_DEPTH, show } from "./schema.ts";
 
 test("a schema with a keyword Ajv doesn't know is refused when compiled", () => {
   assert.throws(() => compileSchema({ type: "object", requried: ["a"] }), /unknown keyword: "requried"/);
@@ -60,8 +60,8 @@ test("a field required because another is present is named like any required fie
     properties: { a: { type: "integer" }, b: { type: "integer" }, in: { type: "object", dependentRequired: { a: ["b"] } } },
     dependentRequired: { a: ["b"] },
   });
-  assert.deepEqual(check({ a: 1 }), ["b: required"]);
-  assert.deepEqual(check({ in: { a: 1 } }), ["in.b: required"]);
+  assert.deepEqual(check({ a: 1 }), ["b: required with a"]);
+  assert.deepEqual(check({ in: { a: 1 } }), ["in.b: required with a"]);
   assert.deepEqual(check({ a: 1, b: 2 }), []);
 });
 
@@ -76,7 +76,12 @@ test("a value that isn't JSON is refused before the schema sees it", () => {
   assert.deepEqual(check(new Date(0)), ["not a plain JSON value (Date)"]);
   assert.deepEqual(check({ x: [1, 2n] }), ["x[1]: not a plain JSON value (bigint)"]);
   assert.deepEqual(check({ x: () => 1 }), ["x: not a plain JSON value (function)"]);
-  assert.deepEqual(check({ x: undefined }), ["x: not a plain JSON value (undefined)"]);
+  // JSON.stringify drops a field set to undefined, so it counts as absent. In a list
+  // it would become null, so there it is refused, and so is a hole.
+  assert.deepEqual(check({ x: undefined }), []);
+  assert.deepEqual(check({ x: [undefined] }), ["x[0]: not a plain JSON value (undefined)"]);
+  assert.deepEqual(check({ x: [1, , 2] }), ["x[1]: not a plain JSON value (undefined)"]);
+  assert.deepEqual(check({ x: new Array(3) }), ["x[0]: not a plain JSON value (undefined)"]);
   assert.deepEqual(check({ x: Number.NaN }), ["x: not a plain JSON value (NaN)"]);
   assert.deepEqual(check({ x: Number.POSITIVE_INFINITY }), ["x: not a plain JSON value (Infinity)"]);
   const loop: Record<string, unknown> = {};
@@ -96,7 +101,32 @@ test("show never throws, whatever it is given", () => {
   assert.equal(show(undefined), "undefined");
   const loop: unknown[] = [];
   loop.push(loop);
-  assert.equal(show(loop), "a value that contains itself");
+  assert.equal(show(loop), "a value that can't be shown as JSON");
+  assert.equal(show([1n]), "a value that can't be shown as JSON");
+  assert.equal(show(Number.NaN), "NaN");
+  assert.equal(show(Number.NEGATIVE_INFINITY), "-Infinity");
+});
+
+test("nesting past the limit is refused, however deep it goes", () => {
+  const check = compileSchema({ type: "object" });
+  const nest = (depth: number): unknown => {
+    let value: unknown = 1;
+    for (let i = 0; i < depth; i++) value = i % 2 === 0 ? [value] : { a: value };
+    return value;
+  };
+  assert.deepEqual(check({ a: nest(MAX_DEPTH - 1) }), []);
+  assert.match(check({ a: nest(MAX_DEPTH) })[0] ?? "", /: nested more than 64 levels deep$/);
+  assert.match(check({ a: nest(200_000) })[0] ?? "", /: nested more than 64 levels deep$/);
+});
+
+test("a field whose name is empty is still named", () => {
+  const check = compileSchema({
+    type: "object",
+    additionalProperties: false,
+    properties: { in: { type: "object", additionalProperties: false } },
+  });
+  assert.deepEqual(check({ "": 1 }), ['"": unknown field']);
+  assert.deepEqual(check({ in: { "": 1 } }), ['in."": unknown field']);
 });
 
 test("defaults are filled in only when asked for", () => {

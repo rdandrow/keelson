@@ -16,7 +16,7 @@ by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schem
 - UTF-8 text, **one JSON object per line**, each line ending in a newline. No line is
   ever changed or removed by Keelson while the instance exists.
 - No object in a line has the same key twice, so a line reads the same way in every
-  JSON parser.
+  JSON parser. Objects and lists nest at most 64 deep.
 - **An unknown field or an unknown `type` is an error**, for the writer and for a
   reader. A line that doesn't match the schema is never written. A reader that meets
   one reports it and doesn't guess.

@@ -88,7 +88,7 @@ It exits 0 when the manifest is valid and 1 when it isn't, with one line per pro
 on standard error. It checks, in this order:
 
 1. The file is YAML 1.2 that reads one way: no duplicate keys, no unknown tags, no
-   `%YAML 1.1` directive, no alias without an anchor, one document, and a mapping at
+   `%YAML 1.1` directive, no alias without an anchor, only plain text as a key, one document, and a mapping at
    the top.
 2. `version` is a manifest version this Keelson reads. If it isn't, nothing else is
    checked, because the other fields can't be judged against the wrong version's

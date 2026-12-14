@@ -158,7 +158,7 @@ test("fields that depend on another field's value are required with it", () => {
     assert.deepEqual(errorsFor("approval", { state, by: "octocat" }), []);
   }
   assert.deepEqual(errorsFor("approval", { state: "timed_out" }), []);
-  assert.deepEqual(errorsFor("usage", { cost_usd: 0.01 }), ["prices: required"]);
+  assert.deepEqual(errorsFor("usage", { cost_usd: 0.01 }), ["prices: required with cost_usd"]);
   assert.deepEqual(errorsFor("usage", { cost_usd: 0.01, prices: "2026-12-01" }), []);
 });
 
@@ -186,6 +186,22 @@ test("values of the wrong shape are refused with the field's name", () => {
     const errors = errorsFor(type, change);
     assert.equal(errors.length, 1, `${type} ${JSON.stringify(change)} gave ${JSON.stringify(errors)}`);
     assert.match(errors[0] ?? "", expected);
+  }
+});
+
+test("a field set to undefined counts as absent", () => {
+  assert.deepEqual(errorsFor("tool_call", { reason: undefined, session: undefined }), []);
+  assert.deepEqual(errorsFor("tool_call", { tool: undefined }), ["tool: required"]);
+  assert.deepEqual(errorsFor("tool_call", { input: { a: [1, , 2] } }), ["input.a[1]: not a plain JSON value (undefined)"]);
+});
+
+test("a line nested too deeply is refused, not crashed on", () => {
+  const deep = (n: number) => JSON.stringify(MINIMAL["tool_call"]).replace("}", `,"input":{"a":${"[".repeat(n)}${"]".repeat(n)}}}`);
+  assert.equal(parseEventLine(deep(20)).ok, true);
+  for (const n of [100, 5_000, 200_000]) {
+    const r = parseEventLine(deep(n));
+    assert.equal(r.ok, false, `depth ${n}`);
+    assert.match(r.ok ? "" : (r.errors[0] ?? ""), /^input\.a(\[0\])+: nested more than 64 levels deep$/);
   }
 });
 
