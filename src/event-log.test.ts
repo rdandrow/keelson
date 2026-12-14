@@ -1,0 +1,154 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import schema from "../schemas/event.v0.schema.json" with { type: "json" };
+import { parseEventLine, validateEvent } from "./event-log.ts";
+
+const COMMON = { v: 0, seq: 3, ts: "2026-12-14T09:30:00.000Z", instance: "sample-7f3a", owner: "octocat" };
+
+// The smallest valid event of each type.
+const MINIMAL: Record<string, Record<string, unknown>> = {
+  lifecycle: { ...COMMON, type: "lifecycle", action: "create", status: "ok" },
+  tool_call: { ...COMMON, type: "tool_call", tool: "Bash", status: "ok" },
+  gate: { ...COMMON, type: "gate", action: "shell", decision: "deny", at: "hook", reason: "no rule allows it" },
+  approval: {
+    ...COMMON,
+    type: "approval",
+    request: "r1",
+    state: "requested",
+    action: "github.pr.open",
+    action_digest: `sha256:${"a".repeat(64)}`,
+  },
+  usage: { ...COMMON, type: "usage", model: "m", input_tokens: 1, output_tokens: 0, source: "broker" },
+  model_choice: { ...COMMON, type: "model_choice", role: "lead", model: "m", reason: "configured" },
+  outcome: { ...COMMON, type: "outcome", kind: "run_finished" },
+  log_error: { ...COMMON, type: "log_error", original_type: "tool_call", reason: "redaction failed" },
+};
+
+function errorsFor(type: string, change: Record<string, unknown>, remove: string[] = []): string[] {
+  const event: Record<string, unknown> = { ...MINIMAL[type], ...change };
+  for (const field of remove) delete event[field];
+  const r = validateEvent(event);
+  return r.ok ? [] : r.errors;
+}
+
+test("the smallest event of every type in the schema is valid", () => {
+  assert.deepEqual(Object.keys(MINIMAL).sort(), [...schema.properties.type.enum].sort());
+  for (const [type, event] of Object.entries(MINIMAL)) {
+    assert.deepEqual(validateEvent(event), { ok: true, event }, type);
+  }
+});
+
+test("every example line in docs/event-log.md is valid, and every type has one", () => {
+  const doc = readFileSync(new URL("../docs/event-log.md", import.meta.url), "utf8");
+  const block = /```jsonl\n([\s\S]*?)```/.exec(doc)?.[1];
+  assert.ok(block, "docs/event-log.md has a jsonl example");
+  const seen = new Set<string>();
+  const lines = block.trimEnd().split("\n");
+  lines.forEach((line, i) => {
+    const r = parseEventLine(line);
+    assert.deepEqual(r.ok ? [] : r.errors, [], `example line ${i + 1}`);
+    assert.ok(r.ok);
+    assert.equal(r.event.seq, i, "the examples number their lines from 0");
+    seen.add(r.event.type);
+  });
+  assert.deepEqual([...seen].sort(), [...schema.properties.type.enum].sort());
+});
+
+test("the doc has a section for every type in the schema", () => {
+  const doc = readFileSync(new URL("../docs/event-log.md", import.meta.url), "utf8");
+  for (const type of schema.properties.type.enum) {
+    assert.ok(doc.includes(`### \`${type}\`\n`), `a section for ${type}`);
+  }
+});
+
+test("each common field is required", () => {
+  for (const field of ["seq", "ts", "instance", "owner", "type"]) {
+    assert.deepEqual(errorsFor("outcome", {}, [field]), [`${field}: required`]);
+  }
+});
+
+test("an event for another schema version is refused before anything else", () => {
+  assert.deepEqual(errorsFor("outcome", { v: 1, new_field: true }), [
+    "v: this Keelson reads event version 0 only, and this event says 1",
+  ]);
+  assert.deepEqual(errorsFor("outcome", {}, ["v"]), ["v: required"]);
+});
+
+test("an unknown type or an unknown field is refused", () => {
+  assert.match(errorsFor("outcome", { type: "note" })[0] ?? "", /^type: must be one of \["lifecycle",/);
+  assert.deepEqual(errorsFor("outcome", { note: "x" }), ["note: unknown field"]);
+  // A field that belongs to another type is unknown here.
+  assert.deepEqual(errorsFor("outcome", { tool: "Bash" }), ["tool: unknown field"]);
+  assert.deepEqual(errorsFor("tool_call", { decision: "allow" }), ["decision: unknown field"]);
+});
+
+test("each type's own required fields are required", () => {
+  const required: Record<string, string[]> = {
+    lifecycle: ["action", "status"],
+    tool_call: ["tool", "status"],
+    gate: ["action", "decision", "at", "reason"],
+    approval: ["request", "state", "action", "action_digest"],
+    usage: ["model", "input_tokens", "output_tokens", "source"],
+    model_choice: ["role", "model", "reason"],
+    outcome: ["kind"],
+    log_error: ["original_type", "reason"],
+  };
+  assert.deepEqual(Object.keys(required).sort(), Object.keys(MINIMAL).sort());
+  for (const [type, fields] of Object.entries(required)) {
+    for (const field of fields) {
+      assert.deepEqual(errorsFor(type, {}, [field]), [`${field}: required`], `${type} without ${field}`);
+    }
+  }
+});
+
+test("fields that depend on another field's value are required with it", () => {
+  assert.deepEqual(errorsFor("lifecycle", { status: "failed" }), ["reason: required"]);
+  assert.deepEqual(errorsFor("lifecycle", { status: "failed", reason: "the image pull failed" }), []);
+  assert.deepEqual(errorsFor("gate", { decision: "ask" }), ["request: required"]);
+  assert.deepEqual(errorsFor("gate", { decision: "ask", request: "r1" }), []);
+  for (const state of ["approved", "denied"]) {
+    assert.deepEqual(errorsFor("approval", { state }), ["by: required"]);
+    assert.deepEqual(errorsFor("approval", { state, by: "octocat" }), []);
+  }
+  assert.deepEqual(errorsFor("approval", { state: "timed_out" }), []);
+  assert.match(errorsFor("usage", { cost_usd: 0.01 })[0] ?? "", /prices/);
+  assert.deepEqual(errorsFor("usage", { cost_usd: 0.01, prices: "2026-12-01" }), []);
+});
+
+test("values of the wrong shape are refused with the field's name", () => {
+  const cases: [string, Record<string, unknown>, RegExp][] = [
+    ["outcome", { ts: "2026-12-14T09:30:00Z" }, /^ts: not valid\. Expected: a UTC time with milliseconds/],
+    ["outcome", { ts: "2026-12-14T09:30:00.000+01:00" }, /^ts: not valid/],
+    ["outcome", { seq: -1 }, /^seq: must be >= 0$/],
+    ["outcome", { seq: 1.5 }, /^seq: must be integer$/],
+    ["outcome", { owner: "" }, /^owner: /],
+    ["outcome", { redactions: 0 }, /^redactions: must be >= 1$/],
+    ["outcome", { kind: "merged" }, /^kind: must be one of/],
+    ["lifecycle", { action: "reboot" }, /^action: must be one of/],
+    ["tool_call", { input: "ls" }, /^input: must be object$/],
+    ["tool_call", { status: "denied" }, /^status: must be one of \["ok","error","refused"\]$/],
+    ["gate", { decision: "maybe" }, /^decision: must be one of \["allow","deny","ask"\]$/],
+    ["gate", { at: "agent" }, /^at: must be one of/],
+    ["gate", { reason: "" }, /^reason: /],
+    ["approval", { action_digest: "abc" }, /^action_digest: not valid\. Expected: sha256:/],
+    ["usage", { input_tokens: -5 }, /^input_tokens: must be >= 0$/],
+    ["usage", { source: "agent" }, /^source: must be one of \["broker","runtime"\]$/],
+    ["model_choice", { role: "boss" }, /^role: must be one of/],
+  ];
+  for (const [type, change, expected] of cases) {
+    const errors = errorsFor(type, change);
+    assert.equal(errors.length, 1, `${type} ${JSON.stringify(change)} gave ${JSON.stringify(errors)}`);
+    assert.match(errors[0] ?? "", expected);
+  }
+});
+
+test("a line that isn't one JSON object is refused", () => {
+  assert.deepEqual(parseEventLine("{not json"), { ok: false, errors: ["not a line of JSON"] });
+  assert.deepEqual(parseEventLine(""), { ok: false, errors: ["not a line of JSON"] });
+  for (const line of ["[]", "null", '"text"', "3"]) {
+    assert.deepEqual(parseEventLine(line), { ok: false, errors: ["an event must be a JSON object"] });
+  }
+  const line = JSON.stringify(MINIMAL["usage"]);
+  assert.deepEqual(parseEventLine(line), { ok: true, event: MINIMAL["usage"] });
+});

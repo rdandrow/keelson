@@ -7,8 +7,10 @@ finished project.**
 the structure underneath your agents.* Pronounced "KEL-sun".
 
 > Status: **planning**. No instances run yet. What exists so far: the
-> [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a
-> draft [manifest](docs/manifest.md), and the checks and tests that guard this repo.
+> [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), the
+> [manifest spec](docs/manifest.md) with a command that checks a manifest against it,
+> the [event log schema](docs/event-log.md), and the checks and tests that guard this
+> repo.
 > The plan defines V1 as two developers building in identical instances from one
 > repo, on Docker and on AWS. Results from real instances will be added here once
 > Phase 1 runs.
@@ -80,6 +82,7 @@ around a public sample project (plan steps 1.1 and 1.10). To work on Keelson its
 npm ci                     # the pinned toolchain
 scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the checks
 scripts/check.sh           # everything CI runs, plus the private-name scan
+npm run -s keelson -- validate <manifest>   # check a keelson.yaml against the spec
 ```
 
 You need Node 26, git, ShellCheck and actionlint. The private-name scan reads a gitignored

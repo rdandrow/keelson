@@ -105,13 +105,13 @@ goals. Steps after V1 are marked *(after V1)*.
   pinned actions and a read-only token, `.gitignore`, and a scan for private names,
   as in the kit's `scan-terms.sh`. Schema validation moved to 0.2 and 3.1, where the
   schemas are written.
-- [ ] **0.2 Manifest spec v0.** Finish `docs/manifest.md`: every field, its
+- [x] **0.2 Manifest spec v0.** Finish `docs/manifest.md`: every field, its
   defaults, and which step reads it. Add a JSON Schema and `keelson validate`. The
   manifest names the Keelson version it needs, and Keelson refuses a manifest it's
   too old or too new for.
 - [ ] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
   the step that addresses it.
-- [ ] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
+- [x] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
   `instance`, `owner`, `type` and `reason`. Types include `tool_call`, `gate`,
   `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
   from the start. Define what is redacted before a line is written, and how long
@@ -539,6 +539,8 @@ step, check that real use still calls for it.
 |---|---|---|---|
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 | 0.5 | #5 | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
+| 0.2 | PR-TBD | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
+| 0.4 | PR-TBD | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 
 ## 8. Revision notes
 

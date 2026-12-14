@@ -72,7 +72,11 @@ Accepted for V1. Step 0.3 reviews this list.
   read-only token.
 - **Test results are the agent's word.** Tests run inside the instance, where the agent
   can fake them. CI on the PR is the check to rely on.
-- **Secret scans match known patterns.** An encoded or unusual secret can pass.
+- **Secret scans match known patterns.** An encoded or unusual secret can pass. That
+  goes for pushed commits, memory and the event log's redaction (`docs/event-log.md`).
+- **Event logs are kept until someone deletes them.** A log holds the owner's
+  identity, file paths and command lines, and Keelson deletes none on its own in V1
+  (`docs/event-log.md`).
 - **The test environment file is checked only by people.** A reviewer could approve one
   that gives a service access to the host (10.2 adds a check).
 - **Docker shares the host's kernel.** A kernel exploit escapes the container (3.6, 8.7).
@@ -84,4 +88,3 @@ Accepted for V1. Step 0.3 reviews this list.
 - How each credential is issued and scoped, and which GitHub actions the broker offers
   (0.7, plan D17).
 - Who can approve a gated action in S3 collab threads.
-- How long event logs are kept (0.4).

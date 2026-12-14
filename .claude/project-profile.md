@@ -12,11 +12,13 @@ rather than deleting the section, so skills can tell "not applicable" from
 
 TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
 Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
-package, npm. So far only `--version` and `--help` exist.
+package, npm. So far `validate`, `--version` and `--help` exist. Two runtime
+dependencies: `ajv` (JSON Schema) and `yaml`.
 
 ## Run
 
-- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`
+- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
+  `npm run -s keelson -- validate <manifest>` checks a manifest
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** n/a (nothing stays running)
