@@ -3,6 +3,7 @@
 // (docs/plans/keelson-v1.md) adds `up`, `list`, `attach` and `down` in step 1.3.
 import { readFileSync } from "node:fs";
 import { validateManifest } from "./manifest.ts";
+import { escapeControls } from "./schema.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {
@@ -72,7 +73,8 @@ function validate(path: string, io: Io): RunResult {
   }
   const r = validateManifest(text, pkg.version);
   if (!r.ok) {
-    const lines = r.errors.map((error) => `${path}: ${error}\n`).join("");
+    // A parser's message can repeat text from the file (a tag's name, an alias's).
+    const lines = r.errors.map((error) => `${path}: ${escapeControls(error)}\n`).join("");
     return { code: 1, stdout: "", stderr: `${lines}keelson: ${path} is not a valid manifest\n` };
   }
   return { code: 0, stdout: `${path}: valid (manifest version ${r.manifest.version})\n`, stderr: "" };

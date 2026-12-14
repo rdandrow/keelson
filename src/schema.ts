@@ -41,13 +41,26 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
   };
 }
 
-// A value for an error message. Unlike JSON.stringify, it can't throw, and it doesn't
-// print NaN as null.
+// Characters that mustn't reach a terminal from a file: C0 and C1 controls (a line
+// break, an escape sequence), and those that reorder or hide text (zero-width spaces
+// and joiners, direction marks and overrides, line and paragraph separators, the
+// byte order mark).
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+
+// `text` with each of those characters written as \uXXXX, for printing text a file
+// supplied: a parser's message that repeats a tag's name, a value, a field's name.
+export function escapeControls(text: string): string {
+  return text.replace(CONTROL_ALL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+// A value for an error message. Unlike JSON.stringify, it can't throw, doesn't print
+// NaN as null, and escapes the control characters JSON.stringify leaves in place.
 export function show(value: unknown): string {
   if (typeof value === "bigint") return `${value} (bigint)`;
   if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   try {
-    return JSON.stringify(value) ?? String(value);
+    return escapeControls(JSON.stringify(value) ?? String(value));
   } catch {
     return "a value that can't be shown as JSON";
   }
@@ -59,13 +72,13 @@ export const MAX_DEPTH = 64;
 
 type Step = { key: string } | { index: number };
 
-// C0 and C1 control characters, and the Unicode line and paragraph separators.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+// A key is quoted when printing it as it is could mislead: a control character, a
+// quote or backslash (it could spell out another key's quoted form), or a dot or
+// bracket (it would read as a path).
+const NEEDS_QUOTES = new RegExp(`${CONTROL.source}|["\\\\.[\\]]`);
 
 function quoted(key: string): string {
-  const escape = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-  return `"${key.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replace(CONTROL_ALL, escape)}"`;
+  return `"${escapeControls(key.replaceAll("\\", "\\\\").replaceAll('"', '\\"'))}"`;
 }
 
 function pathOf(steps: readonly Step[]): string {
@@ -76,9 +89,9 @@ function pathOf(steps: readonly Step[]): string {
       continue;
     }
     // An empty key is printed as "", or the message would name no field. A key with a
-    // control character or a line break is quoted with each one escaped: printed raw,
-    // it could start a line that looks like the command's own, or drive the terminal.
-    const key = s.key === "" ? '""' : CONTROL.test(s.key) ? quoted(s.key) : s.key;
+    // control character is quoted with each one escaped: printed raw, it could start a
+    // line that looks like the command's own, or drive the terminal.
+    const key = s.key === "" || NEEDS_QUOTES.test(s.key) ? quoted(s.key) : s.key;
     path += path === "" ? key : `.${key}`;
   }
   return path;

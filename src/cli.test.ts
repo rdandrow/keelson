@@ -106,6 +106,21 @@ test("validate takes at most one path and no options", () => {
   assert.equal(run(["validate", "--strict"], files({})).code, 2);
 });
 
+test("validate prints no control character from the manifest, whatever the message", () => {
+  const cases = [
+    VALID + "x: !<a\u001b[31mred> 1\n", // the parser repeats a tag's name
+    VALID + "x: *a\u001bb\n", // and an alias's
+    VALID.replace("version: 0", 'version: "\u009b31m\u2028x"'), // a value the message shows
+  ];
+  for (const text of cases) {
+    const r = run(["validate"], files({ "keelson.yaml": text }));
+    assert.equal(r.code, 1);
+    assert.doesNotMatch(r.stderr.replaceAll("\n", ""), /[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/, JSON.stringify(r.stderr));
+  }
+  const r = run(["validate"], files({ "keelson.yaml": VALID + "x: !<a\u001b[31mred> 1\n" }));
+  assert.match(r.stderr, /Unresolved tag: a\\u001b\[31mred/);
+});
+
 test("validate reads a real file through the entry point", () => {
   const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "keelson-validate-"));

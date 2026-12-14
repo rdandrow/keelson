@@ -105,6 +105,8 @@ test("show never throws, whatever it is given", () => {
   assert.equal(show([1n]), "a value that can't be shown as JSON");
   assert.equal(show(Number.NaN), "NaN");
   assert.equal(show(Number.NEGATIVE_INFINITY), "-Infinity");
+  // JSON.stringify escapes only C0 control characters. The rest are escaped too.
+  assert.equal(show("\u009b31m\u2028x\u202e"), '"\\u009b31m\\u2028x\\u202e"');
 });
 
 test("nesting past the limit is refused, however deep it goes", () => {
@@ -135,8 +137,22 @@ test("a field name can't break an error onto a new line or send control codes", 
   assert.deepEqual(check({ "a\nk.yaml: valid": 1 }), ['"a\\u000ak.yaml: valid": unknown field']);
   assert.deepEqual(check({ "\u001b[31mred": 1 }), ['"\\u001b[31mred": unknown field']);
   assert.deepEqual(check({ "a\u2028b\u0085c": 1 }), ['"a\\u2028b\\u0085c": unknown field']);
+  // Characters that reorder or hide text are escaped too (the "Trojan Source" trick).
+  assert.deepEqual(check({ "a\u202eb\u200bc\ufeff": 1 }), ['"a\\u202eb\\u200bc\\ufeff": unknown field']);
   // Ordinary names, including ones with spaces or other scripts, are printed as they are.
   assert.deepEqual(check({ "two words": 1, "名前": 2 }), ["two words: unknown field", "名前: unknown field"]);
+});
+
+test("each printed field name stands for one key", () => {
+  const check = compileSchema({ type: "object", additionalProperties: false, properties: {} });
+  // A key that spells out an escape, or a quote, is quoted itself, so it can't read
+  // as another key's escaped form or as the empty key.
+  assert.deepEqual(check({ '"a\\u000ab"': 1 }), ['"\\"a\\\\u000ab\\"": unknown field']);
+  assert.deepEqual(check({ "a\nb": 1 }), ['"a\\u000ab": unknown field']);
+  assert.deepEqual(check({ '""': 1 }), ['"\\"\\"": unknown field']);
+  assert.deepEqual(check({ "": 1 }), ['"": unknown field']);
+  // A dot or a bracket in a key would read as a path.
+  assert.deepEqual(check({ "a.b": 1, "c[0]": 2 }), ['"a.b": unknown field', '"c[0]": unknown field']);
 });
 
 test("defaults are filled in only when asked for", () => {
