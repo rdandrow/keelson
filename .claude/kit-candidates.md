@@ -158,3 +158,33 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   script that builds the escape (`"\\" + "u" + hex`). Evidence: on PR #6's audit
   fixes this happened twice, in a source file (a SyntaxError) and in two test files
   (found only by a byte scan), and once more in this entry.
+- KC-17 [open] 2026-12-14 (new: kit-dev:design-step): `work-step` has no path for an
+  item whose output is a design or research page: its test-first step has nothing to
+  test. Such a step needs its own procedure: list each question with the later step
+  that depends on it, label every answer with its evidence (tested, docs, help,
+  unverified, and the step that will test it), keep facts apart from the owner's
+  decisions, and write each finding into the plan step it changes. Local skill:
+  `.claude/skills/design-step/`. Evidence: plan steps 0.3 and 0.8 here; eight later
+  steps changed from the answers.
+- KC-18 [open] 2026-12-14 (kit-dev:work-step): "Check the docs instead of memory"
+  isn't enough for a behavior a design rests on: run it. Evidence: on that branch
+  the docs said one hook setting makes a failing hook block the call; a trial found
+  a failure it doesn't cover (malformed output with a success exit code), and found
+  a command that works headless though the docs don't list it. A delegated docs
+  search also reported two sentences as missing that a second read found on the
+  page.
+- KC-19 [open] 2026-12-14 (kit-dev:work-step): A trial that asks a model to do
+  something and reads the model's report proves little. Prove the outcome with a
+  side effect (a marker file the command creates), make the trigger specific to the
+  call under test, and don't count the model declining as the control working.
+  Evidence: on that branch a hook that refused any input holding a marker word
+  refused the call that started the sub-agent, so the first sub-agent trial tested
+  nothing; and a model that declined to overwrite a settings file made a "settings
+  are protected" trial look like a pass until it was told it was a test.
+- KC-20 [open] 2026-12-14 (kit-dev:wrap-up): Headless `claude -p` runs made for a
+  trial leave their sessions under `~/.claude/projects/`, one directory per scratch
+  repository, and nothing in the stop-and-clean-up step mentions them. Add:
+  `claude purge --dry-run <dir>` then `claude purge -y <dir>` for each directory the
+  session created, or `--no-session-persistence` on runs that don't test resume.
+  Evidence: 22 trial runs here left one such directory; the projects folder already
+  held a dozen from earlier sessions' trials.

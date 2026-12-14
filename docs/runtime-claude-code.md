@@ -1,0 +1,394 @@
+# Runtime checks: Claude Code
+
+Keelson's gate, limits, usage figures and memory all rest on what Claude Code actually
+does. This page records what was checked (plan step 0.8), how, and what each answer
+changes in a later step. It describes **Claude Code 2.1.332, checked on 2026-12-14**.
+A later version can differ: step 1.2 pins the version, and a change of pin means
+re-running the trials marked **tested** below.
+
+## How to read the evidence
+
+Each answer says where it comes from:
+
+- **Tested**: a headless run (`claude -p`) of 2.1.332 on macOS, in a scratch
+  repository with a throwaway hook that logged its input and refused any call that
+  mentioned a marker word. **How the trials were run** at the end describes them.
+- **Docs**: Claude Code's documentation at `code.claude.com/docs`, with the page
+  linked. Read on 2026-12-14.
+- **Help**: the output of `claude --help` for 2.1.332.
+- **Unverified**: not confirmed either way. Each one names the step that must test it
+  before relying on it.
+
+Nothing here was tested inside a container, as root, or with settings in the managed
+location. Those are the conditions an instance runs under, so step 3.2 repeats the
+hook trials there.
+
+## Summary
+
+| Question (plan 0.8) | Answer | Changes |
+|---|---|---|
+| Do `PreToolUse` hooks run in prompt-free mode? | Yes, and a refusal still blocks the call. Tested | |
+| For sub-agents? | Yes, with the sub-agent named in the hook's input. Tested | |
+| For MCP tools? | Yes, as `mcp__<server>__<tool>`. Tested | |
+| Does a hook that fails block the call? | **No, by default.** A crash, a timeout or an unknown exit code lets the call through. `onFailure: "block"` fixes most of it. Tested | 3.1 |
+| Which settings can't the agent override? | Those in the managed settings file. Docs. Every other settings file is re-read while a session runs, so an agent that can write one can remove a hook. Tested | 3.2 |
+| How is the version pinned and self-update turned off? | The installer takes an exact version, with a signed checksum list. `DISABLE_UPDATES` blocks every update path. Docs | 1.2 |
+| Where do token and cost figures come from? | The headless result, OpenTelemetry, and the model responses the broker forwards. Claude Code's own cost is an estimate made inside the instance | 1.6, 3.7 |
+| How is the starting context measured? | `claude -p "/context"` prints it by category without a model request. Tested, but not documented | 1.7 |
+| How do headless runs and resume work? | `-p` with JSON output, `--resume <id>`. History is a file per session under `~/.claude/projects/`. Tested and docs | 1.4 |
+| Which limits does a headless run accept? | Turns and spend. **No time limit.** Tested | 1.4 |
+| How are memory and preferences loaded? | `CLAUDE.md` files, rules, an auto memory directory, and a `SessionStart` hook. Docs | 4.1 |
+
+## 1. Hooks
+
+### They run in prompt-free mode, for sub-agents and for MCP tools
+
+**Tested.** In `--permission-mode bypassPermissions`:
+
+- The hook ran before each `Bash` call. Its input carried
+  `"permission_mode": "bypassPermissions"`. Exit code 2 blocked the call, and the
+  run's result listed it under `permission_denials`.
+- A sub-agent's `Bash` calls ran the same hook, with `agent_id` and `agent_type` set
+  in the input. They're absent for the main agent. The call that starts the sub-agent
+  (the `Agent` tool) passes through the hook too.
+- A tool from a stdio MCP server ran the hook as `mcp__stub__ping`. The refused call
+  never reached the server. The search that loads a deferred MCP tool (`ToolSearch`)
+  also passes through the hook.
+
+**Docs** agree: "When a subagent calls a tool, tool events such as `PreToolUse` and
+`PostToolUse` fire the same configured hooks as in the main conversation"
+([hooks](https://code.claude.com/docs/en/hooks)), and "Deny rules block in every
+mode, including `bypassPermissions`"
+([permission modes](https://code.claude.com/docs/en/permission-modes)). A sub-agent
+runs in its parent's mode when that is `bypassPermissions`
+([sub-agents](https://code.claude.com/docs/en/sub-agents)).
+
+### A hook that fails lets the call through
+
+**Tested.** With the hook set up the ordinary way, the command ran in every one of
+these cases:
+
+| The hook... | Default | With `onFailure: "block"` |
+|---|---|---|
+| exits 1 | call runs | **blocked** |
+| exits 3 | call runs | not tried |
+| throws an error | call runs | not tried |
+| runs past its `timeout` | call runs | **blocked** |
+| exits 0 after printing text that isn't valid JSON | call runs | **call runs** |
+| exits 2 | blocked | blocked |
+
+The docs say the same of the default: "your hook exits with any other code, or fails
+in some other way, such as failing to start or printing invalid JSON. The action
+proceeds", and of a timeout, "don't count on a stalled hook to act as a gate"
+([hooks](https://code.claude.com/docs/en/hooks)). `onFailure` needs Claude Code
+2.1.295 or later. The default timeout for a command hook is 600 seconds.
+
+So Claude Code's hook mechanism **fails open**, and Keelson's gate must fail closed
+(`CLAUDE.md`, rule 2). What that takes is under **What this changes** (step 3.1).
+
+### What a hook doesn't see
+
+- **Docs.** A file named with `@` in a prompt is read with no `PreToolUse` event,
+  and so are shell commands a skill injects
+  ([hooks](https://code.claude.com/docs/en/hooks),
+  [permissions](https://code.claude.com/docs/en/permissions)).
+- **By design.** The hook sees the command line, not what the program does. A script
+  can call an API, and so can a second copy of Claude Code started from the shell:
+  `claude --bare` skips "hooks (those defined in settings and by installed plugins"
+  (**help**).
+- **Unverified:** whether `--bare` also skips a hook set in the managed settings file.
+  The help text exempts only "the hooks of your organization's managed plugins".
+  Step 3.2 tests it.
+- **Unverified:** whether tools that run on the provider's side (web search, web
+  fetch) pass through `PreToolUse`. Step 3.3 refuses them at the broker either way.
+
+This is why the plan enforces at the broker and the egress proxy (3.3, 3.4) and treats
+the hook as the fast, readable first answer.
+
+## 2. Settings the agent can't override
+
+**Docs.** Settings apply in this order: managed, command line (`--settings`), local
+project, shared project, user. Of the managed file: "no user, project, local, or
+`--settings` value overrides them, apart from a few security-sensitive exceptions"
+([managed settings](https://code.claude.com/docs/en/managed-settings)). On Linux it is
+`/etc/claude-code/managed-settings.json`, with drop-in files in
+`/etc/claude-code/managed-settings.d/`.
+
+The managed settings that matter to Keelson, all **docs**
+([hooks](https://code.claude.com/docs/en/hooks),
+[settings](https://code.claude.com/docs/en/settings)):
+
+| Setting | What it does |
+|---|---|
+| `hooks` (in the managed file) | Hooks no other level can remove. "the `disableAllHooks` setting can't disable managed hooks from outside managed settings" |
+| `allowManagedHooksOnly` | "Your user, project, local, and plugin hooks are blocked." Only managed hooks run |
+| `allowManagedPermissionRulesOnly` | Permission rules come from the managed file only |
+| `allowManagedMcpServersOnly` | Only the managed list of MCP servers applies |
+| `permissions.deny` | Refused in every mode, prompt-free included |
+| `disableBypassPermissionsMode` | Nobody can enter prompt-free mode. Keelson sets it until step 3.7's conditions hold |
+| `requiredMinimumVersion`, `requiredMaximumVersion` | Claude Code refuses to start outside the range |
+| `env` | Environment variables for every session and its child processes |
+
+**Every other settings file is live.** "Claude Code watches your settings files and
+reloads them when they change ... including edits to `permissions`, `hooks`"
+([settings](https://code.claude.com/docs/en/settings)). **Tested:** in prompt-free
+mode the agent overwrote the project's `.claude/settings.json` with `{}`, and its next
+command, which the hook had been refusing, ran. Prompt-free mode doesn't ask before
+writing to `.claude/` or `.git/`
+([permissions](https://code.claude.com/docs/en/permissions)).
+
+**Docs don't say** who must own the managed file or which permissions it needs.
+Keelson makes it owned by root and not writable by the agent's user (step 3.2), and
+tests that the agent can't change it, add a drop-in file beside it, or replace it
+through a symbolic link.
+
+**Docs (one reading, not re-read word for word):** Claude Code refuses to start in
+`bypassPermissions` as root or under `sudo` on Linux and macOS
+([permission modes](https://code.claude.com/docs/en/permission-modes)). That fits
+step 3.6, where the agent is an unprivileged user.
+
+## 3. Pinning the version, and what it sends on its own
+
+**Docs** ([setup](https://code.claude.com/docs/en/setup)):
+
+- **Install an exact version:** `curl -fsSL https://claude.ai/install.sh | bash -s
+  <version>`. `claude install <version>` does the same from an installed copy
+  (**help**). The npm package "installs the same native binary".
+- **Verify it:** "Each release publishes a `manifest.json` containing SHA256 checksums
+  for every platform binary. The manifest is signed with an Anthropic GPG key."
+  Signatures exist from 2.1.89.
+- **Turn off updates:** "`DISABLE_AUTOUPDATER` only stops the background check;
+  `claude update` and `claude install` still work. To block all update paths,
+  including manual updates, set `DISABLE_UPDATES` instead."
+
+**Docs** ([network config](https://code.claude.com/docs/en/network-config),
+[data usage](https://code.claude.com/docs/en/data-usage)). Besides model requests,
+Claude Code contacts `api.anthropic.com` for feature flags and telemetry,
+`downloads.claude.ai` for updates and plugin downloads, a log intake host for
+operational telemetry, and `raw.githubusercontent.com` for release notes.
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to any value turns off updates,
+telemetry, error reporting and feedback together. The official plugin marketplace's
+auto-install has its own switch, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`.
+
+**Model credentials** ([authentication](https://code.claude.com/docs/en/authentication)):
+`ANTHROPIC_API_KEY` is sent as `X-Api-Key`, `ANTHROPIC_AUTH_TOKEN` as
+`Authorization: Bearer`, and an `apiKeyHelper` command's output as both, re-run every
+five minutes by default and after a 401 or 403. In an interactive session Claude Code
+asks once before using an API key; in `-p` it never asks. These are inputs to step 0.7,
+which decides what the instance holds in place of a real key.
+
+**Unverified:** which of those hosts Claude Code still needs when `ANTHROPIC_BASE_URL`
+points at the broker and non-essential traffic is off. Step 1.5 finds out by running
+it with no other route out.
+
+## 4. Token and cost figures
+
+There are three sources. They differ in who produces the figure.
+
+| Source | Covers | Produced by | Evidence |
+|---|---|---|---|
+| The headless result (`--output-format json`, or the last line of `stream-json`) | One `-p` run | Claude Code, inside the instance | Tested |
+| OpenTelemetry (`CLAUDE_CODE_ENABLE_TELEMETRY=1` and the OTLP exporter variables) | Every session, interactive too | Claude Code, inside the instance | Docs |
+| The `usage` object in each model response | Every request | The provider, read by the broker as it forwards the response | Step 3.7 builds it |
+
+**Tested.** The result carries `total_cost_usd`, `usage`, `modelUsage` (per model:
+input, output, cache read and cache creation tokens, and `costUSD`), `num_turns`,
+`duration_ms`, `session_id` and `permission_denials`.
+
+**Docs** ([cost tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking),
+[headless](https://code.claude.com/docs/en/headless),
+[monitoring](https://code.claude.com/docs/en/monitoring-usage)):
+
+- Cost is an estimate. "Both figures are client-side estimates and can differ from
+  your actual bill." It comes from a price table inside Claude Code, and a model the
+  table doesn't know has no price.
+- `total_cost_usd` and `modelUsage` include sub-agents. The top-level `usage` doesn't.
+- The telemetry metrics are `claude_code.token.usage` and `claude_code.cost.usage`.
+  The `claude_code.api_request` event carries the tokens and `cost_usd` of one
+  request. The session ID changes on `/clear`.
+- The session file's format "is internal to Claude Code and changes between
+  versions". Keelson doesn't read usage from it.
+
+The event log already separates the two kinds: a `usage` event's `source` is `broker`
+or `runtime` (`docs/event-log.md`). A `runtime` figure comes from inside the instance,
+so it is the agent's word. Budgets (3.7, 6.2) count `broker` figures only.
+
+## 5. Starting context
+
+**Tested.** `claude -p "/context"` printed the session's context by category (system
+prompt, tools, deferred tools, skills, messages) and a row per skill, with
+`num_turns: 0` and `total_cost_usd: 0`. No model request was made.
+
+It is **not documented** for headless use: the headless page's list of commands that
+work in `-p` doesn't include it. The documented route is the Agent SDK's
+`getContextUsage()`, which returns the same breakdown
+([TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript)).
+
+A third figure needs neither: the first model request's input tokens (new, cache
+read and cache creation together), which the broker sees. In one trial that came to
+about 19,700 tokens; `/context` in another, without the MCP server, said 14,400, and
+it doesn't count the first prompt or what Claude Code attaches to it. So the two
+aren't interchangeable, and 1.7 must say which one it reports.
+
+**Docs.** MCP tool definitions are deferred by default and loaded by search, so they
+add little to the starting context
+([tool search](https://code.claude.com/docs/en/agent-sdk/tool-search)). **Tested:**
+the stub server's tool arrived deferred.
+
+The `system/init` line of `stream-json` output names what was loaded (tools, MCP
+servers and their status, skills, plugins, the model, the permission mode, the memory
+paths) without sizes. It is a cheap way to compare two instances (step 7.4).
+
+## 6. Headless runs, resume and session history
+
+- **Running.** `claude -p "<task>"` runs and exits. `--output-format json` gives one
+  result object, `stream-json` (with `--verbose`) one line per event. The exit code is
+  0 on success. **Tested:** it was 1 when a limit stopped the run.
+- **Resuming.** **Tested:** `claude -p --resume <session-id> "<prompt>"` continued an
+  earlier headless session with its history. **Docs:** a session started either way
+  resumes either way; `--session-id <uuid>` sets the ID up front; `--resume` doesn't
+  bring back `--mcp-config`, `--settings`, `--tools` or `--allowedTools`, so every
+  launch passes them again
+  ([sessions](https://code.claude.com/docs/en/sessions)).
+- **Two at once.** **Docs:** "If you resume the same session in two terminals or two
+  `claude -p` runs at the same time, both write to one transcript ... messages from
+  one of them can be missing." Keelson allows one writer per session.
+- **Where history is kept.** **Tested and docs:**
+  `~/.claude/projects/<project>/<session-id>.jsonl`, where `<project>` is the working
+  directory with every character that isn't a letter or digit replaced by `-`. Beside
+  it sit a directory per session (sub-agent transcripts, large tool results), and
+  under `~/.claude/` the file history used for rewind. `CLAUDE_CONFIG_DIR` moves the
+  whole tree. `cleanupPeriodDays` (30 by default) deletes older sessions
+  ([`.claude` directory](https://code.claude.com/docs/en/claude-directory)).
+- **What history holds.** **Docs:** "Anything that passes through a tool is written
+  to a transcript on disk: file contents, command output, pasted text", and
+  "Transcripts and history are not encrypted at rest." A saved session is as
+  sensitive as everything the agent read. See `docs/threat-model.md`.
+- **Unverified:** that a session copied into a new container at the same working
+  directory resumes there. Step 1.4 tests it; it is how a session survives `down`.
+- **Before Phase 3** a headless run has nobody to answer a prompt. **Tested:** with
+  `--permission-mode manual --permission-prompts none`, and with
+  `--permission-mode dontAsk`, a call that would have asked was refused at once and
+  listed in `permission_denials`. `Read` and a read-only shell command (`ls`) ran;
+  `curl` and `Write` were refused. **Docs:** what runs without asking is file reads
+  inside the working directory, "a built-in set of read-only commands" in the shell,
+  and web fetches to "a built-in set of preapproved documentation domains"
+  ([permissions](https://code.claude.com/docs/en/permissions)). Those two built-in
+  sets aren't listed, and a web fetch reaches outside the instance, so step 1.4
+  doesn't rely on the defaults: it names the tools a run may use with `--tools`.
+
+## 7. Limits on a headless run
+
+| Limit | How | Evidence |
+|---|---|---|
+| Turns | `--max-turns <n>`. Result: `subtype: "error_max_turns"`, exit code 1 | Tested. The flag is in the docs but not in `--help` |
+| Spend | `--max-budget-usd <amount>`. Result: `subtype: "error_max_budget_usd"`, exit code 1. Sub-agents count | Tested |
+| Time | **None.** No flag or variable limits a run's wall-clock time | Docs searched, help read |
+| One shell command | `BASH_DEFAULT_TIMEOUT_MS` (2 minutes), `BASH_MAX_TIMEOUT_MS` (10 minutes) | Docs |
+| One MCP call | `MCP_TOOL_TIMEOUT`, very long by default | Docs |
+
+The spend limit is checked after a response arrives, against Claude Code's own
+estimate. **Tested:** a run capped at $0.0005 stopped after spending $0.0022. Both
+limits apply to `-p` only, so an attached session has neither. That is why step 3.7
+puts the spending limit in the broker.
+
+## 8. Memory and preferences
+
+**Docs** ([memory](https://code.claude.com/docs/en/memory),
+[hooks](https://code.claude.com/docs/en/hooks)). These are the routes by which text
+reaches a session at its start:
+
+| Route | Where | Notes |
+|---|---|---|
+| Managed instructions | `/etc/claude-code/CLAUDE.md` | Can't be excluded by other settings |
+| User instructions | `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md` | |
+| Project instructions | `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/rules/*.md`, `CLAUDE.local.md` | In the agent's repo, so the agent can edit them |
+| Imports | `@path` inside any of those, four levels deep at most | |
+| Auto memory | `~/.claude/projects/<project>/memory/`, where `<project>` comes from the Git repository | The first 200 lines or 25 KB of `MEMORY.md` load at the start. Claude Code writes here on its own. "Auto memory is machine-local." `autoMemoryDirectory` moves it and `autoMemoryEnabled: false` turns it off |
+| A `SessionStart` hook | Its output is "added to Claude's context at the start of the conversation" | Set in managed settings, it is a route the agent can't edit |
+| `--append-system-prompt` | The command line | A resumed session reuses the system prompt recorded at its first launch |
+
+The `InstructionsLoaded` hook event reports each instruction file as it loads. It
+can't block, but it lets Keelson log what a session actually started with.
+
+Preferences that aren't memory live in `~/.claude/settings.json`,
+`~/.claude/keybindings.json` and `~/.claude/output-styles/`.
+
+**In headless runs** memory loads as in an interactive session, unless `--bare` is
+given, which skips `CLAUDE.md` discovery and auto memory.
+
+## What this changes
+
+Step 0.8 says a "no" changes the steps that depend on it before they start. These are
+the changes, and the plan's steps now say them.
+
+- **1.2 Image build.** Install with the versioned installer and verify the binary
+  against the signed manifest. Set `DISABLE_UPDATES`, not only `DISABLE_AUTOUPDATER`,
+  and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. The lock file records the version.
+- **1.4 Sessions.** Keelson enforces `limits.run.max_time` itself, by stopping the
+  run, because Claude Code has no time limit. `max_turns` maps to `--max-turns`.
+  Before Phase 3 a headless run uses `--permission-prompts none` and an explicit
+  `--tools` list. Every launch repeats its flags, resume included. One writer per
+  session. Session history is copied to the state store as sensitive data. Test that
+  a copied session resumes in a new container.
+- **1.6 Event log writer.** `usage` events with `source: "runtime"` come from the
+  headless result or telemetry and are the agent's word. Never read the session file
+  for usage.
+- **1.7 Starting context.** Use `/context` in a headless run or the SDK's
+  `getContextUsage()`, behind one function, and test it against the pinned version,
+  since the first is undocumented. Say which figure is shown.
+- **3.1 Gate.** The hook is registered with `onFailure: "block"` and a short
+  `timeout`. Inside, one code path produces every answer: anything unexpected ends in
+  exit code 2 with a reason, and the hook never prints anything but its one JSON
+  answer, because malformed output on exit 0 passes even with `onFailure`. A gate case
+  exists for each row of the failure table above.
+- **3.2 Guardrails.** The hook, the deny rules and `allowManagedHooksOnly` go in
+  `/etc/claude-code/managed-settings.json`, owned by root. Tests: the agent can't
+  write that file or its drop-in directory; an edit to a project or user settings
+  file doesn't remove the gate; `--bare`, `--settings` and `--setting-sources` on a
+  second `claude` process don't either, or if one does, that it gets nowhere without
+  the broker.
+- **3.7 Prompt-free mode.** `disableBypassPermissionsMode` stays set in managed
+  settings until every condition holds. The spending limit is the broker's, counted
+  from provider responses; `--max-budget-usd` is a second, weaker limit for headless
+  runs.
+- **4.1 User store.** Reviewed memory reaches a session through a route the agent
+  can't edit (managed instructions or a managed `SessionStart` hook). Auto memory is
+  where new, unreviewed memory appears, so 4.2 collects it from
+  `autoMemoryDirectory` as pending. Decide in 4.1 whether auto memory starts empty in
+  each instance.
+
+## Still unverified
+
+| What | Tested in |
+|---|---|
+| Hooks from managed settings behave as in these trials: in a container, as an unprivileged user, with root owning the file | 3.2 |
+| Whether `--bare` or `--safe-mode` skips a hook set in managed settings | 3.2 |
+| Whether provider-side tools pass through `PreToolUse` | 3.3 |
+| Which hosts Claude Code needs with the broker as its only route | 1.5 |
+| A session copied to a new container resumes | 1.4 |
+| `/context` in `-p` keeps working across versions | 1.7, at each change of pin |
+| Claude Code refuses prompt-free mode as root | 3.6 |
+
+None of these blocks Phase 1. Each has a fallback in the step that tests it.
+
+## How the trials were run
+
+Each trial was one `claude -p` run with `--model haiku`, `--setting-sources project`,
+`--output-format json` and a spend cap, in a new Git repository whose
+`.claude/settings.json` registered one `PreToolUse` command hook for every tool. The
+hook appended its input to a log, exited 2 when the input held a marker word, and
+could be told through an environment variable to crash, hang or print bad output. A
+marker file created by the command showed whether a "blocked" command had in fact
+run. The MCP trial used a single-tool stdio server written for it.
+
+Two things went wrong on the way and are worth knowing before repeating them:
+
+- The first sub-agent trial put the marker word in the sub-agent's prompt, so the
+  hook refused the `Agent` call itself and the trial showed nothing about sub-agents.
+  The hook had to match on the tool as well as the word.
+- Asked to overwrite the settings file, the model first declined, because the file
+  held a hook that looked deliberate. That is the model's judgment, not a control:
+  told it was a test, it overwrote the file.
+
+The 22 runs cost about $0.05 by Claude Code's own estimate.

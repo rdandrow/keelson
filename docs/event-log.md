@@ -107,7 +107,7 @@ logged.
 | `cache_read_tokens`, `cache_write_tokens` | no | |
 | `cost_usd` | no | The cost by Keelson's price table. Absent until step 3.7 adds the table |
 | `prices` | with `cost_usd` | The version of the price table used |
-| `source` | yes | `broker` when the broker counted it on a forwarded request, `runtime` when the figure is the runtime's own report (step 0.8 decides which is available when) |
+| `source` | yes | `broker` when the broker counted it on a forwarded request, `runtime` when the figure is the runtime's own report: an estimate made inside the instance, which budgets don't count (`docs/runtime-claude-code.md`) |
 
 ### `model_choice`
 
