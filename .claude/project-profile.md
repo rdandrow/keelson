@@ -12,11 +12,13 @@ rather than deleting the section, so skills can tell "not applicable" from
 
 TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
 Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
-package, npm. So far only `--version` and `--help` exist.
+package, npm. So far `validate`, `--version` and `--help` exist. Two runtime
+dependencies: `ajv` (JSON Schema) and `yaml`.
 
 ## Run
 
-- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`
+- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
+  `npm run -s keelson -- validate <manifest>` checks a manifest
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** n/a (nothing stays running)
@@ -62,6 +64,9 @@ package, npm. So far only `--version` and `--help` exist.
   A step's PR says how it will be checked before the code is written
 - **Conventions skill:** n/a. The rules are in `CLAUDE.md`; constraints for every step
   are in the plan's section 3
+- **Local skills:** `.claude/skills/contract-change/` (changing the manifest, the event
+  log line or another published format). The plan names the ones still to write, at
+  the steps that add them (0.3, 1.3, 3.1)
 
 ## Branching
 
@@ -72,6 +77,7 @@ package, npm. So far only `--version` and `--help` exist.
 - **PR body:** Summary, then the test plan `CLAUDE.md` lists (**Before opening a PR**,
   step 6). Scan the title and body with `scripts/scan-terms.sh` before posting (step 7).
   The repo is public: never name private repos, employers or people
+- **Audit fixes:** the audited PR's own branch
 
 ## Browser
 
@@ -107,3 +113,25 @@ package, npm. So far only `--version` and `--help` exist.
 - **Held packages:** none
 - **Tooling traps:** Dependabot doesn't bump the `actionlint` pin in `ci.yml`: change its
   version and checksum together, by hand.
+
+## Audit
+
+- **Gates:** nothing beyond **Test → Baseline**. `Tests (macOS)` counts as run only on
+  a run for the audited commit; a cancelled one is named as not run
+- **Lenses:**
+  - What a validator or parser accepts that it shouldn't: go through
+    `.claude/skills/contract-change/` §3 on every format the diff touches, and widen
+    each probe past the cases the tests list (a tag on a YAML key, values at each
+    limit). Finding behind it: PR #6, a `!!binary` key that decoded to `runtime`
+    validated as that field
+  - Rules kept in data files: remove each rule the diff adds to `schemas/` (a
+    pattern, a length, a minimum) and run the tests. Finding behind it: PR #6, six
+    of eight schema rules had no test that failed without them
+  - Text a user supplies that an error or log line prints: a newline or a control
+    character in it. Finding behind it: PR #6, a manifest key with a newline forged a
+    `valid` line in `validate`'s output
+- **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
+  audit's worktree by absolute path and prints what each call returns; `run()` from
+  `src/cli.ts` with an `Io` that returns the text, for what the CLI prints
+- **Report:** chat only. Posting it as a PR comment headed "Audit report" needs the
+  user's go-ahead

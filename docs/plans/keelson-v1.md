@@ -105,13 +105,19 @@ goals. Steps after V1 are marked *(after V1)*.
   pinned actions and a read-only token, `.gitignore`, and a scan for private names,
   as in the kit's `scan-terms.sh`. Schema validation moved to 0.2 and 3.1, where the
   schemas are written.
-- [ ] **0.2 Manifest spec v0.** Finish `docs/manifest.md`: every field, its
+- [x] **0.2 Manifest spec v0.** Finish `docs/manifest.md`: every field, its
   defaults, and which step reads it. Add a JSON Schema and `keelson validate`. The
   manifest names the Keelson version it needs, and Keelson refuses a manifest it's
   too old or too new for.
 - [ ] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
   the step that addresses it.
-- [ ] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
+
+  **Local skill to add with the first of 0.3, 0.6, 0.7 and 0.8: `design-step`.** How a
+  design-document step is done here: check each mechanism against the provider's
+  current docs or source, mark what couldn't be confirmed "unverified", bring the owner
+  a recommendation for each open decision, and record the answer in §6. Write it from
+  what the first of these steps actually took, and use it for the rest.
+- [x] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
   `instance`, `owner`, `type` and `reason`. Types include `tool_call`, `gate`,
   `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
   from the start. Define what is redacted before a line is written, and how long
@@ -189,6 +195,12 @@ question that blocks Phase 1.
     A test edits each one on the work branch and shows the next `up` ignores the edit.
   - A failed `up` removes whatever it created.
   - The manifest's `limits.cpu` and `limits.memory` are applied.
+
+  **Local skill to add in this step: `instance-trial`.** How to trial a behavior change
+  against a real instance (`CLAUDE.md`, **Before opening a PR**, step 3): bring one up
+  from the sample project, exercise the change, record what it actually did, run
+  `down`, and confirm nothing is left behind. Later steps add to it as they add
+  things to check (1.8 saved work, 2.3 leftovers, 8.6 the sweep).
 - [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
   `attach` (an interactive terminal on the agent's session), `keelson run
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
@@ -244,7 +256,11 @@ with permission prompts on. The spike's findings are folded into
   It saves work first (1.8), then checks that no containers, volumes or networks are
   left behind.
 - [ ] **2.4 Idle timeout.** After the manifest's `limits.idle_timeout`, save work,
-  stop the instance and log it. `up --resume` brings it back.
+  stop the instance and log it. `up --resume` brings it back. A valid duration can
+  be longer than one Node timer holds: past 2^31 - 1 ms (about 24.8 days)
+  `setTimeout` fires after 1 ms, with only a warning. Check the clock or chain
+  timers, here and for `max_time` (1.4) and `max_lifetime` (8.6), and test a
+  duration past the limit.
 
 **Exit:** the agent runs the sample project's tests against its own database, and the
 owner opens the preview URL.
@@ -256,6 +272,11 @@ owner opens the preview URL.
   file tools and MCP tools. Every decision (allow, deny or ask) is logged with its
   reason. The hook fails closed. Set a latency budget for the hook, since it runs on
   every tool call, and measure it in CI (D7).
+
+  **Local skill to add in this step: `gate-eval`.** How a gate case is written: the
+  action is refused, the refusal is in the event log with its reason, the case fails
+  closed when the policy can't be read, and the case is shown to fail when the gate is
+  broken. Steps 3.2 to 3.9 write their cases with it, and 3.9 collects them.
 - [ ] **3.2 The agent can't change its own guardrails.** Settings, hooks, the policy
   and the event log are outside what the agent's user can write. Tests try to edit
   each one from inside the instance and fail.
@@ -539,6 +560,8 @@ step, check that real use still calls for it.
 |---|---|---|---|
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 | 0.5 | #5 | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
+| 0.2 | #6 | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
+| 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 
 ## 8. Revision notes
 

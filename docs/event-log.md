@@ -1,0 +1,229 @@
+# Event log: schema v0
+
+Every instance writes one append-only event log (plan §3, seam 2). It is the record of
+what the agent did and what Keelson decided, and the only source for the audit view
+(step 3.10), the usage report (6.1) and any claim that a cost or quality feature worked
+(`CLAUDE.md`, rule 6).
+
+This page defines the format. The writer is step 1.6: a process outside the instance
+that the agent can't write to, appending to the state store. The line format is defined
+by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schema
+2020-12), and `src/event-log.ts` checks lines against it.
+
+## Format
+
+- One log per instance, kept in the state store so it outlives the instance.
+- UTF-8 text, **one JSON object per line**, each line ending in a newline. No line is
+  ever changed or removed by Keelson while the instance exists.
+- No object in a line has the same key twice, so a line reads the same way in every
+  JSON parser. Objects and lists nest at most 64 deep.
+- A whole-number field (`seq`, `redactions`, the token counts, `duration_ms`) is at
+  most 9007199254740991 (2^53 - 1), the largest a JSON number holds exactly.
+- **An unknown field or an unknown `type` is an error**, for the writer and for a
+  reader. A line that doesn't match the schema is never written. A reader that meets
+  one reports it and doesn't guess.
+
+## Common fields
+
+Every event has these.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `v` | yes | The event schema version: `0` |
+| `seq` | yes | The line's number within this instance's log, from 0, rising by 1. A gap means lines are missing |
+| `ts` | yes | When the event was written, in UTC with milliseconds: `2026-12-14T09:30:00.000Z`. It must be a real date and time. The writer's clock, not the instance's |
+| `instance` | yes | The instance's ID |
+| `owner` | yes | The instance's owner, from the authenticated identity (plan D14). Step 0.6 decides its form |
+| `type` | yes | One of the types below |
+| `reason` | by type | Why, in words a person can read. Required where the tables below say so |
+| `session` | no | The agent session the event belongs to, when there is one (step 1.4). The usage report groups by it |
+| `redactions` | no | How many values in this line were redacted or cut (see **Redaction**). Absent when none were |
+
+## Types
+
+Each type adds its own fields. A field marked "yes" is required.
+
+### `lifecycle`
+
+Something happened to the instance itself (steps 1.3, 1.8, 2.3, 2.4, 3.7).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `action` | yes | `create`, `start`, `stop`, `pause`, `resume`, `save_work`, `restore_work` or `destroy` |
+| `status` | yes | `ok` or `failed`. A `failed` event needs a `reason` |
+| `project`, `backend`, `image`, `keelson` | no | On `create`: the manifest's `project.name`, the backend, the image digest that was run, and the Keelson version |
+
+`reason` says what caused it when it wasn't the owner's command: an idle timeout, the
+spending limit, a guardrail that stopped working.
+
+### `tool_call`
+
+The agent called a tool (step 1.6). The tool's output is never logged.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `tool` | yes | The tool's name as the runtime reports it |
+| `status` | yes | `ok`, `error`, or `refused` when the gate or the runtime didn't let it run |
+| `call` | no | The runtime's ID for this call, which `gate` events for it repeat |
+| `input` | no | The tool's input, after redaction |
+| `duration_ms` | no | How long the call took |
+
+### `gate`
+
+A decision about an action (steps 3.1, 3.3, 3.4, 3.8). Every decision is logged,
+including each `allow`.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `action` | yes | The action that was judged, as the policy names it (step 3.1 defines the names) |
+| `decision` | yes | `allow`, `deny` or `ask` |
+| `at` | yes | Where it was decided: `hook` (the `PreToolUse` hook), `broker`, `egress` (the proxy) or `push` (the quarantine repo's checks) |
+| `reason` | yes | Why, including "the policy couldn't be read" when the gate failed closed |
+| `rule` | no | The policy rule that decided it |
+| `call` | no | The tool call it belongs to, when it came from one |
+| `request` | with `ask` | The approval request it opened |
+
+### `approval`
+
+A request for the owner's answer, and the answer (step 3.5).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `request` | yes | The request's ID, the same on the `gate` event that opened it and on its answer |
+| `state` | yes | `requested`, `approved`, `denied` or `timed_out` |
+| `action` | yes | The action, as on the `gate` event |
+| `action_digest` | yes | `sha256:` and the hash of the exact action the approval covers, so a changed action is a different request |
+| `by` | with an answer | Who approved or denied it |
+
+### `usage`
+
+Tokens one model request used (steps 1.6, 3.7, 6.1). Prompts and responses are never
+logged.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `model` | yes | The model's name |
+| `input_tokens`, `output_tokens` | yes | |
+| `cache_read_tokens`, `cache_write_tokens` | no | |
+| `cost_usd` | no | The cost by Keelson's price table. Absent until step 3.7 adds the table |
+| `prices` | with `cost_usd` | The version of the price table used |
+| `source` | yes | `broker` when the broker counted it on a forwarded request, `runtime` when the figure is the runtime's own report (step 0.8 decides which is available when) |
+
+### `model_choice`
+
+Which model a session or sub-agent runs on, and why (step 6.4, after V1; step 1.6 logs
+the configured model).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `role` | yes | `lead` or `subagent` |
+| `model` | yes | The model chosen |
+| `reason` | yes | Why this model |
+| `recommended` | no | What the recommender suggested, when the choice differs |
+
+### `outcome`
+
+How a piece of work ended, so cost can be compared with results (steps 1.4, 3.8, 6.5).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `kind` | yes | `run_finished`, `pr_opened`, `pr_merged` or `pr_closed` |
+| `status` | no | `ok`, `failed` or `stopped_at_limit` |
+| `ref` | no | What it refers to, such as the PR's URL |
+
+### `log_error`
+
+An event that couldn't be written as itself (see **Redaction**). It keeps the log
+complete: the line count still shows that something happened.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `original_type` | yes | The type of the event it replaces |
+| `reason` | yes | Why it couldn't be written |
+
+## Examples
+
+One valid line of each type:
+
+```jsonl
+{"v":0,"seq":0,"ts":"2026-12-14T09:30:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"lifecycle","action":"create","status":"ok","project":"sample","backend":"docker","image":"sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","keelson":"0.1.0"}
+{"v":0,"seq":1,"ts":"2026-12-14T09:30:04.120Z","instance":"sample-7f3a","owner":"octocat","type":"model_choice","session":"s1","role":"lead","model":"claude-opus-5-5","reason":"configured in the project's settings"}
+{"v":0,"seq":2,"ts":"2026-12-14T09:31:10.002Z","instance":"sample-7f3a","owner":"octocat","type":"gate","session":"s1","action":"shell","decision":"allow","at":"hook","rule":"shell.default","call":"toolu_01","reason":"runs inside the instance"}
+{"v":0,"seq":3,"ts":"2026-12-14T09:31:10.950Z","instance":"sample-7f3a","owner":"octocat","type":"tool_call","session":"s1","tool":"Bash","call":"toolu_01","status":"ok","duration_ms":912,"input":{"command":"curl -H 'Authorization: Bearer [REDACTED:token]' https://registry.npmjs.org/left-pad"},"redactions":1}
+{"v":0,"seq":4,"ts":"2026-12-14T09:31:12.300Z","instance":"sample-7f3a","owner":"octocat","type":"usage","session":"s1","model":"claude-opus-5-5","input_tokens":18234,"output_tokens":412,"cache_read_tokens":16000,"cost_usd":0.0421,"prices":"2026-12-01","source":"broker"}
+{"v":0,"seq":5,"ts":"2026-12-14T09:40:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"gate","session":"s1","action":"github.pr.open","decision":"ask","at":"broker","request":"r1","reason":"the policy asks before opening a PR"}
+{"v":0,"seq":6,"ts":"2026-12-14T09:40:00.004Z","instance":"sample-7f3a","owner":"octocat","type":"approval","request":"r1","state":"requested","action":"github.pr.open","action_digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+{"v":0,"seq":7,"ts":"2026-12-14T09:42:31.870Z","instance":"sample-7f3a","owner":"octocat","type":"approval","request":"r1","state":"approved","action":"github.pr.open","action_digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","by":"octocat"}
+{"v":0,"seq":8,"ts":"2026-12-14T09:42:35.100Z","instance":"sample-7f3a","owner":"octocat","type":"outcome","session":"s1","kind":"pr_opened","status":"ok","ref":"https://github.com/example/sample/pull/12"}
+{"v":0,"seq":9,"ts":"2026-12-14T09:43:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"log_error","original_type":"tool_call","reason":"redaction failed"}
+{"v":0,"seq":10,"ts":"2026-12-14T10:13:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"lifecycle","action":"stop","status":"ok","reason":"idle for limits.idle_timeout (30m)"}
+```
+
+The model names, action names and IDs above are only examples. Steps 1.3, 1.6 and 3.1
+define the real ones.
+
+## Redaction
+
+Secrets never go into an event log (`CLAUDE.md`, rule 4). The log is also not a copy of
+the work: it records that something happened, not the content that passed through.
+Step 1.6 builds what this section defines, and tests it by planting a secret in a tool
+call.
+
+**Never put in an event at all:**
+
+- a tool's output
+- the prompts sent to the model and its responses
+- the body of a request the broker forwards, or of its answer
+- a credential the broker holds, in any form
+
+**Done to every string in an event before the line is written**, in this order,
+including `reason` and every string nested in a `tool_call`'s `input`:
+
+1. **The instance's own credentials.** Each credential the broker holds for the
+   instance is replaced wherever its exact value appears, plain, base64 or
+   URL-encoded, with `[REDACTED:credential]`. The agent should never have seen one, so
+   the writer also treats a match as a sign that something leaked.
+2. **Known secret formats.** Provider API keys and tokens, private key blocks,
+   `Authorization` header values and the password in a URL are replaced with
+   `[REDACTED:<kind>]`. Step 1.6 lists the patterns. Step 3.8 chooses a scanner for
+   pushed commits, and the log uses the same one from then on.
+3. **Values with secret-looking names.** In an assignment (`NAME=value`) or an object
+   key whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
+   `KEY` (in any case), the value is replaced with `[REDACTED:named]`.
+4. **Length.** A string longer than 1,024 characters is cut to its first 1,024, with
+   `…[+N chars]` in place of the rest. This is what keeps file contents out of the
+   log when a tool's input carries them.
+
+Each replacement or cut adds one to the line's `redactions`.
+
+**When it can't be done, nothing unredacted is written.** If redaction fails, or the
+line is still longer than 32 KiB after a `tool_call`'s `input` is dropped (counted in
+`redactions`), the writer writes a `log_error` event in its place. If even that can't
+be written, the instance pauses (step 3.7), because nothing is being logged.
+
+Pattern matching misses secrets in unusual or encoded forms (see the threat model's
+residual risks). The first defence is that credentials stay outside the instance
+(step 1.5), so there is little for the agent to leak into its own log.
+
+## How long logs are kept
+
+- A log outlives its instance. `down` never deletes it.
+- **Keelson deletes no log on its own in V1.** The usage report (6.1) and the
+  comparison of cost with outcomes (6.5) read old logs, and a redacted log holds no
+  work content.
+- In a local store, the owner deletes a log by deleting its file. In a shared store,
+  how long logs are kept is the team's choice, set in the team config (step 7.1) and
+  enforced by the store, not by each member's machine.
+- A log does hold the owner's identity, file paths and command lines. A team that must
+  limit how long it keeps those sets its store's retention accordingly.
+
+## Versions
+
+`v` is on every line, so one log can be read after Keelson changes. A change that
+makes a valid line invalid, or changes what a field means, gets a new number and a new
+schema file. Keelson keeps reading the versions it has written, or `keelson migrate`
+converts them (step 9.3). It refuses a version it doesn't know.
+
+Until step 1.6 writes the first real log, version 0 may change in place. The steps
+that first write each type (named above) settle that type's fields, and each change
+goes through the schema file and this page together.

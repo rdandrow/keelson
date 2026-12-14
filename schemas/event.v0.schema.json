@@ -1,0 +1,545 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:keelson:event:v0",
+  "title": "One line of a Keelson instance's event log, schema version 0",
+  "description": "Every field is documented in docs/event-log.md. Unknown fields and unknown types are refused.",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "required": [
+    "v",
+    "seq",
+    "ts",
+    "instance",
+    "owner",
+    "type"
+  ],
+  "properties": {
+    "v": {
+      "const": 0
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ts": {
+      "description": "a UTC time with milliseconds, such as 2026-12-14T09:30:00.000Z",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "enum": [
+        "lifecycle",
+        "tool_call",
+        "gate",
+        "approval",
+        "usage",
+        "model_choice",
+        "outcome",
+        "log_error"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session": {
+      "type": "string",
+      "minLength": 1
+    },
+    "redactions": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "$ref": "#/$defs/is_lifecycle"
+      },
+      "then": {
+        "$ref": "#/$defs/lifecycle"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_tool_call"
+      },
+      "then": {
+        "$ref": "#/$defs/tool_call"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_gate"
+      },
+      "then": {
+        "$ref": "#/$defs/gate"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_approval"
+      },
+      "then": {
+        "$ref": "#/$defs/approval"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_usage"
+      },
+      "then": {
+        "$ref": "#/$defs/usage"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_model_choice"
+      },
+      "then": {
+        "$ref": "#/$defs/model_choice"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_outcome"
+      },
+      "then": {
+        "$ref": "#/$defs/outcome"
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/$defs/is_log_error"
+      },
+      "then": {
+        "$ref": "#/$defs/log_error"
+      }
+    }
+  ],
+  "$defs": {
+    "is_lifecycle": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "lifecycle"
+        }
+      }
+    },
+    "is_tool_call": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "tool_call"
+        }
+      }
+    },
+    "is_gate": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "gate"
+        }
+      }
+    },
+    "is_approval": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "approval"
+        }
+      }
+    },
+    "is_usage": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "usage"
+        }
+      }
+    },
+    "is_model_choice": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "model_choice"
+        }
+      }
+    },
+    "is_outcome": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "outcome"
+        }
+      }
+    },
+    "is_log_error": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "log_error"
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "required": [
+        "action",
+        "status"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "create",
+            "start",
+            "stop",
+            "pause",
+            "resume",
+            "save_work",
+            "restore_work",
+            "destroy"
+          ]
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed"
+          ]
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keelson": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    "tool_call": {
+      "type": "object",
+      "required": [
+        "tool",
+        "status"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "call": {
+          "type": "string",
+          "minLength": 1
+        },
+        "input": {
+          "type": "object"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "refused"
+          ]
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "action",
+        "decision",
+        "at",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "enum": [
+            "allow",
+            "deny",
+            "ask"
+          ]
+        },
+        "at": {
+          "enum": [
+            "hook",
+            "broker",
+            "egress",
+            "push"
+          ]
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "call": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "const": "ask"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "request"
+        ]
+      }
+    },
+    "approval": {
+      "type": "object",
+      "required": [
+        "request",
+        "state",
+        "action",
+        "action_digest"
+      ],
+      "properties": {
+        "request": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "requested",
+            "approved",
+            "denied",
+            "timed_out"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_digest": {
+          "description": "sha256: and 64 lowercase hex digits",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "enum": [
+              "approved",
+              "denied"
+            ]
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "by"
+        ]
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": [
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "source"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "prices": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "enum": [
+            "broker",
+            "runtime"
+          ]
+        }
+      },
+      "dependentRequired": {
+        "cost_usd": [
+          "prices"
+        ]
+      }
+    },
+    "model_choice": {
+      "type": "object",
+      "required": [
+        "role",
+        "model",
+        "reason"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "lead",
+            "subagent"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "run_finished",
+            "pr_opened",
+            "pr_merged",
+            "pr_closed"
+          ]
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "stopped_at_limit"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "log_error": {
+      "type": "object",
+      "required": [
+        "original_type",
+        "reason"
+      ],
+      "properties": {
+        "original_type": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

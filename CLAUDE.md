@@ -12,6 +12,11 @@ current source of work.
 - `docs/plans/`: multi-PR plans, each with phases, decisions and a progress log.
 - `docs/manifest.md`: the per-project manifest (`keelson.yaml`). **Its fields are the
   contract** between Keelson and every project it runs.
+- `docs/event-log.md`: the event log's line format, what is redacted before a line is
+  written, and how long logs are kept.
+- `schemas/`: the JSON Schemas those two pages describe, one file per schema version.
+  A field changes in the schema and its page in the same commit; tests in `src/` fail
+  when they disagree.
 - `docs/threat-model.md`: what the trust layer defends against, and which phase
   delivers each defence.
 - `src/`: TypeScript, run directly by Node 26 (`.nvmrc`), which strips the types.
@@ -21,6 +26,9 @@ current source of work.
 - `.claude/settings.json`: enables agent-skills-kit's `kit-dev`, `kit-ci` and
   `kit-testing`, and makes Claude Code ask before the usual commands that push, change
   a PR or run a workflow.
+- `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
+  to a published format. The plan names the next ones at the steps that add them.
+- `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
   kit's skills. Update it in the PR that changes one of them.
 - `scripts/check.sh`: run it before every commit. It checks for machine paths, scans
@@ -43,8 +51,8 @@ current source of work.
 
 1. **No project facts in Keelson's core.** Repo names, ports, commands and seed steps
    belong in a project's manifest. (A project is one repository that adopts Keelson;
-   the app is the software it builds. See `docs/manifest.md`.) If core needs a fact, add a manifest field first and
-   document it in `docs/manifest.md`.
+   the app is the software it builds. See `docs/manifest.md`.) If core needs a fact, add a manifest field first, in
+   `schemas/manifest.v0.schema.json` and `docs/manifest.md`.
 2. **Gates fail closed.** If the policy can't be read or a decision can't be made, the
    action is refused and the refusal is logged.
 3. **Instances are disposable.** Anything a user would miss (memory, preferences,

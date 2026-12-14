@@ -1,4 +1,4 @@
-# Manifest (`keelson.yaml`): draft v0
+# Manifest (`keelson.yaml`): spec v0
 
 Each project that adopts Keelson keeps a `keelson.yaml` in its own repo. The manifest
 holds **every project-specific fact Keelson needs**, and Keelson's core holds none
@@ -9,16 +9,22 @@ repository builds. The project's other fact file is agent-skills-kit's
 `.claude/project-profile.md`: the kit's workflows read it inside the instance, and
 Keelson's core never reads it. When Keelson needs a fact, the fact goes in the
 manifest.
-This is a draft. Plan step 0.2 turns it into a spec with a JSON Schema.
+
+The fields are defined by [`schemas/manifest.v0.schema.json`](../schemas/manifest.v0.schema.json)
+(JSON Schema 2020-12), and this page describes them. `keelson validate` checks a
+manifest against the schema. Until a step that reads a field is built, the field is
+validated and otherwise unused.
+
+This example shows every field:
 
 ```yaml
 version: 0
-keelson: ">=0.1"                # the Keelson version this manifest needs (0.2)
+keelson: ">=0.1"                # the Keelson versions this manifest works with
 
 project:
   name: example-project
   repo: https://github.com/<owner>/<repo>
-  base_branch: main
+  base_branch: main             # the default
 
 runtime: claude-code            # the only runtime until stretch goal S2
 
@@ -58,7 +64,7 @@ network:
 limits:
   cpu: 2                        # step 1.3
   memory: 4g                    # step 1.3
-  idle_timeout: 2h              # step 2.4
+  idle_timeout: 30m             # step 2.4; the default
   run:                          # step 1.4, headless runs
     max_turns: 100
     max_time: 1h
@@ -71,28 +77,106 @@ tracker:                        # Phase 5, after V1
   kind: github-issues
 ```
 
-## Fields and the steps that read them
+## Checking a manifest
 
-| Field | Read by | Notes |
-|---|---|---|
-| `version` | all | The manifest schema version. Keelson refuses versions it doesn't know |
-| `keelson` | all | The Keelson versions this manifest works with. Keelson refuses to run outside the range |
-| `project.*`, `image.*` | 1.2, 1.3 | `up` fetches `base_branch` and creates a work branch from it |
-| `image.setup_inputs` | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
-| `image.registry` | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private (plan D19). Without it, images stay on the machine that built them |
-| `runtime` | 1.2 | One of the seams (plan §3) |
-| `agent.plugins`, `agent.mcp` | 1.2 | The versions actually used are recorded in `keelson.lock` |
-| `agent.model.endpoint` | 1.2, 1.5 | One of the seams (plan §3). The instance reaches it through the broker |
-| `agent.context_budget_tokens` | 1.7, 6.3 | |
-| `test_env.*` | Phase 2 | |
-| `policy` | Phase 3 | |
-| `network.egress_allow` | 3.4 | Can't list a service the broker holds a credential for |
-| `limits.cpu`, `limits.memory` | 1.3 | |
-| `limits.idle_timeout` | 2.4 | |
-| `limits.run.*` | 1.4 | A headless run stops at whichever comes first |
-| `limits.max_lifetime` | 8.6 | |
-| `limits.budget.*` | 3.7, 6.2 | 3.7 enforces `pause_usd` at the broker, and prompt-free mode needs it set. 6.2 adds warnings and per-user limits |
-| `tracker.*` | Phase 5 | After V1 |
+```sh
+keelson validate              # checks ./keelson.yaml
+keelson validate <manifest>   # checks another file
+```
+
+It exits 0 when the manifest is valid and 1 when it isn't, with one line per problem
+on standard error. Text from the file or the command line is printed so it can't
+forge a line or drive the terminal: a control or invisible character (variation
+selectors included) is written as `\uXXXX`, a backslash in the path or in a
+parser's message is doubled, and a field name holding any of these, a quote, a dot
+or a bracket is quoted. It checks, in this order:
+
+1. The file is YAML 1.2 that reads one way: no duplicate keys (counting `1` and
+   `"1"` as one), no unknown tags, no `%YAML 1.1` directive, no alias without an
+   anchor, one document, and a mapping at the top. A key is text, a number or
+   `true`/`false`, read as its text; not null (`~`), a list, a mapping, an alias or
+   a value a tag such as `!!binary` makes.
+2. `version` is a manifest version this Keelson reads. If it isn't, nothing else is
+   checked, because the other fields can't be judged against the wrong version's
+   schema.
+3. Every field matches the schema. **An unknown field is an error**, so a misspelt
+   limit can't be silently ignored.
+4. This Keelson's version is inside the manifest's `keelson` range.
+5. `limits.budget.warn_usd` is less than `limits.budget.pause_usd` when both are set.
+
+Every command that reads a manifest runs the same checks first and refuses an invalid
+one. Validation doesn't check that the files a manifest names exist (`policy`,
+`test_env.compose`, `image.setup_inputs`): the steps that read them do.
+
+## Fields
+
+"Read by" names the plan steps (`docs/plans/keelson-v1.md`) that use the field. A field
+with no default and "no" under Required is simply absent when left out.
+
+| Field | Required | Default | Read by | Notes |
+|---|---|---|---|---|
+| `version` | yes | | all | The manifest schema version: `0`. Keelson refuses versions it doesn't know |
+| `keelson` | yes | | all | The Keelson versions this manifest works with, as a range (see **Value formats**). Keelson refuses to run when its own version is outside it, whether too old or too new |
+| `project.name` | yes | | 1.2, 1.3 | Names the project's images and instances. Lowercase letters, digits and hyphens, at most 63 characters |
+| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. Step 0.7 decides which URL forms the broker supports |
+| `project.base_branch` | no | `main` | 1.3 | `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
+| `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
+| `image.base` | yes | | 1.2 | The base image. Resolved to a digest in `keelson.lock` |
+| `image.setup` | no | none | 1.2 | Commands run once, in order, when the image is built |
+| `image.setup_inputs` | no | none | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
+| `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private (plan D19). Without it, images stay on the machine that built them |
+| `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
+| `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
+| `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker (0.7) |
+| `agent.model.endpoint` | no | `default` | 1.2, 1.5 | One of the seams (plan §3). `default` is the provider's own API. The instance reaches it through the broker |
+| `agent.context_budget_tokens` | no | | 1.7, 6.3 | Warn when the starting context grows past this. No warning when absent |
+| `test_env.compose` | with `test_env` | | 2.1 | The Compose file for the test environment's services. Leave `test_env` out for a project with none |
+| `test_env.seed` | no | | 2.1 | A command that loads test data once the services are up |
+| `test_env.ready_check` | no | | 2.1 | A URL that answers once the app is ready |
+| `test_env.preview_port` | no | | 2.2 | The port the app serves on inside the instance, which the preview URL points to |
+| `policy` | no | | 3.1 | The path of the project's policy file. Prompt-free mode needs one (3.7) |
+| `network.egress_allow` | no | none | 3.4 | Domain names the instance may reach, with no scheme, port, path or wildcard. An IP address isn't accepted. With none, the instance reaches only what the broker offers. Can't list a service the broker holds a credential for, which 3.4 checks |
+| `limits.cpu` | no | `2` | 1.3 | CPUs the instance may use. May be a fraction |
+| `limits.memory` | no | `4g` | 1.3 | Memory the instance may use |
+| `limits.idle_timeout` | no | `30m` | 2.4 | An instance idle this long is saved and stopped. Its work is saved first, and `up --resume` brings it back |
+| `limits.run.max_turns` | no | `100` | 1.4 | A headless run stops at this many turns, or at `max_time`, whichever comes first |
+| `limits.run.max_time` | no | `1h` | 1.4 | |
+| `limits.max_lifetime` | no | `24h` | 8.6 | The longest a cloud instance lives |
+| `limits.budget.warn_usd` | no | | 6.2 | Warn the owner when the instance has spent this much. Must be less than `pause_usd` |
+| `limits.budget.pause_usd` | no | | 3.7, 6.2 | The broker refuses model requests once the instance has spent this much. There is no default, and prompt-free mode is refused without it |
+| `tracker.kind` | with `tracker` | | Phase 5 | After V1. `github-issues` is the only value |
+
+Phase 2 (step 2.1) may still change `test_env`, and step 0.7 may narrow `project.repo`.
+Any such change follows **Versions** below.
+
+## Value formats
+
+- **Durations** (`idle_timeout`, `max_time`, `max_lifetime`): a whole number of at
+  most six digits and a unit, `s`, `m` or `h`: `90s`, `30m`, `2h`. That allows more
+  than one Node timer holds (2^31 - 1 ms, about 24.8 days), so the steps that read a
+  duration don't rely on a single timer.
+- **Sizes** (`memory`): a whole number of at most six digits and a unit, `m` for
+  mebibytes or `g` for gibibytes: `512m`, `4g`.
+- **Whole numbers** (`max_turns`, `context_budget_tokens`): at most
+  9007199254740991 (2^53 - 1), the largest a JSON number holds exactly.
+- **Version ranges** (`keelson`): one or more comparators separated by single spaces,
+  all of which must hold. A comparator is an optional `>=`, `>`, `<=`, `<` or `=` and
+  a version of one to three numbers; missing numbers are zero and a bare version means
+  `=`. So `">=0.1 <1"` accepts 0.1.0 up to, but not including, 1.0.0. There is no `^`,
+  `~`, `||`, wildcard or pre-release tag: Keelson refuses a range it can't read
+  instead of guessing. Quote the value, or YAML reads `0.1` as a number.
+
+## Versions
+
+Two versions are in a manifest, and they answer different questions:
+
+- `version` is the **shape of the file**. A change that makes a valid manifest invalid
+  or changes what a field means gets a new number and a new schema file, and Keelson
+  keeps reading the old ones or converts them (step 9.3). Until Keelson's first
+  release (step 9.2), version 0 may change in place.
+- `keelson` is **which Keelson releases the project has been set up for**. Set a lower
+  bound when the manifest relies on a newer Keelson's behavior, and an upper bound to
+  hold the project back from a release it hasn't been tried on.
 
 ## Which copy is used
 
