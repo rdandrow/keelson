@@ -44,9 +44,10 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
 // Characters that mustn't reach a terminal from a file, by Unicode category, so none
 // is missed: controls (Cc: a line break, an escape sequence), format characters (Cf:
 // zero-width spaces and joiners, direction marks, overrides and isolates, the byte
-// order mark, tag characters), line and paragraph separators (Zl, Zp), and lone
-// surrogates (Cs).
-const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+// order mark, tag characters), line and paragraph separators (Zl, Zp), lone
+// surrogates (Cs), and whatever else Unicode says shows nothing (default-ignorable
+// code points: variation selectors, Hangul fillers, the combining grapheme joiner).
+const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/u;
 const CONTROL_ALL = new RegExp(CONTROL.source, "gu");
 
 // `text` with each of those characters written as \uXXXX (or \u{XXXXX} past U+FFFF),
@@ -57,6 +58,14 @@ export function escapeControls(text: string): string {
     const hex = (c.codePointAt(0) ?? 0).toString(16).padStart(4, "0");
     return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex}`;
   });
+}
+
+// Text from outside that isn't quoted or JSON already (a path, a system's or a
+// parser's message): its backslashes are doubled first, so text that spells out an
+// escape can't read the same as text holding the character. Unlike escapeControls,
+// escaping twice changes it, so escape such text once, where it comes in.
+export function escapeText(text: string): string {
+  return escapeControls(text.replaceAll("\\", "\\\\"));
 }
 
 // A value for an error message. Unlike JSON.stringify, it can't throw, doesn't print

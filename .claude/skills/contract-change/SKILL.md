@@ -69,7 +69,10 @@ Ajv checks the shape of plain JSON. Each of these got past it in the first versi
 - **Text from the file in an error message.** A field's name, a value, a parser's
   message that repeats a tag's name: printed raw, a line break forges a line and an
   escape sequence drives the terminal. Messages go through `escapeControls()` in
-  `src/schema.ts` (or `show()`, which uses it) where they are built.
+  `src/schema.ts` (or `show()`, which uses it) where they are built; raw text from
+  outside (a path, a parser's or the system's message) goes through `escapeText()`,
+  which also doubles backslashes, so it can't spell out an escape. Escape it once:
+  `escapeText` twice doubles the backslashes twice.
 - **A pattern that checks layout only.** Digits in the right places aren't a date, and
   a dotted name can be an IP address.
 

@@ -3,7 +3,7 @@
 // (docs/plans/keelson-v1.md) adds `up`, `list`, `attach` and `down` in step 1.3.
 import { readFileSync } from "node:fs";
 import { validateManifest } from "./manifest.ts";
-import { escapeControls } from "./schema.ts";
+import { escapeControls, escapeText } from "./schema.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {
@@ -65,14 +65,14 @@ export function run(argv: readonly string[], io: Io = realIo): RunResult {
 
 function validate(path: string, io: Io): RunResult {
   // A path is text too: a file's name can hold a line break or an escape sequence.
-  const shown = escapeControls(path);
+  const shown = escapeText(path);
   let text: string;
   try {
     text = io.readFile(path);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     // The system's message repeats the path.
-    return { code: 1, stdout: "", stderr: `keelson: can't read ${shown}: ${escapeControls(why)}\n` };
+    return { code: 1, stdout: "", stderr: `keelson: can't read ${shown}: ${escapeText(why)}\n` };
   }
   const r = validateManifest(text, pkg.version);
   if (!r.ok) {

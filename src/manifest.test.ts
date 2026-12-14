@@ -276,6 +276,11 @@ test("errors hold no control character from the file, for any caller", () => {
   const r = validateManifest(MINIMAL + `x: !<a${esc}[31mred> 1\n`, "0.1.0");
   assert.equal(r.ok, false);
   assert.match(r.ok ? "" : (r.errors[0] ?? ""), /^YAML: Unresolved tag: a\\u001b\[31mred/);
+  // An alias spelt with a real backslash reads differently from one holding ESC.
+  const bs = String.fromCodePoint(92);
+  const spelt = validateManifest(MINIMAL + `x: *a${bs}u001bb\n`, "0.1.0");
+  const real = validateManifest(MINIMAL + `x: *a${esc}b\n`, "0.1.0");
+  assert.notDeepEqual(spelt, real);
 });
 
 test("a warning at or above the pause limit is refused", () => {
@@ -296,14 +301,14 @@ test("YAML that can't be read, or that the parser had to guess at, is refused", 
     [`a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\n${MINIMAL}`, /^YAML: Excessive alias count/],
     // YAML 1.1 reads the same text differently: dates, sets, yes and no.
     // A list or a mapping as a key has no JSON form, and the parser would make one up.
-    [MINIMAL + "? [a, b]\n: x\n", /^YAML: a key must be plain text, at line 9/],
-    [MINIMAL + "limits:\n  ? {a: 1}\n  : x\n", /^YAML: a key must be plain text, at line 10/],
-    [MINIMAL + "x: &k cpu\nlimits:\n  *k : 1\n", /^YAML: a key must be plain text, at line 11/],
+    [MINIMAL + "? [a, b]\n: x\n", /^YAML: a key must be text, a number or true\/false, at line 9/],
+    [MINIMAL + "limits:\n  ? {a: 1}\n  : x\n", /^YAML: a key must be text, a number or true\/false, at line 10/],
+    [MINIMAL + "x: &k cpu\nlimits:\n  *k : 1\n", /^YAML: a key must be text, a number or true\/false, at line 11/],
     // A tag can make a scalar key into bytes, which the parser turns into text: this
     // one decodes to "runtime" and would stand in for that field.
-    [MINIMAL.replace("runtime:", "!!binary cnVudGltZQ==:"), /^YAML: a key must be plain text, at line 6/],
+    [MINIMAL.replace("runtime:", "!!binary cnVudGltZQ==:"), /^YAML: a key must be text, a number or true\/false, at line 6/],
     // A null key would become the empty one.
-    [MINIMAL + "~: x\n", /^YAML: a key must be plain text, at line 9/],
+    [MINIMAL + "~: x\n", /^YAML: a key must be text, a number or true\/false, at line 9/],
     // Keys the parser sees as different (a number and a string) but that become one
     // key once read as text: the second would replace the first without a word.
     [MINIMAL + '1: a\n"1": b\n', /^YAML: the key "1" appears twice once keys are text, at line 10/],

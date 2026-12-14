@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { run, USAGE } from "./cli.ts";
 import type { Io } from "./cli.ts";
-import { escapeControls } from "./schema.ts";
 
 const VALID = `version: 0
 keelson: ">=0.1"
@@ -117,8 +116,13 @@ test("validate prints no control character from the manifest, whatever the messa
   for (const text of cases) {
     const r = run(["validate"], files({ "keelson.yaml": text }));
     assert.equal(r.code, 1);
+    // Checked against the characters the cases use, not against escapeControls, which
+    // is what's under test.
     const lines = r.stderr.replace(/\n$/, "").split("\n");
-    for (const line of lines) assert.equal(escapeControls(line), line, JSON.stringify(r.stderr));
+    assert.equal(lines.length, 2, JSON.stringify(r.stderr));
+    for (const cp of [0x1b, 0x9b, 0x2028, 0x61c]) {
+      assert.ok(!r.stderr.includes(String.fromCodePoint(cp)), `U+${cp.toString(16)} in ${JSON.stringify(r.stderr)}`);
+    }
   }
   const r = run(["validate"], files({ "keelson.yaml": VALID + `x: !<a${esc}[31mred> 1\n` }));
   assert.match(r.stderr, /Unresolved tag: a\\u001b\[31mred/);
@@ -135,6 +139,13 @@ test("validate prints the path it was given with its control characters escaped"
   assert.deepEqual(bad.stderr, `${shown}: extra: unknown field\nkeelson: ${shown} is not a valid manifest\n`);
   const ok = run(["validate", path], files({ [path]: VALID }));
   assert.equal(ok.stdout, `${shown}: valid (manifest version 0)\n`);
+  // A name that spells out an escape with a real backslash prints differently from
+  // one holding the character itself.
+  const bs = String.fromCodePoint(92);
+  const spelt = run(["validate", `x${bs}u000ak.yaml`], files({}));
+  const real = run(["validate", `x${String.fromCodePoint(10)}k.yaml`], files({}));
+  assert.notEqual(spelt.stderr, real.stderr);
+  assert.ok(spelt.stderr.startsWith(`keelson: can't read x${bs}${bs}u000ak.yaml: `), spelt.stderr);
 });
 
 test("validate reads a real file through the entry point", () => {

@@ -4,7 +4,7 @@
 // it can't parse.
 import { isScalar, LineCounter, parseDocument, visit } from "yaml";
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
-import { compileSchema, escapeControls, show } from "./schema.ts";
+import { compileSchema, escapeControls, escapeText, show } from "./schema.ts";
 import { checkVersionRange } from "./version-range.ts";
 
 // The manifest schema versions this Keelson reads.
@@ -60,7 +60,7 @@ function check(text: string, keelsonVersion: string): ManifestResult {
   // A YAML warning (an unknown tag, for one) means the parser guessed. Refuse it.
   const yamlProblems = [...doc.errors, ...doc.warnings];
   if (yamlProblems.length > 0) {
-    return { ok: false, errors: yamlProblems.map((p) => `YAML: ${p.message.split("\n")[0] ?? p.message}`) };
+    return { ok: false, errors: yamlProblems.map((p) => `YAML: ${escapeText(p.message.split("\n")[0] ?? p.message)}`) };
   }
   // A %YAML 1.1 directive would switch the parser to rules that read the same text
   // differently (dates, sets, "yes" as true).
@@ -83,7 +83,7 @@ function check(text: string, keelsonVersion: string): ManifestResult {
       for (const pair of map.items) {
         const value: unknown = isScalar(pair.key) ? pair.key.value : undefined;
         if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
-          badKeys.push(`YAML: a key must be plain text${line(pair.key)}`);
+          badKeys.push(`YAML: a key must be text, a number or true/false${line(pair.key)}`);
           continue;
         }
         const text = String(value);
@@ -99,7 +99,7 @@ function check(text: string, keelsonVersion: string): ManifestResult {
     data = doc.toJS();
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    return { ok: false, errors: [`YAML: ${why.split("\n")[0] ?? why}`] };
+    return { ok: false, errors: [`YAML: ${escapeText(why.split("\n")[0] ?? why)}`] };
   }
   if (!isMapping(data)) {
     return { ok: false, errors: ["the manifest must be a YAML mapping of fields"] };

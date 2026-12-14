@@ -101,15 +101,18 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   error or log line. A newline in it starts a line that reads like the tool's own,
   an escape sequence drives the terminal, and a direction override or zero-width
   character makes the line display differently from what it says. Escape by
-  Unicode category, not a hand-made list (`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]`
-  with the `u` flag, written out by code point); cover every printed part (the
-  path the user gave, a system error's message, a parser's message that repeats the
-  input), and escape where the message is built, so every caller gets it safe.
-  Test one character of each kind. Evidence: in PR #6, a manifest key holding a
+  Unicode property, not a hand-made list (`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}
+  \p{Default_Ignorable_Code_Point}]` with the `u` flag, written out by code point);
+  cover every printed part (the path the user gave, a system error's message, a
+  parser's message that repeats the input), double the backslashes in such raw text
+  so it can't spell out an escape, and escape where the message is built, so every
+  caller gets it safe. Test one character of each kind, against a list of your own,
+  not against the escaping function. Evidence: in PR #6, a manifest key holding a
   newline printed `<file>: valid (manifest version 0)` inside `validate`'s
   errors; the first fix escaped only field names and only a list of ranges, and
-  two review rounds found parser messages, the path, and nine kinds of format
-  character still printed raw.
+  three review rounds found parser messages, the path, nine kinds of format
+  character and ten default-ignorable characters still printed raw, and a path
+  spelt with a backslash that printed like one holding a newline.
 - KC-11 [open] 2026-12-14 (kit-dev:audit-pr): The report has no place for a problem
   the auditor sees outside the diff, so it gets dropped or mixed in with the
   findings. Add an "Outside the diff" part to section 7's form, not counted as

@@ -77,11 +77,19 @@ function tableFields(section: string): string[] {
 // level 2 or 3. A line inside a fenced block is never taken for a heading.
 function section(doc: string, heading: string): string {
   const out: string[] = [];
-  let inFence = false;
+  // The open fence's run ("```", "~~~~"), or "" outside one. A fence may be indented
+  // (under a list item), and only a run of the same character, at least as long and
+  // with nothing after it, closes it.
+  let fence = "";
   let found = false;
   for (const line of doc.split("\n")) {
-    // A fence may be indented (under a list item) and made of backticks or tildes.
-    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    const run = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (run !== null) {
+      const [, marks = "", rest = ""] = run;
+      if (fence === "") fence = marks;
+      else if (marks[0] === fence[0] && marks.length >= fence.length && rest.trim() === "") fence = "";
+    }
+    const inFence = fence !== "";
     const isHeading = !inFence && /^#{2,3} /.test(line);
     if (found && isHeading) break;
     if (found) out.push(line);
@@ -97,9 +105,11 @@ test("a section is found by its whole heading, and a fenced line doesn't end it"
     "```sh", "## a comment", "```", "| `b` | |",
     "- a step:", "  ```sh", "  ## indented", "  ```", "| `c` | |",
     "~~~", "### in tildes", "~~~", "| `d` | |",
-    "### `next`", "| `e` | |",
+    "~~~ markdown", "```", "## inside a tilde fence", "```", "~~~", "| `e` | |",
+    "````", "```sh", "## inside a longer fence", "````", "| `f` | |",
+    "### `next`", "| `z` | |",
   ].join("\n");
-  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b", "c", "d"]);
+  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b", "c", "d", "e", "f"]);
 });
 
 test("every field in the schema has a row in the doc's tables, and no row is for anything else", () => {
