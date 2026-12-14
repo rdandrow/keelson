@@ -1,9 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { run, USAGE } from "./cli.ts";
+import type { Io } from "./cli.ts";
+
+const VALID = `version: 0
+keelson: ">=0.1"
+project:
+  name: sample
+  repo: https://github.com/example/sample
+runtime: claude-code
+image:
+  base: node:22-bookworm
+`;
+
+// An Io holding these files and nothing else.
+function files(contents: Record<string, string>): Io {
+  return {
+    readFile(path) {
+      const text = contents[path];
+      if (text === undefined) throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+      return text;
+    },
+  };
+}
 
 test("--version prints the package version", () => {
   assert.deepEqual(run(["--version"]), { code: 0, stdout: `${pkg.version}\n`, stderr: "" });
@@ -33,6 +58,72 @@ test("extra arguments are a usage error", () => {
   const r = run(["--version", "extra"]);
   assert.equal(r.code, 2);
   assert.match(r.stderr, /unexpected argument: extra/);
+});
+
+test("validate accepts a valid manifest, at the default path or a given one", () => {
+  assert.deepEqual(run(["validate"], files({ "keelson.yaml": VALID })), {
+    code: 0,
+    stdout: "keelson.yaml: valid (manifest version 0)\n",
+    stderr: "",
+  });
+  assert.deepEqual(run(["validate", "sub/k.yaml"], files({ "sub/k.yaml": VALID })), {
+    code: 0,
+    stdout: "sub/k.yaml: valid (manifest version 0)\n",
+    stderr: "",
+  });
+});
+
+test("validate refuses an invalid manifest with exit 1 and one line per problem", () => {
+  const r = run(["validate"], files({ "keelson.yaml": VALID.replace("runtime: claude-code\n", "") + "extra: 1\n" }));
+  assert.deepEqual(r, {
+    code: 1,
+    stdout: "",
+    stderr:
+      "keelson.yaml: runtime: required\n" +
+      "keelson.yaml: extra: unknown field\n" +
+      "keelson: keelson.yaml is not a valid manifest\n",
+  });
+});
+
+test("validate checks the manifest's range against this Keelson's version", () => {
+  const next = `${Number(pkg.version.split(".")[0]) + 1}.0.0`;
+  const r = run(["validate"], files({ "keelson.yaml": VALID.replace(">=0.1", `>=${next}`) }));
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes(`keelson.yaml: keelson: needs Keelson >=${next}, and this is Keelson ${pkg.version}\n`), r.stderr);
+});
+
+test("validate reports a manifest it can't read with exit 1", () => {
+  const r = run(["validate"], files({}));
+  assert.equal(r.code, 1);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /^keelson: can't read keelson\.yaml: ENOENT/);
+});
+
+test("validate takes at most one path and no options", () => {
+  assert.match(run(["validate", "a.yaml", "b.yaml"], files({})).stderr, /unexpected argument: b\.yaml/);
+  assert.equal(run(["validate", "a.yaml", "b.yaml"], files({})).code, 2);
+  assert.match(run(["validate", "--strict"], files({})).stderr, /unknown option: --strict/);
+  assert.equal(run(["validate", "--strict"], files({})).code, 2);
+});
+
+test("validate reads a real file through the entry point", () => {
+  const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "keelson-validate-"));
+  try {
+    writeFileSync(join(dir, "keelson.yaml"), VALID);
+    const ok = spawnSync(process.execPath, [cli, "validate"], { encoding: "utf8", cwd: dir });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, "keelson.yaml: valid (manifest version 0)\n");
+    writeFileSync(join(dir, "bad.yaml"), VALID.replace("version: 0", "version: 7"));
+    const bad = spawnSync(process.execPath, [cli, "validate", "bad.yaml"], { encoding: "utf8", cwd: dir });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /bad\.yaml: version: this Keelson reads manifest version 0 only/);
+    const missing = spawnSync(process.execPath, [cli, "validate", "none.yaml"], { encoding: "utf8", cwd: dir });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /can't read none\.yaml/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the entry point wires argv, output and exit code", () => {

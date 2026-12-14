@@ -1,0 +1,201 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import pkg from "../package.json" with { type: "json" };
+import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
+import { validateManifest } from "./manifest.ts";
+
+const MINIMAL = `version: 0
+keelson: ">=0.1"
+project:
+  name: sample
+  repo: https://github.com/example/sample
+runtime: claude-code
+image:
+  base: node:22-bookworm
+`;
+
+// The errors for MINIMAL with `edit` applied to its text.
+function errorsFor(edit: (text: string) => string, keelsonVersion = "0.1.0"): string[] {
+  const r = validateManifest(edit(MINIMAL), keelsonVersion);
+  return r.ok ? [] : r.errors;
+}
+
+// Each fenced yaml block in a doc.
+function yamlBlocks(markdown: string): string[] {
+  return [...markdown.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1] ?? "");
+}
+
+test("the smallest manifest is valid, and every default is filled in", () => {
+  const r = validateManifest(MINIMAL, "0.1.0");
+  assert.deepEqual(r, {
+    ok: true,
+    manifest: {
+      version: 0,
+      keelson: ">=0.1",
+      project: { name: "sample", repo: "https://github.com/example/sample", base_branch: "main" },
+      runtime: "claude-code",
+      image: { base: "node:22-bookworm", setup: [], setup_inputs: [] },
+      agent: { plugins: { marketplaces: [], enabled: [] }, mcp: [], model: { endpoint: "default" } },
+      network: { egress_allow: [] },
+      limits: {
+        cpu: 2,
+        memory: "4g",
+        idle_timeout: "2h",
+        run: { max_turns: 100, max_time: "1h" },
+        max_lifetime: "24h",
+        budget: {},
+      },
+    },
+  });
+});
+
+test("the example in docs/manifest.md is valid for this Keelson", () => {
+  const doc = readFileSync(new URL("../docs/manifest.md", import.meta.url), "utf8");
+  const [example] = yamlBlocks(doc);
+  assert.ok(example, "docs/manifest.md has a yaml example");
+  const r = validateManifest(example, pkg.version);
+  assert.deepEqual(r.ok ? [] : r.errors, []);
+  // The example shows every field, so a field missing from the schema fails above
+  // as unknown, and a field missing from the example fails here.
+  assert.ok(r.ok);
+  assert.deepEqual(Object.keys(r.manifest).sort(), [
+    "agent", "image", "keelson", "limits", "network", "policy", "project", "runtime", "test_env", "tracker", "version",
+  ]);
+  assert.deepEqual(r.manifest.limits.budget, { warn_usd: 5, pause_usd: 10 });
+});
+
+test("the defaults the doc's table states are the schema's", () => {
+  const doc = readFileSync(new URL("../docs/manifest.md", import.meta.url), "utf8");
+  const r = validateManifest(MINIMAL, "0.1.0");
+  assert.ok(r.ok);
+  const m = r.manifest;
+  const stated: Record<string, unknown> = {
+    "project.base_branch": m.project.base_branch,
+    "agent.model.endpoint": m.agent.model.endpoint,
+    "limits.cpu": m.limits.cpu,
+    "limits.memory": m.limits.memory,
+    "limits.idle_timeout": m.limits.idle_timeout,
+    "limits.run.max_turns": m.limits.run.max_turns,
+    "limits.run.max_time": m.limits.run.max_time,
+    "limits.max_lifetime": m.limits.max_lifetime,
+  };
+  for (const [field, value] of Object.entries(stated)) {
+    const row = doc.split("\n").find((line) => line.startsWith(`| \`${field}\` |`));
+    assert.ok(row, `docs/manifest.md has a row for ${field}`);
+    assert.equal(row.split("|")[3]?.trim(), `\`${String(value)}\``, `the default in the row for ${field}`);
+  }
+});
+
+// The dotted path of every field in a schema that isn't itself a group of fields.
+function leafFields(node: unknown, prefix = ""): string[] {
+  const properties = (node as { properties?: Record<string, unknown> }).properties;
+  if (properties === undefined) return [prefix];
+  return Object.entries(properties).flatMap(([name, child]) =>
+    leafFields(child, prefix === "" ? name : `${prefix}.${name}`),
+  );
+}
+
+test("every field in the schema has a row in the doc's table, and no row is for anything else", () => {
+  const doc = readFileSync(new URL("../docs/manifest.md", import.meta.url), "utf8");
+  const rows = [...doc.matchAll(/^\| `([a-z_.]+)` \|/gm)].map((m) => m[1]);
+  assert.deepEqual(rows.sort(), leafFields(schema).sort());
+});
+
+test("a manifest for another schema version is refused before anything else", () => {
+  assert.deepEqual(errorsFor((t) => t.replace("version: 0", "version: 1") + "new_field: 1\n"), [
+    "version: this Keelson reads manifest version 0 only, and this manifest says 1",
+  ]);
+  assert.deepEqual(errorsFor((t) => t.replace("version: 0", 'version: "0"')), [
+    'version: this Keelson reads manifest version 0 only, and this manifest says "0"',
+  ]);
+  assert.deepEqual(errorsFor((t) => t.replace("version: 0\n", "")), ["version: required"]);
+});
+
+test("a Keelson outside the manifest's range is refused", () => {
+  assert.deepEqual(errorsFor((t) => t, "0.0.9"), ["keelson: needs Keelson >=0.1, and this is Keelson 0.0.9"]);
+  assert.deepEqual(errorsFor((t) => t.replace(">=0.1", ">=0.1 <1"), "1.0.0"), [
+    "keelson: needs Keelson <1, and this is Keelson 1.0.0",
+  ]);
+  assert.deepEqual(errorsFor((t) => t.replace(">=0.1", ">=0.1 <1"), "0.5.0"), []);
+});
+
+test("a range Keelson can't read is one error, with what's expected", () => {
+  const errors = errorsFor((t) => t.replace(">=0.1", "^0.1"));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /^keelson: not valid\. Expected: comparators/);
+  // Unquoted, YAML reads 0.1 as a number.
+  assert.deepEqual(errorsFor((t) => t.replace('">=0.1"', "0.1")), ["keelson: must be string"]);
+});
+
+test("unknown fields are refused at every level", () => {
+  assert.deepEqual(errorsFor((t) => t + "colour: blue\n"), ["colour: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "limits:\n  cpus: 4\n"), ["limits.cpus: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "limits:\n  run:\n    max_turn: 4\n"), ["limits.run.max_turn: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "__proto__:\n  policy: x\n"), ["__proto__: unknown field"]);
+});
+
+test("missing required fields are each named", () => {
+  assert.deepEqual(errorsFor(() => "version: 0\n"), [
+    "keelson: required",
+    "project: required",
+    "runtime: required",
+    "image: required",
+  ]);
+  assert.deepEqual(errorsFor((t) => t.replace("  name: sample\n", "")), ["project.name: required"]);
+  assert.deepEqual(errorsFor((t) => t + "test_env:\n  seed: npm run seed\n"), ["test_env.compose: required"]);
+});
+
+test("values of the wrong shape are refused with the field's path", () => {
+  const cases: [string, RegExp][] = [
+    ["limits:\n  cpu: 0\n", /^limits\.cpu: must be > 0$/],
+    ["limits:\n  memory: 4gb\n", /^limits\.memory: not valid\. Expected: a whole number of mebibytes/],
+    ["limits:\n  idle_timeout: 2 hours\n", /^limits\.idle_timeout: not valid\. Expected: a whole number of seconds/],
+    ["limits:\n  run:\n    max_turns: 1.5\n", /^limits\.run\.max_turns: must be integer$/],
+    ["limits:\n  budget:\n    pause_usd: -1\n", /^limits\.budget\.pause_usd: must be > 0$/],
+    ["network:\n  egress_allow:\n    - ok.example.com\n    - https://example.com\n", /^network\.egress_allow\[1\]: not valid\. Expected: a lowercase domain/],
+    ["network:\n  egress_allow:\n    - '*.example.com'\n", /^network\.egress_allow\[0\]: not valid/],
+    ["network:\n  egress_allow:\n    - 10.0.0.1:80\n", /^network\.egress_allow\[0\]: not valid/],
+    ["test_env:\n  compose: c.yml\n  preview_port: 70000\n", /^test_env\.preview_port: must be <= 65535$/],
+    ["agent:\n  plugins:\n    enabled:\n      - kit-dev\n", /^agent\.plugins\.enabled\[0\]: not valid\. Expected: <plugin>@<marketplace>$/],
+    ["tracker:\n  kind: jira\n", /^tracker\.kind: must be one of \["github-issues"\]$/],
+    ["image: node\n", /^image: must be object$/],
+  ];
+  for (const [extra, expected] of cases) {
+    // The last case replaces MINIMAL's own image block.
+    const errors = errorsFor((t) => (extra.startsWith("image:") ? t.replace(/image:\n  base: .*\n/, extra) : t + extra));
+    assert.equal(errors.length, 1, `${JSON.stringify(extra)} gave ${JSON.stringify(errors)}`);
+    assert.match(errors[0] ?? "", expected);
+  }
+  assert.deepEqual(errorsFor((t) => t.replace("runtime: claude-code", "runtime: other")), [
+    'runtime: must be one of ["claude-code"]',
+  ]);
+  assert.match(errorsFor((t) => t.replace("name: sample", "name: My_App"))[0] ?? "", /^project\.name: not valid/);
+});
+
+test("a warning at or above the pause limit is refused", () => {
+  assert.deepEqual(errorsFor((t) => t + "limits:\n  budget:\n    warn_usd: 10\n    pause_usd: 10\n"), [
+    "limits.budget.warn_usd: must be less than limits.budget.pause_usd",
+  ]);
+  assert.deepEqual(errorsFor((t) => t + "limits:\n  budget:\n    warn_usd: 5\n"), []);
+});
+
+test("YAML that can't be read, or that the parser had to guess at, is refused", () => {
+  const cases: [string, RegExp][] = [
+    ["version: 0\nversion: 0\n", /^YAML: Map keys must be unique/],
+    ["version: [0\n", /^YAML: /],
+    [MINIMAL + "policy: !!js/function 'x'\n", /^YAML: Unresolved tag/],
+    [MINIMAL + "---\nversion: 0\n", /^YAML: /],
+  ];
+  for (const [text, expected] of cases) {
+    const r = validateManifest(text, "0.1.0");
+    assert.equal(r.ok, false, JSON.stringify(text));
+    assert.match(r.ok ? "" : (r.errors[0] ?? ""), expected);
+  }
+  for (const text of ["", "- a\n- b\n", "just text\n", "null\n"]) {
+    assert.deepEqual(validateManifest(text, "0.1.0"), {
+      ok: false,
+      errors: ["the manifest must be a YAML mapping of fields"],
+    });
+  }
+});

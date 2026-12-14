@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:keelson:manifest:v0",
+  "title": "Keelson manifest (keelson.yaml), schema version 0",
+  "description": "Every field is documented in docs/manifest.md. Unknown fields are refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "keelson",
+    "project",
+    "runtime",
+    "image"
+  ],
+  "properties": {
+    "version": {
+      "const": 0
+    },
+    "keelson": {
+      "type": "string",
+      "pattern": "^(>=|<=|>|<|=)?[0-9]+(\\.[0-9]+){0,2}( (>=|<=|>|<|=)?[0-9]+(\\.[0-9]+){0,2})*$",
+      "description": "comparators separated by single spaces, such as \">=0.1 <1\""
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "repo"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "description": "lowercase letters, digits and hyphens, at most 63 characters, starting and ending with a letter or digit"
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_branch": {
+          "type": "string",
+          "minLength": 1,
+          "default": "main"
+        }
+      }
+    },
+    "runtime": {
+      "enum": [
+        "claude-code"
+      ]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base"
+      ],
+      "properties": {
+        "base": {
+          "type": "string",
+          "minLength": 1
+        },
+        "setup": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        },
+        "setup_inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        },
+        "registry": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "plugins": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "marketplaces": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "github"
+                ],
+                "properties": {
+                  "github": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                    "description": "a GitHub repository as <owner>/<repo>"
+                  }
+                }
+              }
+            },
+            "enabled": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$",
+                "description": "<plugin>@<marketplace>"
+              }
+            }
+          }
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "minLength": 1,
+              "default": "default"
+            }
+          }
+        },
+        "context_budget_tokens": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "test_env": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compose"
+      ],
+      "properties": {
+        "compose": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ready_check": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "egress_allow": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+            "description": "a lowercase domain name with no scheme, port, path or wildcard, such as registry.npmjs.org"
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "cpu": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 2
+        },
+        "memory": {
+          "$ref": "#/$defs/size",
+          "default": "4g"
+        },
+        "idle_timeout": {
+          "$ref": "#/$defs/duration",
+          "default": "2h"
+        },
+        "run": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "max_turns": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 100
+            },
+            "max_time": {
+              "$ref": "#/$defs/duration",
+              "default": "1h"
+            }
+          }
+        },
+        "max_lifetime": {
+          "$ref": "#/$defs/duration",
+          "default": "24h"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "warn_usd": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "pause_usd": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "github-issues"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "duration": {
+      "description": "a whole number of seconds, minutes or hours, such as 90s, 30m or 2h",
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(s|m|h)$"
+    },
+    "size": {
+      "description": "a whole number of mebibytes or gibibytes, such as 512m or 4g",
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(m|g)$"
+    }
+  }
+}
