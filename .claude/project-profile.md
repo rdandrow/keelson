@@ -42,6 +42,11 @@ package, npm. So far only `--version` and `--help` exist.
   formatter, no baseline file
 - **Generated code:** n/a
 - **Mutation testing:** no tool. Break the behavior by hand to show a new test can fail
+- **Quirks:** `kit-testing`'s `mutate.sh` (0.7.0) puts no time limit on a mutant, and
+  macOS has no `timeout` command, so a mutant that loops forever hangs the run with the
+  file still broken (a hand-written run hung this way on 2026-12-14). Watch for it and
+  restore the file. Whether `node --test --test-timeout=<ms>` stops such a loop is
+  unverified
 - **Test locations:** next to the code, `*.test.ts` in `src/` and `scripts/`
 
 ## Plan
