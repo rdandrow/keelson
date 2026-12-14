@@ -81,3 +81,53 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   directive that turned a field into a `Date`, a field named `constructor` that
   Ajv's `unevaluatedProperties` took for a known one, and a parser call that threw
   after parsing had reported no errors.
+- KC-8 [open] 2026-12-14 (kit-dev:audit-pr): Section 3's lenses are shaped for an app
+  with screens (buttons, views, awaits, no-ops on key presses). In a library or CLI
+  that validates or parses input, four of the nine had nothing to look at, and no
+  lens asks what a validator accepts that it shouldn't: tags and encodings, values at
+  each limit, numbers past what a type holds. Evidence: the audit of PR #6 (a
+  manifest and event log validator) found its one Medium code bug, a YAML
+  `!!binary` key that decoded to `runtime` and validated as that field, from
+  probing by hand, not from a lens.
+- KC-9 [open] 2026-12-14 (kit-testing:review-tests): The mutation table in section 2
+  lists code to break (a policy check, a hook, logic) but no rule kept in a data
+  file: a JSON Schema's pattern, length or minimum, a config limit. Mutating only the
+  source leaves those rules untested. Evidence: in PR #6, 25 mutations of the new
+  TypeScript were all killed, while six of eight mutations of the new JSON Schemas
+  survived (a domain's 253-character limit, durations and sizes refusing zero, a
+  name's 63 characters, a digest's 64 hex digits).
+- KC-10 [open] 2026-12-14 (kit-testing:review-tests): `untrusted-input.md` covers
+  redaction and slow patterns, but not text a user supplies that comes back in an
+  error or log line. A newline in it starts a line that reads like the tool's own,
+  and an escape sequence drives the terminal. Escape control characters (C0, C1,
+  U+2028 and U+2029) where such text is printed, and test with a newline and ESC.
+  Evidence: in PR #6, a manifest key holding a newline printed
+  `<file>: valid (manifest version 0)` inside `validate`'s errors.
+- KC-11 [open] 2026-12-14 (kit-dev:audit-pr): The report has no place for a problem
+  the auditor sees outside the diff, so it gets dropped or mixed in with the
+  findings. Add an "Outside the diff" part to section 7's form, not counted as
+  findings, each with a follow-up proposed. Evidence: the audit of PR #6 noticed
+  the two CI jobs pin different `setup-node` versions, which the branch didn't touch.
+- KC-12 [open] 2026-12-14 (kit-dev:audit-pr): Section 4's table has no row for a
+  test plan's claim that tests can fail ("each rule has a test that fails when the
+  rule is removed", "45 mutations, 43 killed"). The mutations behind it are rarely
+  listed, so they can't be replayed. Add a row: run your own mutations over what the
+  claim covers, data files included, and report the survivors. Evidence: in PR #6
+  that claim was false for six schema rules, found only by mutating them.
+- KC-13 [open] 2026-12-14 (kit-dev:project-profile): A kit release that adds a
+  profile section doesn't reach repos whose profile predates it, and the skill that
+  reads the section runs without it. Bring each existing profile's missing sections
+  to the user when the kit updates (or when a skill finds one missing). Evidence:
+  kit-dev 1.11.0 added `audit-pr` and the profile's **Audit** section; the first
+  audit here ran with no lenses, probes or report location until the section was
+  written afterwards.
+- KC-14 [open] 2026-12-14 (kit-dev:project-profile): Plugins installed per project
+  update per project, so one repo can lag the others, and a session started before
+  an update doesn't list skills the update added. Nothing checks it, and a request a
+  missing skill covers gets done by hand. When the user names a kit skill the session
+  doesn't list, or a kit skill's request ("audit this PR") has no listed skill,
+  compare this project's version in `~/.claude/plugins/installed_plugins.json` with
+  the newest in the plugin cache, and suggest `/plugin` then `/reload-plugins`.
+  Evidence: asked to audit PR #6, the session had kit-dev 1.10.0 for this project
+  (1.11.0, with `audit-pr`, was installed for other projects that day), and
+  audited by hand until the user updated it.

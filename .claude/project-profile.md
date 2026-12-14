@@ -77,6 +77,7 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 - **PR body:** Summary, then the test plan `CLAUDE.md` lists (**Before opening a PR**,
   step 6). Scan the title and body with `scripts/scan-terms.sh` before posting (step 7).
   The repo is public: never name private repos, employers or people
+- **Audit fixes:** the audited PR's own branch
 
 ## Browser
 
@@ -112,3 +113,25 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 - **Held packages:** none
 - **Tooling traps:** Dependabot doesn't bump the `actionlint` pin in `ci.yml`: change its
   version and checksum together, by hand.
+
+## Audit
+
+- **Gates:** nothing beyond **Test → Baseline**. `Tests (macOS)` counts as run only on
+  a run for the audited commit; a cancelled one is named as not run
+- **Lenses:**
+  - What a validator or parser accepts that it shouldn't: go through
+    `.claude/skills/contract-change/` §3 on every format the diff touches, and widen
+    each probe past the cases the tests list (a tag on a YAML key, values at each
+    limit). Finding behind it: PR #6, a `!!binary` key that decoded to `runtime`
+    validated as that field
+  - Rules kept in data files: remove each rule the diff adds to `schemas/` (a
+    pattern, a length, a minimum) and run the tests. Finding behind it: PR #6, six
+    of eight schema rules had no test that failed without them
+  - Text a user supplies that an error or log line prints: a newline or a control
+    character in it. Finding behind it: PR #6, a manifest key with a newline forged a
+    `valid` line in `validate`'s output
+- **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
+  audit's worktree by absolute path and prints what each call returns; `run()` from
+  `src/cli.ts` with an `Io` that returns the text, for what the CLI prints
+- **Report:** chat only. Posting it as a PR comment headed "Audit report" needs the
+  user's go-ahead
