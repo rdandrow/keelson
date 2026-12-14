@@ -25,6 +25,9 @@ current source of work.
   Tests sit next to the code as `*.test.ts` and use `node:test`.
 - `.claude/settings.json`: enables agent-skills-kit's `kit-dev` and `kit-ci`, and makes
   Claude Code ask before the usual commands that push, change a PR or run a workflow.
+- `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
+  to a published format. The plan names the next ones at the steps that add them.
+- `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
   kit's skills. Update it in the PR that changes one of them.
 - `scripts/check.sh`: run it before every commit. It checks for machine paths, scans

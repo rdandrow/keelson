@@ -1,0 +1,83 @@
+---
+name: contract-change
+description: Add, change or remove a field or type in one of Keelson's published formats (the manifest keelson.yaml, the event log line, and from plan step 3.1 the policy file), or add a new format. Use before editing anything in schemas/, docs/manifest.md or docs/event-log.md, and when a plan step says a field's shape is settled by that step.
+---
+
+A format here is a contract with every project that adopts Keelson, so one change
+touches several files that must agree. Tests fail when most of them don't, but only
+if the change is made in the order below.
+
+## 1. Decide whether the version changes
+
+Read the format's **Versions** section (`docs/manifest.md`, `docs/event-log.md`).
+
+- Version 0 of the manifest may change in place until Keelson's first release (plan
+  step 9.2). Version 0 of the event log may change in place until step 1.6 writes the
+  first real log.
+- After that, a change that makes a valid file invalid, or changes what a field means,
+  gets a new schema file (`schemas/<name>.v<n>.schema.json`) and a new version number.
+  The old file stays, and Keelson keeps reading it or converts it (step 9.3).
+- A default is part of the contract. Changing one changes every project that left the
+  field out. Ask the owner.
+
+## 2. Change these together, in one commit
+
+1. **The test**, first. Add the case to `src/manifest.test.ts` or
+   `src/event-log.test.ts` and watch it fail.
+2. **The schema** in `schemas/`. Every object says `"type": "object"` and closes
+   itself (`additionalProperties: false`, or the event schema's
+   `unevaluatedProperties: false`). A patterned string gets a `description` that says
+   what's expected in plain words: the error message prints it.
+3. **The TypeScript type** (`Manifest` in `src/manifest.ts`, `KeelsonEvent` in
+   `src/event-log.ts`). Nothing checks it against the schema, so read the two side by
+   side.
+4. **The doc's table row**: required, default, the plan steps that read it.
+5. **The doc's example**, which must show every manifest field and one line of every
+   event type.
+6. **A rule the schema can't express** (one field compared with another, a real date)
+   goes in the validator function after the schema check, with its own test.
+
+If the field carries a project fact that core needs, this is also where `CLAUDE.md`
+rule 1 is met: the field exists and is documented before core reads it.
+
+## 3. Refuse what a schema validator lets through
+
+Ajv checks the shape of plain JSON. Each of these got past it in the first version
+(found by review, each now has a test). When adding a format or a parser, try them:
+
+- **Values that aren't JSON.** A `Date`, `Set` or `Map` passes `type: object` with no
+  fields. `compileSchema` refuses them, and values that contain themselves, before
+  Ajv runs. Keep new formats going through `compileSchema`.
+- **Field names every object inherits** (`constructor`, `toString`, `__proto__`).
+  `additionalProperties: false` refuses them. `unevaluatedProperties: false` doesn't:
+  `validateEvent` refuses them itself. A new schema built on `unevaluatedProperties`
+  needs the same.
+- **A parser that reads the text another way.** A `%YAML 1.1` directive switches the
+  YAML parser's rules; `JSON.parse` keeps the last of two equal keys. Refuse both.
+- **A parser call that throws after parsing reported nothing.** `doc.toJS()` throws
+  on an alias with no anchor. Wrap it, and return an error line.
+- **An error message that throws.** `JSON.stringify` throws on a `BigInt` and on a
+  value that contains itself. Use `show()` from `src/schema.ts`.
+- **A pattern that checks layout only.** Digits in the right places aren't a date, and
+  a dotted name can be an IP address.
+
+Three Ajv settings matter, all set in `compileSchema`:
+
+- `strict: true`: by default Ajv only logs a keyword that can't apply to the declared
+  type, and the schema silently checks less than it says.
+- `strictRequired: false`: otherwise a conditional can't require a field declared in
+  its parent, which is how the event schema says "required with".
+- When a type's `then` branch fails, `unevaluatedProperties` reports every field of
+  that type as unknown. `validateEvent` drops those; a real unknown field is kept.
+
+## 4. Check it
+
+- `scripts/check.sh`. The tests that tie doc to schema: the doc's example validates,
+  every schema field has a table row, the stated defaults are the schema's, every
+  event type has a section and an example line.
+- Break the new rule (remove it from the schema, or from the validator) and watch its
+  test fail. Give each mutant a time limit.
+- `git grep -n '<field>'` across the repo: the plan, the threat model and the README
+  name fields too.
+- `npm run -s keelson -- validate <file>` on a manifest that uses the field, and on
+  one that gets it wrong. Read the error as a user would.

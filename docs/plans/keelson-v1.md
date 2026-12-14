@@ -111,6 +111,12 @@ goals. Steps after V1 are marked *(after V1)*.
   too old or too new for.
 - [ ] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
   the step that addresses it.
+
+  **Local skill to add with the first of 0.3, 0.6, 0.7 and 0.8: `design-step`.** How a
+  design-document step is done here: check each mechanism against the provider's
+  current docs or source, mark what couldn't be confirmed "unverified", bring the owner
+  a recommendation for each open decision, and record the answer in §6. Write it from
+  what the first of these steps actually took, and use it for the rest.
 - [x] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
   `instance`, `owner`, `type` and `reason`. Types include `tool_call`, `gate`,
   `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
@@ -189,6 +195,12 @@ question that blocks Phase 1.
     A test edits each one on the work branch and shows the next `up` ignores the edit.
   - A failed `up` removes whatever it created.
   - The manifest's `limits.cpu` and `limits.memory` are applied.
+
+  **Local skill to add in this step: `instance-trial`.** How to trial a behavior change
+  against a real instance (`CLAUDE.md`, **Before opening a PR**, step 3): bring one up
+  from the sample project, exercise the change, record what it actually did, run
+  `down`, and confirm nothing is left behind. Later steps add to it as they add
+  things to check (1.8 saved work, 2.3 leftovers, 8.6 the sweep).
 - [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
   `attach` (an interactive terminal on the agent's session), `keelson run
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
@@ -256,6 +268,11 @@ owner opens the preview URL.
   file tools and MCP tools. Every decision (allow, deny or ask) is logged with its
   reason. The hook fails closed. Set a latency budget for the hook, since it runs on
   every tool call, and measure it in CI (D7).
+
+  **Local skill to add in this step: `gate-eval`.** How a gate case is written: the
+  action is refused, the refusal is in the event log with its reason, the case fails
+  closed when the policy can't be read, and the case is shown to fail when the gate is
+  broken. Steps 3.2 to 3.9 write their cases with it, and 3.9 collects them.
 - [ ] **3.2 The agent can't change its own guardrails.** Settings, hooks, the policy
   and the event log are outside what the agent's user can write. Tests try to edit
   each one from inside the instance and fail.

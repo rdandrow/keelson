@@ -59,6 +59,9 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   A step's PR says how it will be checked before the code is written
 - **Conventions skill:** n/a. The rules are in `CLAUDE.md`; constraints for every step
   are in the plan's section 3
+- **Local skills:** `.claude/skills/contract-change/` (changing the manifest, the event
+  log line or another published format). The plan names the ones still to write, at
+  the steps that add them (0.3, 1.3, 3.1)
 
 ## Branching
 
