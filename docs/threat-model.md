@@ -113,7 +113,7 @@ a gap.
 | One member's instance uses another member's credentials | 7.5 credentials per user, 8.5 host role limits |
 | Memory poisoning, or memory leaking between projects or users | 4.2 review before keeping, 4.4 separation |
 | Reviewed memory is edited by the agent before the next session loads it | 4.1 it reaches the session by a route the agent's user can't write |
-| Session history, which holds what the agent read, is read by someone other than the owner | 1.4 kept in the state store under the owner; 7.2 and 7.6 access rules for the shared store |
+| Session history, which holds what the agent read, is read by someone other than the owner | 1.4 kept in the state store under the owner; 7.2 readable by its owner only in the shared store |
 
 ### Cost and loss
 

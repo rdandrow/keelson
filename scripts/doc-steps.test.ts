@@ -50,15 +50,19 @@ test("every threat names at least one step that addresses it", () => {
   const section = model.split("## Threats")[1]?.split("\n## ")[0] ?? "";
   const rows = section
     .split("\n")
-    .filter((line) => line.startsWith("| ") && !line.startsWith("| Threat") && !line.startsWith("|---"));
-  assert.ok(rows.length >= 25, `found only ${rows.length} threat rows`);
+    .filter((line) => line.startsWith("| ") && line !== "| Threat | Addressed by |");
+  // A count of this test's own, so a row that goes missing is noticed. Change it
+  // when a threat is added or removed on purpose.
+  assert.equal(rows.length, 28, "the number of threat rows changed");
   for (const row of rows) {
     const cells = row.split("|").map((c) => c.trim());
     const [threat, addressedBy] = [cells[1] ?? "", cells[2] ?? ""];
     assert.ok(threat.length > 0, row);
+    // The gate hook (3.1) alone never counts: a script gets past it. See the page's
+    // "Which defence carries the weight".
     assert.ok(
-      stepRefs(addressedBy).some((ref) => steps.has(ref)),
-      `no plan step addresses: ${threat}`,
+      stepRefs(addressedBy).some((ref) => steps.has(ref) && ref !== "3.1"),
+      `no plan step other than the hook addresses: ${threat}`,
     );
   }
 });

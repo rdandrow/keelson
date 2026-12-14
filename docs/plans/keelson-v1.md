@@ -163,6 +163,7 @@ goals. Steps after V1 are marked *(after V1)*.
   Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.7 and 4.1 depend on these answers. A "no"
   changes those steps before they start. The answers changed all eight
   (`docs/runtime-claude-code.md`, **What this changes**), and each now says how.
+  Steps 3.3, 3.4, 3.6 and 7.2 each gained a test for something 0.8 left unverified.
 
 **Exit:** the manifest validates, and the three design documents exist with no open
 question that blocks Phase 1.
@@ -181,7 +182,8 @@ question that blocks Phase 1.
   Claude Code is installed at an exact version and checked against its publisher's
   signed checksum list. Every update path is off (`DISABLE_UPDATES`, which also stops
   a manual update; `DISABLE_AUTOUPDATER` doesn't), and so is its non-essential
-  traffic. Prompt-free mode is disabled in the image's managed settings until 3.7.
+  traffic. Prompt-free mode is disabled in the image's managed settings
+  (`permissions.disableBypassPermissionsMode`) until 3.7.
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
@@ -209,15 +211,17 @@ question that blocks Phase 1.
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
   history is kept in the state store, so a session resumes after a detach or a stop.
   Until Phase 3 a headless run has nobody to answer a permission prompt, so it may
-  use only tools that can't reach outside the instance (the list is confirmed in
-  0.8), and any other call is refused, not left waiting. A headless run stops at the
+  use only tools that can't reach outside the instance, and any other call is
+  refused, not left waiting. 0.8 found no published list to confirm, so this step
+  names the tools: the file tools, and the shell only if a test here shows its
+  built-in read-only commands can't reach the network. A headless run stops at the
   manifest's `limits.run.max_turns` or `limits.run.max_time`, and its session can be
   resumed. From 0.8:
   - Claude Code limits turns but not time, so Keelson stops a run at `max_time`
     itself.
   - A run that can't ask is started so that a call needing approval is refused at
-    once, with a named list of tools. Claude Code's built-in list of calls that need
-    no approval isn't published and includes some web fetches.
+    once. Claude Code's built-in list of calls that need no approval isn't published
+    and includes some web fetches.
   - Every launch passes its flags again, because a resumed session doesn't keep them.
     One process writes to a session at a time.
   - Session history holds everything the agent read, unredacted. It is stored for the
@@ -230,9 +234,11 @@ question that blocks Phase 1.
   to the state store by a process the agent can't write to, so the agent can't edit
   or delete its own log. The redaction rules from 0.4 run before each line is
   written, and a test plants a secret in a tool call and shows it isn't logged.
-  A usage figure that comes from Claude Code (the headless result or its telemetry)
-  is logged with `source: "runtime"`: it is an estimate made inside the instance.
-  Usage is never read from Claude Code's session files, whose format isn't stable.
+  A usage figure that comes from Claude Code's telemetry is logged per request with
+  `source: "runtime"`: it is the agent's word, made inside the instance. A test shows
+  the telemetry export still works with non-essential traffic off (1.2). A headless
+  run's total isn't a `usage` event. Usage is never read from Claude Code's session
+  files, whose format isn't stable.
 - [ ] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
   `/context` in a headless run gives the breakdown without a model request, but
@@ -296,7 +302,8 @@ owner opens the preview URL.
   code (0.8). So the hook is registered with `onFailure: "block"` and a short timeout,
   one code path produces every answer and ends in a refusal when anything is
   unexpected, and it prints nothing but its answer: malformed output with exit code 0
-  passes even with `onFailure`. A gate case covers each of those failures.
+  passes even with `onFailure`. A gate case covers each of those failures, and an
+  unknown exit code and a thrown error with `onFailure`, which 0.8 didn't try.
 
   **Local skill to add in this step: `gate-eval`.** How a gate case is written: the
   action is refused, the refusal is in the event log with its reason, the case fails
@@ -309,7 +316,8 @@ owner opens the preview URL.
   one edit removed a hook set there (0.8). So the gate hook and the deny rules live in
   Claude Code's managed settings file, owned by root, with only managed hooks allowed.
   Tests also show the gate survives an edit to every other settings file, and a second
-  `claude` process started with `--bare`, `--settings` or `--setting-sources`; where
+  `claude` process started with `--bare`, `--safe-mode`, `--settings` or
+  `--setting-sources`; where
   one of those does drop the hook, that the process gets nowhere without the broker.
   These tests run in a container as the agent's user, which 0.8's trials didn't.
 - [ ] **3.3 Enforce at the boundary.** The hook sees a command, not what a script
@@ -320,14 +328,17 @@ owner opens the preview URL.
   its own endpoints (D17); every other host is limited by 3.4. On the model endpoint it
   forwards only the API paths Claude Code needs, and refuses tools that run on the
   provider's side and contact other hosts (web fetch, remote MCP servers) unless the
-  policy allows them. Otherwise they'd be a way around the egress allowlist.
+  policy allows them. Otherwise they'd be a way around the egress allowlist. A test
+  records whether such a tool passes through the gate hook at all (unverified in 0.8).
 - [ ] **3.4 Network egress allowlist** for each instance, by domain, set from the
   manifest. Traffic leaves only through the proxy: direct connections by IP address
   and unlisted DNS lookups fail. The proxy resolves each name itself, refuses private,
   loopback and cloud metadata addresses, and connects to the address it checked. The
   model endpoint and any service the broker holds a credential for, such as GitHub, are
   reached only through the broker and can't be on the allowlist. A test stops the host
-  process and shows that nothing outside the instance can be reached.
+  process and shows that nothing outside the instance can be reached. Another runs
+  Claude Code with the broker as its only route and records which hosts it still
+  asks for (unverified in 0.8).
 - [ ] **3.5 Approvals.** An "ask" decision goes into a queue. The owner sees it in
   the attached session and in `keelson approvals`, and answers with `keelson approve`
   or `keelson deny`. The agent waits on that one action. An unanswered request
@@ -337,7 +348,8 @@ owner opens the preview URL.
   instance: the attached session shows the request, but nothing the agent can write to
   can answer it. Every request and answer is logged.
 - [ ] **3.6 Container hardening.** The agent runs as an unprivileged user with
-  capabilities dropped, no access to the Docker socket and resource limits. Record
+  capabilities dropped, no access to the Docker socket and resource limits. A test
+  shows Claude Code refuses prompt-free mode as root (docs only in 0.8). Record
   in the threat model what prompt-free mode is allowed to do on Docker and what
   waits for a VM.
 - [ ] **3.7 Work without prompts, but only inside the gate.** First add a spending limit:
@@ -456,7 +468,8 @@ why.
 - [ ] **7.2 Shared store and registry.** A remote implementation of the state store
   interface, and images built once in CI, pushed to a private registry (D19), and
   pulled by digest by every member. Nobody's instance runs an image built on their own
-  machine.
+  machine. In the shared store, a member's session history, saved work and memory are
+  readable by that member only, and a test tries to read another member's.
 - [ ] **7.3 Layering with a floor.** Team baseline, then user, then project, then
   instance. Later layers can make rules stricter but can never loosen a team
   guardrail. Tests prove this.
