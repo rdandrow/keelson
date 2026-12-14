@@ -147,10 +147,12 @@ Any such change follows **Versions** below.
 
 ## Value formats
 
-- **Durations** (`idle_timeout`, `max_time`, `max_lifetime`): a whole number and a
-  unit, `s`, `m` or `h`: `90s`, `30m`, `2h`.
-- **Sizes** (`memory`): a whole number and a unit, `m` for mebibytes or `g` for
-  gibibytes: `512m`, `4g`.
+- **Durations** (`idle_timeout`, `max_time`, `max_lifetime`): a whole number of at
+  most six digits and a unit, `s`, `m` or `h`: `90s`, `30m`, `2h`.
+- **Sizes** (`memory`): a whole number of at most six digits and a unit, `m` for
+  mebibytes or `g` for gibibytes: `512m`, `4g`.
+- **Whole numbers** (`max_turns`, `context_budget_tokens`): at most
+  9007199254740991 (2^53 - 1), the largest a JSON number holds exactly.
 - **Version ranges** (`keelson`): one or more comparators separated by single spaces,
   all of which must hold. A comparator is an optional `>=`, `>`, `<=`, `<` or `=` and
   a version of one to three numbers; missing numbers are zero and a bare version means

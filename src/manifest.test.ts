@@ -212,6 +212,7 @@ test("every length and range limit in the schema holds at its edge", () => {
   );
   // The limits this version of the manifest sets. A change here is a contract change.
   assert.deepEqual(described(edges), [
+    "agent.context_budget_tokens maximum 9007199254740991",
     "agent.context_budget_tokens minimum 1",
     "agent.mcp[0] minLength 1",
     "agent.model.endpoint minLength 1",
@@ -222,6 +223,7 @@ test("every length and range limit in the schema holds at its edge", () => {
     "limits.budget.pause_usd exclusiveMinimum 0",
     "limits.budget.warn_usd exclusiveMinimum 0",
     "limits.cpu exclusiveMinimum 0",
+    "limits.run.max_turns maximum 9007199254740991",
     "limits.run.max_turns minimum 1",
     "network.egress_allow[0] maxLength 253",
     "policy minLength 1",
@@ -250,6 +252,9 @@ test("each pattern in the schema holds at its edge", () => {
   const cases: [string, string, RegExp][] = [
     ["limits:\n  idle_timeout: 1s\n", "limits:\n  idle_timeout: 0s\n", /^limits\.idle_timeout: not valid\. Expected: a whole number/],
     ["limits:\n  memory: 1m\n", "limits:\n  memory: 0g\n", /^limits\.memory: not valid\. Expected: a whole number/],
+    // At most six digits: a duration or a size can't grow past what a timer holds.
+    ["limits:\n  max_lifetime: 999999h\n", "limits:\n  max_lifetime: 1000000h\n", /^limits\.max_lifetime: not valid\. Expected: a whole number/],
+    ["limits:\n  memory: 999999m\n", "limits:\n  memory: 1000000m\n", /^limits\.memory: not valid\. Expected: a whole number/],
     [
       "agent:\n  plugins:\n    marketplaces:\n      - github: owner/repo\n",
       "agent:\n  plugins:\n    marketplaces:\n      - github: https://github.com/owner/repo\n",

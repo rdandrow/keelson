@@ -17,6 +17,8 @@ by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schem
   ever changed or removed by Keelson while the instance exists.
 - No object in a line has the same key twice, so a line reads the same way in every
   JSON parser. Objects and lists nest at most 64 deep.
+- A whole-number field (`seq`, `redactions`, the token counts, `duration_ms`) is at
+  most 9007199254740991 (2^53 - 1), the largest a JSON number holds exactly.
 - **An unknown field or an unknown `type` is an error**, for the writer and for a
   reader. A line that doesn't match the schema is never written. A reader that meets
   one reports it and doesn't guess.
