@@ -47,6 +47,8 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
 // order mark, tag characters), line and paragraph separators (Zl, Zp), lone
 // surrogates (Cs), and whatever else Unicode says shows nothing (default-ignorable
 // code points: variation selectors, Hangul fillers, the combining grapheme joiner).
+// Variation selectors are escaped on purpose, though an emoji then prints as
+// \u2764\ufe0f: runs of them can carry hidden data.
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/u;
 const CONTROL_ALL = new RegExp(CONTROL.source, "gu");
 

@@ -85,7 +85,11 @@ keelson validate <manifest>   # checks another file
 ```
 
 It exits 0 when the manifest is valid and 1 when it isn't, with one line per problem
-on standard error. It checks, in this order:
+on standard error. Text from the file or the command line is printed so it can't
+forge a line or drive the terminal: a control or invisible character (variation
+selectors included) is written as `\uXXXX`, a backslash in the path or in a
+parser's message is doubled, and a field name holding any of these, a quote, a dot
+or a bracket is quoted. It checks, in this order:
 
 1. The file is YAML 1.2 that reads one way: no duplicate keys (counting `1` and
    `"1"` as one), no unknown tags, no `%YAML 1.1` directive, no alias without an
@@ -148,7 +152,9 @@ Any such change follows **Versions** below.
 ## Value formats
 
 - **Durations** (`idle_timeout`, `max_time`, `max_lifetime`): a whole number of at
-  most six digits and a unit, `s`, `m` or `h`: `90s`, `30m`, `2h`.
+  most six digits and a unit, `s`, `m` or `h`: `90s`, `30m`, `2h`. That allows more
+  than one Node timer holds (2^31 - 1 ms, about 24.8 days), so the steps that read a
+  duration don't rely on a single timer.
 - **Sizes** (`memory`): a whole number of at most six digits and a unit, `m` for
   mebibytes or `g` for gibibytes: `512m`, `4g`.
 - **Whole numbers** (`max_turns`, `context_budget_tokens`): at most

@@ -256,7 +256,11 @@ with permission prompts on. The spike's findings are folded into
   It saves work first (1.8), then checks that no containers, volumes or networks are
   left behind.
 - [ ] **2.4 Idle timeout.** After the manifest's `limits.idle_timeout`, save work,
-  stop the instance and log it. `up --resume` brings it back.
+  stop the instance and log it. `up --resume` brings it back. A valid duration can
+  be longer than one Node timer holds: past 2^31 - 1 ms (about 24.8 days)
+  `setTimeout` fires after 1 ms, with only a warning. Check the clock or chain
+  timers, here and for `max_time` (1.4) and `max_lifetime` (8.6), and test a
+  duration past the limit.
 
 **Exit:** the agent runs the sample project's tests against its own database, and the
 owner opens the preview URL.

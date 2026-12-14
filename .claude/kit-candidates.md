@@ -101,8 +101,8 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   error or log line. A newline in it starts a line that reads like the tool's own,
   an escape sequence drives the terminal, and a direction override or zero-width
   character makes the line display differently from what it says. Escape by
-  Unicode property, not a hand-made list (`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}
-  \p{Default_Ignorable_Code_Point}]` with the `u` flag, written out by code point);
+  Unicode property, not a hand-made list, written out by code point:
+  `/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/u`;
   cover every printed part (the path the user gave, a system error's message, a
   parser's message that repeats the input), double the backslashes in such raw text
   so it can't spell out an escape, and escape where the message is built, so every

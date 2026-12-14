@@ -252,7 +252,8 @@ test("each pattern in the schema holds at its edge", () => {
   const cases: [string, string, RegExp][] = [
     ["limits:\n  idle_timeout: 1s\n", "limits:\n  idle_timeout: 0s\n", /^limits\.idle_timeout: not valid\. Expected: a whole number/],
     ["limits:\n  memory: 1m\n", "limits:\n  memory: 0g\n", /^limits\.memory: not valid\. Expected: a whole number/],
-    // At most six digits: a duration or a size can't grow past what a timer holds.
+    // At most six digits, a bound for sanity. It isn't a timer's: a Node timer holds
+    // 2^31 - 1 ms (about 24.8 days), and the steps that read a duration allow for that.
     ["limits:\n  max_lifetime: 999999h\n", "limits:\n  max_lifetime: 1000000h\n", /^limits\.max_lifetime: not valid\. Expected: a whole number/],
     ["limits:\n  memory: 999999m\n", "limits:\n  memory: 1000000m\n", /^limits\.memory: not valid\. Expected: a whole number/],
     [

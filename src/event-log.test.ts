@@ -86,7 +86,9 @@ function section(doc: string, heading: string): string {
     const run = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     if (run !== null) {
       const [, marks = "", rest = ""] = run;
-      if (fence === "") fence = marks;
+      // A backtick fence's info string can't hold a backtick ("```js``` starts a fence"
+      // is a line of text, not a fence).
+      if (fence === "" && !(marks[0] === "`" && rest.includes("`"))) fence = marks;
       else if (marks[0] === fence[0] && marks.length >= fence.length && rest.trim() === "") fence = "";
     }
     const inFence = fence !== "";
@@ -107,9 +109,10 @@ test("a section is found by its whole heading, and a fenced line doesn't end it"
     "~~~", "### in tildes", "~~~", "| `d` | |",
     "~~~ markdown", "```", "## inside a tilde fence", "```", "~~~", "| `e` | |",
     "````", "```sh", "## inside a longer fence", "````", "| `f` | |",
+    "```js``` is how a fence starts, in a line of text", "| `g` | |",
     "### `next`", "| `z` | |",
   ].join("\n");
-  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b", "c", "d", "e", "f"]);
+  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b", "c", "d", "e", "f", "g"]);
 });
 
 test("every field in the schema has a row in the doc's tables, and no row is for anything else", () => {
