@@ -4,7 +4,7 @@
 // it can't parse.
 import { isScalar, LineCounter, parseDocument, visit } from "yaml";
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
-import { compileSchema, show } from "./schema.ts";
+import { compileSchema, escapeControls, show } from "./schema.ts";
 import { checkVersionRange } from "./version-range.ts";
 
 // The manifest schema versions this Keelson reads.
@@ -48,6 +48,13 @@ function isMapping(value: unknown): value is Record<string, unknown> {
 // `text` is the manifest file's contents. `keelsonVersion` is the running Keelson's
 // version, which the manifest's `keelson` range must include.
 export function validateManifest(text: string, keelsonVersion: string): ManifestResult {
+  const r = check(text, keelsonVersion);
+  // An error can repeat text from the file (a parser names a tag or an alias): every
+  // caller gets it with its control characters escaped, not only the CLI.
+  return r.ok ? r : { ok: false, errors: r.errors.map(escapeControls) };
+}
+
+function check(text: string, keelsonVersion: string): ManifestResult {
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { lineCounter });
   // A YAML warning (an unknown tag, for one) means the parser guessed. Refuse it.

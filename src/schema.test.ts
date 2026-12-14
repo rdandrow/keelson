@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compileSchema, MAX_DEPTH, show } from "./schema.ts";
+import { compileSchema, escapeControls, MAX_DEPTH, show } from "./schema.ts";
 
 test("a schema with a keyword Ajv doesn't know is refused when compiled", () => {
   assert.throws(() => compileSchema({ type: "object", requried: ["a"] }), /unknown keyword: "requried"/);
@@ -141,6 +141,27 @@ test("a field name can't break an error onto a new line or send control codes", 
   assert.deepEqual(check({ "a\u202eb\u200bc\ufeff": 1 }), ['"a\\u202eb\\u200bc\\ufeff": unknown field']);
   // Ordinary names, including ones with spaces or other scripts, are printed as they are.
   assert.deepEqual(check({ "two words": 1, "名前": 2 }), ["two words: unknown field", "名前: unknown field"]);
+});
+
+test("every character that hides or reorders text is escaped, whatever its range", () => {
+  // One from each kind: C0 and C1 controls, soft hyphen, Arabic letter mark,
+  // Mongolian vowel separator, zero-width space and joiners, direction marks,
+  // line and paragraph separators, embeddings and overrides, word joiner and
+  // invisible operators, isolates, deprecated format controls, byte order mark,
+  // interlinear annotations, a tag character, and a lone surrogate.
+  const codePoints = [
+    0x00, 0x1b, 0x7f, 0x85, 0x9b, 0xad, 0x61c, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028,
+    0x2029, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206a, 0x206f, 0xfeff, 0xfff9, 0xfffb,
+    0xe0001, 0xe0041, 0xd800, 0xdfff,
+  ];
+  for (const cp of codePoints) {
+    const ch = String.fromCodePoint(cp);
+    const hex = cp.toString(16).padStart(4, "0");
+    const expected = cp > 0xffff ? `a\\u{${hex}}b` : `a\\u${hex}b`;
+    assert.equal(escapeControls(`a${ch}b`), expected, `U+${hex}`);
+  }
+  // Text in any script, and emoji, stay as they are.
+  for (const text of ["名前", "Ελληνικά", "עברית", "café", "🙂"]) assert.equal(escapeControls(text), text);
 });
 
 test("each printed field name stands for one key", () => {

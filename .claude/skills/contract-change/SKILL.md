@@ -66,6 +66,10 @@ Ajv checks the shape of plain JSON. Each of these got past it in the first versi
   call that warns. A scalar key counts too when a tag resolves it to an object:
   `!!binary cnVudGltZQ==` is bytes that become the key `runtime` (found by an audit
   of PR #6). Check the key's resolved value, not only that it's a scalar.
+- **Text from the file in an error message.** A field's name, a value, a parser's
+  message that repeats a tag's name: printed raw, a line break forges a line and an
+  escape sequence drives the terminal. Messages go through `escapeControls()` in
+  `src/schema.ts` (or `show()`, which uses it) where they are built.
 - **A pattern that checks layout only.** Digits in the right places aren't a date, and
   a dotted name can be an IP address.
 

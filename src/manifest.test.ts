@@ -266,6 +266,13 @@ test("each pattern in the schema holds at its edge", () => {
   assert.match(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(64)}`))[0] ?? "", /^project\.name: not valid/);
 });
 
+test("errors hold no control character from the file, for any caller", () => {
+  const esc = String.fromCodePoint(0x1b);
+  const r = validateManifest(MINIMAL + `x: !<a${esc}[31mred> 1\n`, "0.1.0");
+  assert.equal(r.ok, false);
+  assert.match(r.ok ? "" : (r.errors[0] ?? ""), /^YAML: Unresolved tag: a\\u001b\[31mred/);
+});
+
 test("a warning at or above the pause limit is refused", () => {
   assert.deepEqual(errorsFor((t) => t + "limits:\n  budget:\n    warn_usd: 10\n    pause_usd: 10\n"), [
     "limits.budget.warn_usd: must be less than limits.budget.pause_usd",

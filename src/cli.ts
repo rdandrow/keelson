@@ -64,20 +64,24 @@ export function run(argv: readonly string[], io: Io = realIo): RunResult {
 }
 
 function validate(path: string, io: Io): RunResult {
+  // A path is text too: a file's name can hold a line break or an escape sequence.
+  const shown = escapeControls(path);
   let text: string;
   try {
     text = io.readFile(path);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    return { code: 1, stdout: "", stderr: `keelson: can't read ${path}: ${why}\n` };
+    // The system's message repeats the path.
+    return { code: 1, stdout: "", stderr: `keelson: can't read ${shown}: ${escapeControls(why)}\n` };
   }
   const r = validateManifest(text, pkg.version);
   if (!r.ok) {
     // A parser's message can repeat text from the file (a tag's name, an alias's).
-    const lines = r.errors.map((error) => `${path}: ${escapeControls(error)}\n`).join("");
-    return { code: 1, stdout: "", stderr: `${lines}keelson: ${path} is not a valid manifest\n` };
+    // validateManifest escapes its errors already; escaping again changes nothing.
+    const lines = r.errors.map((error) => `${shown}: ${escapeControls(error)}\n`).join("");
+    return { code: 1, stdout: "", stderr: `${lines}keelson: ${shown} is not a valid manifest\n` };
   }
-  return { code: 0, stdout: `${path}: valid (manifest version ${r.manifest.version})\n`, stderr: "" };
+  return { code: 0, stdout: `${shown}: valid (manifest version ${r.manifest.version})\n`, stderr: "" };
 }
 
 function usageError(message: string): RunResult {

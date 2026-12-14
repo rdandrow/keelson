@@ -41,17 +41,22 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
   };
 }
 
-// Characters that mustn't reach a terminal from a file: C0 and C1 controls (a line
-// break, an escape sequence), and those that reorder or hide text (zero-width spaces
-// and joiners, direction marks and overrides, line and paragraph separators, the
-// byte order mark).
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
-const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+// Characters that mustn't reach a terminal from a file, by Unicode category, so none
+// is missed: controls (Cc: a line break, an escape sequence), format characters (Cf:
+// zero-width spaces and joiners, direction marks, overrides and isolates, the byte
+// order mark, tag characters), line and paragraph separators (Zl, Zp), and lone
+// surrogates (Cs).
+const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+const CONTROL_ALL = new RegExp(CONTROL.source, "gu");
 
-// `text` with each of those characters written as \uXXXX, for printing text a file
-// supplied: a parser's message that repeats a tag's name, a value, a field's name.
+// `text` with each of those characters written as \uXXXX (or \u{XXXXX} past U+FFFF),
+// for printing text a file supplied: a parser's message that repeats a tag's name, a
+// value, a field's name, a path.
 export function escapeControls(text: string): string {
-  return text.replace(CONTROL_ALL, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return text.replace(CONTROL_ALL, (c) => {
+    const hex = (c.codePointAt(0) ?? 0).toString(16).padStart(4, "0");
+    return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex}`;
+  });
 }
 
 // A value for an error message. Unlike JSON.stringify, it can't throw, doesn't print
@@ -75,7 +80,7 @@ type Step = { key: string } | { index: number };
 // A key is quoted when printing it as it is could mislead: a control character, a
 // quote or backslash (it could spell out another key's quoted form), or a dot or
 // bracket (it would read as a path).
-const NEEDS_QUOTES = new RegExp(`${CONTROL.source}|["\\\\.[\\]]`);
+const NEEDS_QUOTES = new RegExp(`${CONTROL.source}|["\\\\.[\\]]`, "u");
 
 function quoted(key: string): string {
   return `"${escapeControls(key.replaceAll("\\", "\\\\").replaceAll('"', '\\"'))}"`;

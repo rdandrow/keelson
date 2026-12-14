@@ -99,10 +99,17 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
 - KC-10 [open] 2026-12-14 (kit-testing:review-tests): `untrusted-input.md` covers
   redaction and slow patterns, but not text a user supplies that comes back in an
   error or log line. A newline in it starts a line that reads like the tool's own,
-  and an escape sequence drives the terminal. Escape control characters (C0, C1,
-  U+2028 and U+2029) where such text is printed, and test with a newline and ESC.
-  Evidence: in PR #6, a manifest key holding a newline printed
-  `<file>: valid (manifest version 0)` inside `validate`'s errors.
+  an escape sequence drives the terminal, and a direction override or zero-width
+  character makes the line display differently from what it says. Escape by
+  Unicode category, not a hand-made list (`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]`
+  with the `u` flag, written out by code point); cover every printed part (the
+  path the user gave, a system error's message, a parser's message that repeats the
+  input), and escape where the message is built, so every caller gets it safe.
+  Test one character of each kind. Evidence: in PR #6, a manifest key holding a
+  newline printed `<file>: valid (manifest version 0)` inside `validate`'s
+  errors; the first fix escaped only field names and only a list of ranges, and
+  two review rounds found parser messages, the path, and nine kinds of format
+  character still printed raw.
 - KC-11 [open] 2026-12-14 (kit-dev:audit-pr): The report has no place for a problem
   the auditor sees outside the diff, so it gets dropped or mixed in with the
   findings. Add an "Outside the diff" part to section 7's form, not counted as

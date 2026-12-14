@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { run, USAGE } from "./cli.ts";
 import type { Io } from "./cli.ts";
+import { escapeControls } from "./schema.ts";
 
 const VALID = `version: 0
 keelson: ">=0.1"
@@ -107,18 +108,33 @@ test("validate takes at most one path and no options", () => {
 });
 
 test("validate prints no control character from the manifest, whatever the message", () => {
+  const esc = String.fromCodePoint(0x1b);
   const cases = [
-    VALID + "x: !<a\u001b[31mred> 1\n", // the parser repeats a tag's name
-    VALID + "x: *a\u001bb\n", // and an alias's
-    VALID.replace("version: 0", 'version: "\u009b31m\u2028x"'), // a value the message shows
+    VALID + `x: !<a${esc}[31mred> 1\n`, // the parser repeats a tag's name
+    VALID + `x: *a${esc}b\n`, // and an alias's
+    VALID.replace("version: 0", `version: "${String.fromCodePoint(0x9b, 0x2028, 0x61c)}x"`), // a value the message shows
   ];
   for (const text of cases) {
     const r = run(["validate"], files({ "keelson.yaml": text }));
     assert.equal(r.code, 1);
-    assert.doesNotMatch(r.stderr.replaceAll("\n", ""), /[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/, JSON.stringify(r.stderr));
+    const lines = r.stderr.replace(/\n$/, "").split("\n");
+    for (const line of lines) assert.equal(escapeControls(line), line, JSON.stringify(r.stderr));
   }
-  const r = run(["validate"], files({ "keelson.yaml": VALID + "x: !<a\u001b[31mred> 1\n" }));
+  const r = run(["validate"], files({ "keelson.yaml": VALID + `x: !<a${esc}[31mred> 1\n` }));
   assert.match(r.stderr, /Unresolved tag: a\\u001b\[31mred/);
+});
+
+test("validate prints the path it was given with its control characters escaped", () => {
+  const path = `x${String.fromCodePoint(10)}k.yaml: valid${String.fromCodePoint(0x1b)}[2J`;
+  const shown = "x\\u000ak.yaml: valid\\u001b[2J";
+  const missing = run(["validate", path], files({}));
+  assert.equal(missing.code, 1);
+  assert.equal(missing.stderr.split("\n").length, 2, JSON.stringify(missing.stderr));
+  assert.ok(missing.stderr.startsWith(`keelson: can't read ${shown}: ENOENT`), missing.stderr);
+  const bad = run(["validate", path], files({ [path]: VALID + "extra: 1\n" }));
+  assert.deepEqual(bad.stderr, `${shown}: extra: unknown field\nkeelson: ${shown} is not a valid manifest\n`);
+  const ok = run(["validate", path], files({ [path]: VALID }));
+  assert.equal(ok.stdout, `${shown}: valid (manifest version 0)\n`);
 });
 
 test("validate reads a real file through the entry point", () => {
