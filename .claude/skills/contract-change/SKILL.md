@@ -63,7 +63,9 @@ Ajv checks the shape of plain JSON. Each of these got past it in the first versi
   refuses past `MAX_DEPTH`; anything that walks a value before that uses its own stack.
 - **A parser that warns through `process.emitWarning`.** The YAML parser reports a
   list used as a key that way, not in `doc.warnings`. Refuse the input before the
-  call that warns.
+  call that warns. A scalar key counts too when a tag resolves it to an object:
+  `!!binary cnVudGltZQ==` is bytes that become the key `runtime` (found by an audit
+  of PR #6). Check the key's resolved value, not only that it's a scalar.
 - **A pattern that checks layout only.** Digits in the right places aren't a date, and
   a dotted name can be an IP address.
 

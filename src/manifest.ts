@@ -60,12 +60,13 @@ export function validateManifest(text: string, keelsonVersion: string): Manifest
   if (doc.schema.name !== "core") {
     return { ok: false, errors: ["YAML: only YAML 1.2 is read. Remove the %YAML directive"] };
   }
-  // A list, a mapping or an alias as a key has no JSON form. The parser would turn it
-  // into text and say so only through a Node warning.
+  // A list, a mapping or an alias as a key has no JSON form, and nor has a scalar a
+  // tag turned into something else (`!!binary` gives bytes). The parser would turn
+  // each into text and say so only through a Node warning.
   const badKeys: string[] = [];
   visit(doc, {
     Pair(_, pair) {
-      if (isScalar(pair.key)) return;
+      if (isScalar(pair.key) && (typeof pair.key.value !== "object" || pair.key.value === null)) return;
       const offset = (pair.key as { range?: [number, number, number] } | null)?.range?.[0];
       const where = offset === undefined ? "" : `, at line ${lineCounter.linePos(offset).line}`;
       badKeys.push(`YAML: a key must be plain text${where}`);

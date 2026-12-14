@@ -211,6 +211,9 @@ test("YAML that can't be read, or that the parser had to guess at, is refused", 
     [MINIMAL + "? [a, b]\n: x\n", /^YAML: a key must be plain text, at line 9/],
     [MINIMAL + "limits:\n  ? {a: 1}\n  : x\n", /^YAML: a key must be plain text, at line 10/],
     [MINIMAL + "x: &k cpu\nlimits:\n  *k : 1\n", /^YAML: a key must be plain text, at line 11/],
+    // A tag can make a scalar key into bytes, which the parser turns into text: this
+    // one decodes to "runtime" and would stand in for that field.
+    [MINIMAL.replace("runtime:", "!!binary cnVudGltZQ==:"), /^YAML: a key must be plain text, at line 6/],
     ["%YAML 1.1\n---\n" + MINIMAL, /^YAML: only YAML 1\.2 is read/],
     ["%YAML 1.1\n---\n" + MINIMAL + "agent: 2001-12-14\n", /^YAML: only YAML 1\.2 is read/],
     ["%YAML 1.1\n---\n" + MINIMAL + "limits: !!set {}\n", /^YAML: only YAML 1\.2 is read/],
