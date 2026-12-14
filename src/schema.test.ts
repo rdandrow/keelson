@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compileSchema } from "./schema.ts";
+import { compileSchema, show } from "./schema.ts";
 
 test("a schema with a keyword Ajv doesn't know is refused when compiled", () => {
   assert.throws(() => compileSchema({ type: "object", requried: ["a"] }), /unknown keyword: "requried"/);
@@ -37,6 +37,66 @@ test("errors name the field by its path, with array positions", () => {
     "list[2].id: required",
   ]);
   assert.deepEqual(check({ list: [{ id: 1, "a/b": 2 }] }), ["list[0].a/b: must be 1"]);
+});
+
+test("a key made of digits is printed as a key, not as an array position", () => {
+  const check = compileSchema({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      group: { type: "object", additionalProperties: false, required: ["7"], properties: { "7": { type: "string" } } },
+      list: { type: "array", items: { type: "object", additionalProperties: false } },
+    },
+  });
+  assert.deepEqual(check({ 123: "x" }), ["123: unknown field"]);
+  assert.deepEqual(check({ group: { 7: 1, 5: "x" } }), ["group.5: unknown field", "group.7: must be string"]);
+  assert.deepEqual(check({ group: {} }), ["group.7: required"]);
+  assert.deepEqual(check({ list: [{}, { 0: 1 }] }), ["list[1].0: unknown field"]);
+});
+
+test("a field required because another is present is named like any required field", () => {
+  const check = compileSchema({
+    type: "object",
+    properties: { a: { type: "integer" }, b: { type: "integer" }, in: { type: "object", dependentRequired: { a: ["b"] } } },
+    dependentRequired: { a: ["b"] },
+  });
+  assert.deepEqual(check({ a: 1 }), ["b: required"]);
+  assert.deepEqual(check({ in: { a: 1 } }), ["in.b: required"]);
+  assert.deepEqual(check({ a: 1, b: 2 }), []);
+});
+
+test("a value that isn't JSON is refused before the schema sees it", () => {
+  // Without the check, each of these passes as an object with no fields.
+  const check = compileSchema({ type: "object", properties: { o: { type: "object", additionalProperties: false } } });
+  assert.deepEqual(check({ o: {} }), []);
+  assert.deepEqual(check({ o: Object.create(null) }), []);
+  assert.deepEqual(check({ o: new Date(0) }), ["o: not a plain JSON value (Date)"]);
+  assert.deepEqual(check({ o: new Set() }), ["o: not a plain JSON value (Set)"]);
+  assert.deepEqual(check({ o: new Map() }), ["o: not a plain JSON value (Map)"]);
+  assert.deepEqual(check(new Date(0)), ["not a plain JSON value (Date)"]);
+  assert.deepEqual(check({ x: [1, 2n] }), ["x[1]: not a plain JSON value (bigint)"]);
+  assert.deepEqual(check({ x: () => 1 }), ["x: not a plain JSON value (function)"]);
+  assert.deepEqual(check({ x: undefined }), ["x: not a plain JSON value (undefined)"]);
+  assert.deepEqual(check({ x: Number.NaN }), ["x: not a plain JSON value (NaN)"]);
+  assert.deepEqual(check({ x: Number.POSITIVE_INFINITY }), ["x: not a plain JSON value (Infinity)"]);
+  const loop: Record<string, unknown> = {};
+  loop["self"] = [loop];
+  assert.deepEqual(check(loop), ["self[0]: contains itself"]);
+  // The same value in two places is not a loop.
+  const shared = { n: 1 };
+  assert.deepEqual(check({ x: shared, y: [shared, shared] }), []);
+});
+
+test("show never throws, whatever it is given", () => {
+  assert.equal(show(1), "1");
+  assert.equal(show("0"), '"0"');
+  assert.equal(show(null), "null");
+  assert.equal(show([1, "a"]), '[1,"a"]');
+  assert.equal(show(2n), "2 (bigint)");
+  assert.equal(show(undefined), "undefined");
+  const loop: unknown[] = [];
+  loop.push(loop);
+  assert.equal(show(loop), "a value that contains itself");
 });
 
 test("defaults are filled in only when asked for", () => {

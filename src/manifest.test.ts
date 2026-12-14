@@ -112,6 +112,14 @@ test("a manifest for another schema version is refused before anything else", ()
   assert.deepEqual(errorsFor((t) => t.replace("version: 0\n", "")), ["version: required"]);
 });
 
+test("a manifest that refers to itself is refused, not crashed on", () => {
+  assert.deepEqual(validateManifest("version: &v [*v]\n", "0.1.0"), {
+    ok: false,
+    errors: ["version: this Keelson reads manifest version 0 only, and this manifest says a value that contains itself"],
+  });
+  assert.deepEqual(errorsFor((t) => t + "agent: &a\n  mcp: [*a]\n"), ["agent.mcp[0]: contains itself"]);
+});
+
 test("a Keelson outside the manifest's range is refused", () => {
   assert.deepEqual(errorsFor((t) => t, "0.0.9"), ["keelson: needs Keelson >=0.1, and this is Keelson 0.0.9"]);
   assert.deepEqual(errorsFor((t) => t.replace(">=0.1", ">=0.1 <1"), "1.0.0"), [
@@ -133,6 +141,9 @@ test("unknown fields are refused at every level", () => {
   assert.deepEqual(errorsFor((t) => t + "limits:\n  cpus: 4\n"), ["limits.cpus: unknown field"]);
   assert.deepEqual(errorsFor((t) => t + "limits:\n  run:\n    max_turn: 4\n"), ["limits.run.max_turn: unknown field"]);
   assert.deepEqual(errorsFor((t) => t + "__proto__:\n  policy: x\n"), ["__proto__: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "constructor: x\n"), ["constructor: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "123: x\n"), ["123: unknown field"]);
+  assert.deepEqual(errorsFor((t) => t + "network:\n  egress_allow: [a1.example.com, xn--p1ai.xn--p1ai]\n"), []);
 });
 
 test("missing required fields are each named", () => {
@@ -156,6 +167,8 @@ test("values of the wrong shape are refused with the field's path", () => {
     ["network:\n  egress_allow:\n    - ok.example.com\n    - https://example.com\n", /^network\.egress_allow\[1\]: not valid\. Expected: a lowercase domain/],
     ["network:\n  egress_allow:\n    - '*.example.com'\n", /^network\.egress_allow\[0\]: not valid/],
     ["network:\n  egress_allow:\n    - 10.0.0.1:80\n", /^network\.egress_allow\[0\]: not valid/],
+    ["network:\n  egress_allow:\n    - 169.254.169.254\n", /^network\.egress_allow\[0\]: not valid/],
+    ["network:\n  egress_allow:\n    - example.123\n", /^network\.egress_allow\[0\]: not valid/],
     ["test_env:\n  compose: c.yml\n  preview_port: 70000\n", /^test_env\.preview_port: must be <= 65535$/],
     ["agent:\n  plugins:\n    enabled:\n      - kit-dev\n", /^agent\.plugins\.enabled\[0\]: not valid\. Expected: <plugin>@<marketplace>$/],
     ["tracker:\n  kind: jira\n", /^tracker\.kind: must be one of \["github-issues"\]$/],
@@ -186,12 +199,20 @@ test("YAML that can't be read, or that the parser had to guess at, is refused", 
     ["version: [0\n", /^YAML: /],
     [MINIMAL + "policy: !!js/function 'x'\n", /^YAML: Unresolved tag/],
     [MINIMAL + "---\nversion: 0\n", /^YAML: /],
+    // toJS throws on these two, after parsing reported nothing.
+    [MINIMAL + "policy: *shared\n", /^YAML: Unresolved alias/],
+    [`a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\n${MINIMAL}`, /^YAML: Excessive alias count/],
+    // YAML 1.1 reads the same text differently: dates, sets, yes and no.
+    ["%YAML 1.1\n---\n" + MINIMAL, /^YAML: only YAML 1\.2 is read/],
+    ["%YAML 1.1\n---\n" + MINIMAL + "agent: 2001-12-14\n", /^YAML: only YAML 1\.2 is read/],
+    ["%YAML 1.1\n---\n" + MINIMAL + "limits: !!set {}\n", /^YAML: only YAML 1\.2 is read/],
   ];
   for (const [text, expected] of cases) {
     const r = validateManifest(text, "0.1.0");
     assert.equal(r.ok, false, JSON.stringify(text));
     assert.match(r.ok ? "" : (r.errors[0] ?? ""), expected);
   }
+  assert.deepEqual(validateManifest("%YAML 1.2\n---\n" + MINIMAL, "0.1.0").ok, true);
   for (const text of ["", "- a\n- b\n", "just text\n", "null\n"]) {
     assert.deepEqual(validateManifest(text, "0.1.0"), {
       ok: false,

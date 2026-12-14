@@ -73,14 +73,60 @@ test("an event for another schema version is refused before anything else", () =
     "v: this Keelson reads event version 0 only, and this event says 1",
   ]);
   assert.deepEqual(errorsFor("outcome", {}, ["v"]), ["v: required"]);
+  assert.deepEqual(errorsFor("outcome", { v: 1n }), [
+    "v: this Keelson reads event version 0 only, and this event says 1 (bigint)",
+  ]);
 });
 
 test("an unknown type or an unknown field is refused", () => {
   assert.match(errorsFor("outcome", { type: "note" })[0] ?? "", /^type: must be one of \["lifecycle",/);
   assert.deepEqual(errorsFor("outcome", { note: "x" }), ["note: unknown field"]);
+  // Names every object inherits are unknown too. Ajv's own bookkeeping misses them.
+  for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty", "__defineGetter__"]) {
+    assert.deepEqual(errorsFor("outcome", { [name]: "x" }), [`${name}: unknown field`]);
+  }
+  const line = JSON.stringify(MINIMAL["outcome"]).replace("{", '{"__proto__":{"kind":"pr_opened"},');
+  assert.deepEqual(parseEventLine(line), { ok: false, errors: ["__proto__: unknown field"] });
+  // Inside a tool's input they are only data.
+  assert.deepEqual(errorsFor("tool_call", { input: { constructor: "x", toString: 1 } }), []);
   // A field that belongs to another type is unknown here.
   assert.deepEqual(errorsFor("outcome", { tool: "Bash" }), ["tool: unknown field"]);
   assert.deepEqual(errorsFor("tool_call", { decision: "allow" }), ["decision: unknown field"]);
+});
+
+test("an unknown field is reported next to another problem, without the noise", () => {
+  assert.deepEqual(errorsFor("outcome", { seq: -1, note: 1 }), ["seq: must be >= 0", "note: unknown field"]);
+  // `status` and `call` are tool_call's own, and only look unknown because `tool` is missing.
+  assert.deepEqual(errorsFor("tool_call", { call: "c1", note: 1, decision: "allow" }, ["tool"]), [
+    "tool: required",
+    "note: unknown field",
+    "decision: unknown field",
+  ]);
+  // With no usable type, a field of any type is noise and anything else is reported.
+  assert.deepEqual(errorsFor("tool_call", { note: 1 }, ["type"]), ["type: required", "note: unknown field"]);
+});
+
+test("a time that isn't a real one is refused", () => {
+  for (const ts of ["2026-99-99T99:99:99.999Z", "2026-02-30T00:00:00.000Z", "2026-12-14T24:00:00.000Z"]) {
+    assert.deepEqual(errorsFor("outcome", { ts }), ["ts: not a real date and time"], ts);
+  }
+  assert.deepEqual(errorsFor("outcome", { ts: "2028-02-29T23:59:59.999Z" }), []);
+});
+
+test("a line with the same key twice in one object is refused", () => {
+  const good = JSON.stringify({ ...MINIMAL["tool_call"], input: { a: { a: 1 }, text: 'say "a": twice, "a": "b"' }, reason: 'x", "y": 1 \\' });
+  assert.equal(parseEventLine(good).ok, true);
+  // Spaces only: a raw tab would land inside a string, which JSON doesn't allow.
+  assert.equal(parseEventLine(good.replaceAll(",", " , ").replaceAll('":', '" : ')).ok, true);
+  assert.equal(parseEventLine(good.replace('"v":0', '"v"\t:\t0')).ok, true);
+  const twice = ["a key appears twice in one object"];
+  const outcome = JSON.stringify(MINIMAL["outcome"]);
+  assert.deepEqual(parseEventLine(outcome.replace("}", ',"kind":"pr_opened"}')), { ok: false, errors: twice });
+  assert.deepEqual(parseEventLine(outcome.replace("}", ',"kind" : "run_finished"}')), { ok: false, errors: twice });
+  const nested = JSON.stringify({ ...MINIMAL["tool_call"], input: { a: 1 } }).replace('{"a":1}', '{"a":1,"a":2}');
+  assert.deepEqual(parseEventLine(nested), { ok: false, errors: twice });
+  const escaped = outcome.replace("}", ',"k\\u0069nd":"pr_opened"}');
+  assert.deepEqual(parseEventLine(escaped), { ok: false, errors: twice });
 });
 
 test("each type's own required fields are required", () => {
@@ -112,7 +158,7 @@ test("fields that depend on another field's value are required with it", () => {
     assert.deepEqual(errorsFor("approval", { state, by: "octocat" }), []);
   }
   assert.deepEqual(errorsFor("approval", { state: "timed_out" }), []);
-  assert.match(errorsFor("usage", { cost_usd: 0.01 })[0] ?? "", /prices/);
+  assert.deepEqual(errorsFor("usage", { cost_usd: 0.01 }), ["prices: required"]);
   assert.deepEqual(errorsFor("usage", { cost_usd: 0.01, prices: "2026-12-01" }), []);
 });
 

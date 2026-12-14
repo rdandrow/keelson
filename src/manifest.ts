@@ -4,7 +4,7 @@
 // it can't parse.
 import { parseDocument } from "yaml";
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
-import { compileSchema } from "./schema.ts";
+import { compileSchema, show } from "./schema.ts";
 import { checkVersionRange } from "./version-range.ts";
 
 // The manifest schema versions this Keelson reads.
@@ -54,7 +54,19 @@ export function validateManifest(text: string, keelsonVersion: string): Manifest
   if (yamlProblems.length > 0) {
     return { ok: false, errors: yamlProblems.map((p) => `YAML: ${p.message.split("\n")[0] ?? p.message}`) };
   }
-  const data: unknown = doc.toJS();
+  // A %YAML 1.1 directive would switch the parser to rules that read the same text
+  // differently (dates, sets, "yes" as true).
+  if (doc.schema.name !== "core") {
+    return { ok: false, errors: ["YAML: only YAML 1.2 is read. Remove the %YAML directive"] };
+  }
+  let data: unknown;
+  try {
+    // Throws on an alias with no anchor, and on aliases that expand without end.
+    data = doc.toJS();
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    return { ok: false, errors: [`YAML: ${why.split("\n")[0] ?? why}`] };
+  }
   if (!isMapping(data)) {
     return { ok: false, errors: ["the manifest must be a YAML mapping of fields"] };
   }
@@ -68,7 +80,7 @@ export function validateManifest(text: string, keelsonVersion: string): Manifest
     return {
       ok: false,
       errors: [
-        `version: this Keelson reads manifest version ${MANIFEST_VERSION} only, and this manifest says ${JSON.stringify(data["version"])}`,
+        `version: this Keelson reads manifest version ${MANIFEST_VERSION} only, and this manifest says ${show(data["version"])}`,
       ],
     };
   }

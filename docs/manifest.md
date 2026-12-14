@@ -87,8 +87,9 @@ keelson validate <manifest>   # checks another file
 It exits 0 when the manifest is valid and 1 when it isn't, with one line per problem
 on standard error. It checks, in this order:
 
-1. The file is YAML that reads one way: no duplicate keys, no unknown tags, one
-   document, and a mapping at the top.
+1. The file is YAML 1.2 that reads one way: no duplicate keys, no unknown tags, no
+   `%YAML 1.1` directive, no alias without an anchor, one document, and a mapping at
+   the top.
 2. `version` is a manifest version this Keelson reads. If it isn't, nothing else is
    checked, because the other fields can't be judged against the wrong version's
    schema.
@@ -128,7 +129,7 @@ with no default and "no" under Required is simply absent when left out.
 | `test_env.ready_check` | no | | 2.1 | A URL that answers once the app is ready |
 | `test_env.preview_port` | no | | 2.2 | The port the app serves on inside the instance, which the preview URL points to |
 | `policy` | no | | 3.1 | The path of the project's policy file. Prompt-free mode needs one (3.7) |
-| `network.egress_allow` | no | none | 3.4 | Domain names the instance may reach, with no scheme, port, path or wildcard. With none, the instance reaches only what the broker offers. Can't list a service the broker holds a credential for, which 3.4 checks |
+| `network.egress_allow` | no | none | 3.4 | Domain names the instance may reach, with no scheme, port, path or wildcard. An IP address isn't accepted. With none, the instance reaches only what the broker offers. Can't list a service the broker holds a credential for, which 3.4 checks |
 | `limits.cpu` | no | `2` | 1.3 | CPUs the instance may use. May be a fraction |
 | `limits.memory` | no | `4g` | 1.3 | Memory the instance may use |
 | `limits.idle_timeout` | no | `2h` | 2.4 | An instance idle this long is saved and stopped |

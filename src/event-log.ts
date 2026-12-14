@@ -2,7 +2,7 @@
 // docs/event-log.md and schemas/event.v0.schema.json. This file only checks lines.
 // The writer, and the redaction that runs before a line is written, are plan step 1.6.
 import schema from "../schemas/event.v0.schema.json" with { type: "json" };
-import { compileSchema } from "./schema.ts";
+import { compileSchema, show } from "./schema.ts";
 
 // The event schema versions this Keelson reads and writes.
 export const EVENT_VERSION = 0;
@@ -90,6 +90,17 @@ export type EventResult = { ok: true; event: KeelsonEvent } | { ok: false; error
 
 const checkSchema = compileSchema(schema);
 
+// The fields each type adds, by type.
+const TYPE_FIELDS = new Map<string, Set<string>>(
+  schema.properties.type.enum.map((type) => {
+    const def = (schema.$defs as Record<string, { properties?: object }>)[type];
+    return [type, new Set(Object.keys(def?.properties ?? {}))];
+  }),
+);
+const ALL_TYPE_FIELDS = new Set([...TYPE_FIELDS.values()].flatMap((fields) => [...fields]));
+
+const UNKNOWN = ": unknown field";
+
 // Checks a value that is about to be written, or was just read, as one event.
 export function validateEvent(value: unknown): EventResult {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -102,15 +113,32 @@ export function validateEvent(value: unknown): EventResult {
   if (v !== EVENT_VERSION) {
     return {
       ok: false,
-      errors: [`v: this Keelson reads event version ${EVENT_VERSION} only, and this event says ${JSON.stringify(v)}`],
+      errors: [`v: this Keelson reads event version ${EVENT_VERSION} only, and this event says ${show(v)}`],
     };
   }
+  // Ajv tracks the fields it has recognised in a plain object, so a field named like
+  // something every object inherits ("constructor") looks recognised. Refuse those
+  // here. They are fine inside a tool's `input`, which is only data.
+  const inherited = Object.keys(value)
+    .filter((key) => key in Object.prototype)
+    .map((key) => `${key}${UNKNOWN}`);
+
   let errors = checkSchema(value);
   // When a type's own rules fail, the schema stops recognising that type's fields and
-  // reports each one as unknown too. Those are noise next to the real problem. An
-  // event whose only problem is an unknown field still reports it.
-  const others = errors.filter((e) => !e.endsWith(": unknown field"));
-  if (others.length > 0) errors = others;
+  // reports each one as unknown too. Those are noise next to the real problem, so a
+  // field the event's type does declare is never reported as unknown. With no usable
+  // type, that goes for any type's fields.
+  const type = (value as { type?: unknown }).type;
+  const declared = (typeof type === "string" ? TYPE_FIELDS.get(type) : undefined) ?? ALL_TYPE_FIELDS;
+  errors = errors.filter((e) => !(e.endsWith(UNKNOWN) && declared.has(e.slice(0, -UNKNOWN.length))));
+  errors.push(...inherited);
+
+  // The pattern checks the layout. This checks the date exists.
+  const ts = (value as { ts?: unknown }).ts;
+  if (typeof ts === "string" && !errors.some((e) => e.startsWith("ts:"))) {
+    const time = new Date(ts);
+    if (Number.isNaN(time.getTime()) || time.toISOString() !== ts) errors.push("ts: not a real date and time");
+  }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, event: value as KeelsonEvent };
 }
 
@@ -122,5 +150,32 @@ export function parseEventLine(line: string): EventResult {
   } catch {
     return { ok: false, errors: ["not a line of JSON"] };
   }
+  // JSON.parse keeps the last of two equal keys and says nothing, so two readers
+  // could disagree about a line. Every key in the text must survive parsing.
+  if (keysInText(line) !== keysInValue(value)) {
+    return { ok: false, errors: ["a key appears twice in one object"] };
+  }
   return validateEvent(value);
+}
+
+// How many object keys a line of valid JSON spells out: strings followed by a colon.
+function keysInText(json: string): number {
+  let count = 0;
+  for (let i = 0; i < json.length; i++) {
+    if (json[i] !== '"') continue;
+    for (i++; i < json.length && json[i] !== '"'; i++) {
+      if (json[i] === "\\") i++;
+    }
+    let next = i + 1;
+    while (json[next] === " " || json[next] === "\t" || json[next] === "\n" || json[next] === "\r") next++;
+    if (json[next] === ":") count++;
+  }
+  return count;
+}
+
+function keysInValue(value: unknown): number {
+  if (typeof value !== "object" || value === null) return 0;
+  const children: unknown[] = Array.isArray(value) ? value : Object.values(value);
+  const own = Array.isArray(value) ? 0 : children.length;
+  return children.reduce<number>((sum, child) => sum + keysInValue(child), own);
 }

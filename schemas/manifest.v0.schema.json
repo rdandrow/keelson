@@ -189,8 +189,8 @@
           "items": {
             "type": "string",
             "maxLength": 253,
-            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
-            "description": "a lowercase domain name with no scheme, port, path or wildcard, such as registry.npmjs.org"
+            "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "description": "a lowercase domain name, not an IP address, with no scheme, port, path or wildcard, such as registry.npmjs.org"
           }
         }
       }

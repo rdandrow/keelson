@@ -15,6 +15,8 @@ by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schem
 - One log per instance, kept in the state store so it outlives the instance.
 - UTF-8 text, **one JSON object per line**, each line ending in a newline. No line is
   ever changed or removed by Keelson while the instance exists.
+- No object in a line has the same key twice, so a line reads the same way in every
+  JSON parser.
 - **An unknown field or an unknown `type` is an error**, for the writer and for a
   reader. A line that doesn't match the schema is never written. A reader that meets
   one reports it and doesn't guess.
@@ -27,7 +29,7 @@ Every event has these.
 |---|---|---|
 | `v` | yes | The event schema version: `0` |
 | `seq` | yes | The line's number within this instance's log, from 0, rising by 1. A gap means lines are missing |
-| `ts` | yes | When the event was written, in UTC with milliseconds: `2026-12-14T09:30:00.000Z`. The writer's clock, not the instance's |
+| `ts` | yes | When the event was written, in UTC with milliseconds: `2026-12-14T09:30:00.000Z`. It must be a real date and time. The writer's clock, not the instance's |
 | `instance` | yes | The instance's ID |
 | `owner` | yes | The instance's owner, from the authenticated identity (plan D14). Step 0.6 decides its form |
 | `type` | yes | One of the types below |

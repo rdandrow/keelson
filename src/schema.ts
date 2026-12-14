@@ -30,48 +30,105 @@ export function compileSchema(schema: object, options: CompileOptions = {}): Sch
   });
   const validate = ajv.compile(schema);
   return (data) => {
+    // Ajv takes a Date, a Set or a Map for an object with no fields, and would loop
+    // on a value that contains itself. None of them is JSON, so none gets that far.
+    const problem = notJson(data, [], new Set());
+    if (problem !== undefined) return [problem];
     if (validate(data)) return [];
-    const messages = (validate.errors ?? []).filter((e) => e.keyword !== "if").map(describe);
+    const messages = (validate.errors ?? []).filter((e) => e.keyword !== "if").map((e) => describe(e, data));
     // Never report "invalid" with nothing to show for it.
     return messages.length > 0 ? [...new Set(messages)] : ["doesn't match the schema"];
   };
 }
 
-// "/image/setup/0" becomes "image.setup[0]".
-function fieldPath(instancePath: string, child?: string): string {
-  const segments = instancePath
-    .split("/")
-    .slice(1)
-    .map((s) => s.replaceAll("~1", "/").replaceAll("~0", "~"));
-  if (child !== undefined) segments.push(child);
+// A value for an error message. Unlike JSON.stringify, it can't throw.
+export function show(value: unknown): string {
+  if (typeof value === "bigint") return `${value} (bigint)`;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return "a value that contains itself";
+  }
+}
+
+type Step = { key: string } | { index: number };
+
+function pathOf(steps: readonly Step[]): string {
   let path = "";
-  for (const s of segments) {
-    if (/^\d+$/.test(s)) path += `[${s}]`;
-    else path += path === "" ? s : `.${s}`;
+  for (const s of steps) {
+    if ("index" in s) path += `[${s.index}]`;
+    else path += path === "" ? s.key : `.${s.key}`;
   }
   return path;
 }
 
-function describe(e: ErrorObject): string {
-  const at = (path: string, message: string) => (path === "" ? message : `${path}: ${message}`);
+const at = (path: string, message: string) => (path === "" ? message : `${path}: ${message}`);
+
+// The first thing in `value` that JSON can't hold, as a message, or undefined.
+// `above` holds the objects that contain `value`.
+function notJson(value: unknown, steps: Step[], above: Set<object>): string | undefined {
+  const not = (what: string) => at(pathOf(steps), `not a plain JSON value (${what})`);
+  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
+  if (typeof value === "number") return Number.isFinite(value) ? undefined : not(String(value));
+  if (typeof value !== "object") return not(typeof value);
+  if (above.has(value)) return at(pathOf(steps), "contains itself");
+  const isArray = Array.isArray(value);
+  if (!isArray) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return not((value as { constructor?: { name?: string } }).constructor?.name ?? "object");
+    }
+  }
+  above.add(value);
+  const entries: [Step, unknown][] = isArray
+    ? value.map((v, index) => [{ index }, v])
+    : Object.keys(value).map((key) => [{ key }, (value as Record<string, unknown>)[key]]);
+  for (const [step, child] of entries) {
+    steps.push(step);
+    const problem = notJson(child, steps, above);
+    steps.pop();
+    if (problem !== undefined) return problem;
+  }
+  above.delete(value);
+  return undefined;
+}
+
+// "/image/setup/0" becomes "image.setup[0]". A segment is an array position only
+// where `data` has an array, so a key made of digits stays a key. `child` is a field
+// name inside the object the path leads to.
+function fieldPath(data: unknown, instancePath: string, child?: string): string {
+  const steps: Step[] = [];
+  let here = data;
+  for (const raw of instancePath.split("/").slice(1)) {
+    const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    steps.push(Array.isArray(here) ? { index: Number(key) } : { key });
+    here = typeof here === "object" && here !== null ? (here as Record<string, unknown>)[key] : undefined;
+  }
+  if (child !== undefined) steps.push({ key: child });
+  return pathOf(steps);
+}
+
+function describe(e: ErrorObject, data: unknown): string {
+  const path = (child?: string) => fieldPath(data, e.instancePath, child);
   switch (e.keyword) {
     case "additionalProperties":
-      return at(fieldPath(e.instancePath, String(e.params["additionalProperty"])), "unknown field");
+      return at(path(String(e.params["additionalProperty"])), "unknown field");
     case "unevaluatedProperties":
-      return at(fieldPath(e.instancePath, String(e.params["unevaluatedProperty"])), "unknown field");
+      return at(path(String(e.params["unevaluatedProperty"])), "unknown field");
     case "required":
-      return at(fieldPath(e.instancePath, String(e.params["missingProperty"])), "required");
+    case "dependentRequired":
+      return at(path(String(e.params["missingProperty"])), "required");
     case "enum":
-      return at(fieldPath(e.instancePath), `must be one of ${JSON.stringify(e.params["allowedValues"])}`);
+      return at(path(), `must be one of ${show(e.params["allowedValues"])}`);
     case "const":
-      return at(fieldPath(e.instancePath), `must be ${JSON.stringify(e.params["allowedValue"])}`);
+      return at(path(), `must be ${show(e.params["allowedValue"])}`);
     case "pattern": {
       // A patterned field says what it expects in its schema's description.
       const hint = (e.parentSchema as { description?: unknown } | undefined)?.description;
       const message = typeof hint === "string" ? `not valid. Expected: ${hint}` : (e.message ?? "not valid");
-      return at(fieldPath(e.instancePath), message);
+      return at(path(), message);
     }
     default:
-      return at(fieldPath(e.instancePath), e.message ?? "not valid");
+      return at(path(), e.message ?? "not valid");
   }
 }
