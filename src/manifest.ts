@@ -61,15 +61,28 @@ export function validateManifest(text: string, keelsonVersion: string): Manifest
     return { ok: false, errors: ["YAML: only YAML 1.2 is read. Remove the %YAML directive"] };
   }
   // A list, a mapping or an alias as a key has no JSON form, and nor has a scalar a
-  // tag turned into something else (`!!binary` gives bytes). The parser would turn
-  // each into text and say so only through a Node warning.
+  // tag turned into something else (`!!binary` gives bytes) or null (it would become
+  // ""). The parser would turn each into text and say so only through a Node warning.
+  // A number or a boolean key is read as its text, so two keys the parser keeps apart
+  // (1 and "1") would become one, the second replacing the first: refused too.
   const badKeys: string[] = [];
+  const line = (node: unknown) => {
+    const offset = (node as { range?: [number, number, number] } | null)?.range?.[0];
+    return offset === undefined ? "" : `, at line ${lineCounter.linePos(offset).line}`;
+  };
   visit(doc, {
-    Pair(_, pair) {
-      if (isScalar(pair.key) && (typeof pair.key.value !== "object" || pair.key.value === null)) return;
-      const offset = (pair.key as { range?: [number, number, number] } | null)?.range?.[0];
-      const where = offset === undefined ? "" : `, at line ${lineCounter.linePos(offset).line}`;
-      badKeys.push(`YAML: a key must be plain text${where}`);
+    Map(_, map) {
+      const seen = new Set<string>();
+      for (const pair of map.items) {
+        const value: unknown = isScalar(pair.key) ? pair.key.value : undefined;
+        if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+          badKeys.push(`YAML: a key must be plain text${line(pair.key)}`);
+          continue;
+        }
+        const text = String(value);
+        if (seen.has(text)) badKeys.push(`YAML: the key ${show(text)} appears twice once keys are text${line(pair.key)}`);
+        seen.add(text);
+      }
     },
   });
   if (badKeys.length > 0) return { ok: false, errors: badKeys };
