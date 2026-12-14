@@ -81,8 +81,10 @@ Three Ajv settings matter, all set in `compileSchema`:
 ## 4. Check it
 
 - `scripts/check.sh`. The tests that tie doc to schema: the doc's example validates,
-  every schema field has a table row, the stated defaults are the schema's, every
-  event type has a section and an example line.
+  every schema field has a table row and every row a schema field (in the manifest's
+  table, and in each event type's table and the common fields'), the stated defaults
+  are the schema's, every event type has a section and an example line. Nothing ties
+  the "Required" column to the schema: read it.
 - Break the new rule (remove it from the schema, or from the validator) and watch its
   test fail. Give each mutant a time limit.
 - `git grep -n '<field>'` across the repo: the plan, the threat model and the README

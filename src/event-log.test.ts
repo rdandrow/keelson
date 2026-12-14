@@ -62,6 +62,38 @@ test("the doc has a section for every type in the schema", () => {
   }
 });
 
+// The field names in the first column of each table row in `section`. A row may name
+// several fields ("`input_tokens`, `output_tokens`").
+function tableFields(section: string): string[] {
+  return section
+    .split("\n")
+    .filter((line) => line.startsWith("| `"))
+    .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([a-z_]+)`/g)].map((m) => m[1] ?? ""));
+}
+
+// The text from `heading` up to the next heading.
+function section(doc: string, heading: string): string {
+  const start = doc.indexOf(`${heading}\n`);
+  assert.ok(start >= 0, `docs/event-log.md has "${heading}"`);
+  const rest = doc.slice(start + heading.length + 1);
+  const end = rest.search(/^#{2,3} /m);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+test("every field in the schema has a row in the doc's tables, and no row is for anything else", () => {
+  const doc = readFileSync(new URL("../docs/event-log.md", import.meta.url), "utf8");
+  const common = Object.keys(schema.properties);
+  assert.deepEqual(tableFields(section(doc, "## Common fields")).sort(), [...common].sort());
+  const defs = schema.$defs as Record<string, { properties?: object; required?: string[] }>;
+  for (const type of schema.properties.type.enum) {
+    const def = defs[type] ?? {};
+    // A type's table also lists a common field that the type makes required (`reason`).
+    const own = Object.keys(def.properties ?? {});
+    const required = (def.required ?? []).filter((field) => common.includes(field));
+    assert.deepEqual(tableFields(section(doc, `### \`${type}\``)).sort(), [...own, ...required].sort(), type);
+  }
+});
+
 test("each common field is required", () => {
   for (const field of ["seq", "ts", "instance", "owner", "type"]) {
     assert.deepEqual(errorsFor("outcome", {}, [field]), [`${field}: required`]);
