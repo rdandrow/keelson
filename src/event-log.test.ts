@@ -73,14 +73,27 @@ function tableFields(section: string): string[] {
     .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([a-z_]+)`/g)].map((m) => m[1] ?? ""));
 }
 
-// The text from `heading` up to the next heading.
+// The lines after the line that is exactly `heading`, up to the next heading of
+// level 2 or 3. A line inside a fenced block is never taken for a heading.
 function section(doc: string, heading: string): string {
-  const start = doc.indexOf(`${heading}\n`);
-  assert.ok(start >= 0, `docs/event-log.md has "${heading}"`);
-  const rest = doc.slice(start + heading.length + 1);
-  const end = rest.search(/^#{2,3} /m);
-  return end === -1 ? rest : rest.slice(0, end);
+  const out: string[] = [];
+  let inFence = false;
+  let found = false;
+  for (const line of doc.split("\n")) {
+    if (line.startsWith("```")) inFence = !inFence;
+    const isHeading = !inFence && /^#{2,3} /.test(line);
+    if (found && isHeading) break;
+    if (found) out.push(line);
+    if (!inFence && line === heading) found = true;
+  }
+  assert.ok(found, `docs/event-log.md has "${heading}"`);
+  return out.join("\n");
 }
+
+test("a section is found by its whole heading, and a fenced line doesn't end it", () => {
+  const doc = "#### `gate`\n| `x` | |\n### `gate`\n| `a` | |\n```sh\n## a comment\n```\n| `b` | |\n### `next`\n";
+  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b"]);
+});
 
 test("every field in the schema has a row in the doc's tables, and no row is for anything else", () => {
   const doc = readFileSync(new URL("../docs/event-log.md", import.meta.url), "utf8");
