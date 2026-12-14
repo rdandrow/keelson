@@ -556,8 +556,8 @@ step, check that real use still calls for it.
 |---|---|---|---|
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 | 0.5 | #5 | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
-| 0.2 | PR-TBD | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
-| 0.4 | PR-TBD | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
+| 0.2 | #6 | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
+| 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 
 ## 8. Revision notes
 
