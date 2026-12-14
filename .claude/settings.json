@@ -14,7 +14,8 @@
   "skillListingBudgetFraction": 0.03,
   "enabledPlugins": {
     "kit-dev@agent-skills-kit": true,
-    "kit-ci@agent-skills-kit": true
+    "kit-ci@agent-skills-kit": true,
+    "kit-testing@agent-skills-kit": true
   },
   "extraKnownMarketplaces": {
     "agent-skills-kit": {

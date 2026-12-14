@@ -23,8 +23,9 @@ current source of work.
   `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
-- `.claude/settings.json`: enables agent-skills-kit's `kit-dev` and `kit-ci`, and makes
-  Claude Code ask before the usual commands that push, change a PR or run a workflow.
+- `.claude/settings.json`: enables agent-skills-kit's `kit-dev`, `kit-ci` and
+  `kit-testing`, and makes Claude Code ask before the usual commands that push, change
+  a PR or run a workflow.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
   to a published format. The plan names the next ones at the steps that add them.
 - `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
