@@ -129,6 +129,16 @@ test("a field whose name is empty is still named", () => {
   assert.deepEqual(check({ in: { "": 1 } }), ['in."": unknown field']);
 });
 
+test("a field name can't break an error onto a new line or send control codes", () => {
+  const check = compileSchema({ type: "object", additionalProperties: false, properties: {} });
+  // Printed raw, the newline would start a line that looks like the command's own.
+  assert.deepEqual(check({ "a\nk.yaml: valid": 1 }), ['"a\\u000ak.yaml: valid": unknown field']);
+  assert.deepEqual(check({ "\u001b[31mred": 1 }), ['"\\u001b[31mred": unknown field']);
+  assert.deepEqual(check({ "a\u2028b\u0085c": 1 }), ['"a\\u2028b\\u0085c": unknown field']);
+  // Ordinary names, including ones with spaces or other scripts, are printed as they are.
+  assert.deepEqual(check({ "two words": 1, "名前": 2 }), ["two words: unknown field", "名前: unknown field"]);
+});
+
 test("defaults are filled in only when asked for", () => {
   const schema = { type: "object", properties: { n: { type: "integer", default: 3 } } };
   const plain: Record<string, unknown> = {};

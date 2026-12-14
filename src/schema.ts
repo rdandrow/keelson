@@ -59,6 +59,15 @@ export const MAX_DEPTH = 64;
 
 type Step = { key: string } | { index: number };
 
+// C0 and C1 control characters, and the Unicode line and paragraph separators.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+
+function quoted(key: string): string {
+  const escape = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return `"${key.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replace(CONTROL_ALL, escape)}"`;
+}
+
 function pathOf(steps: readonly Step[]): string {
   let path = "";
   for (const s of steps) {
@@ -66,8 +75,10 @@ function pathOf(steps: readonly Step[]): string {
       path += `[${s.index}]`;
       continue;
     }
-    // An empty key is printed as "", or the message would name no field.
-    const key = s.key === "" ? '""' : s.key;
+    // An empty key is printed as "", or the message would name no field. A key with a
+    // control character or a line break is quoted with each one escaped: printed raw,
+    // it could start a line that looks like the command's own, or drive the terminal.
+    const key = s.key === "" ? '""' : CONTROL.test(s.key) ? quoted(s.key) : s.key;
     path += path === "" ? key : `.${key}`;
   }
   return path;
