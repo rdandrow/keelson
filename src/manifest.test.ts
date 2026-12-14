@@ -41,7 +41,7 @@ test("the smallest manifest is valid, and every default is filled in", () => {
       limits: {
         cpu: 2,
         memory: "4g",
-        idle_timeout: "2h",
+        idle_timeout: "30m",
         run: { max_turns: 100, max_time: "1h" },
         max_lifetime: "24h",
         budget: {},

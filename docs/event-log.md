@@ -154,7 +154,7 @@ One valid line of each type:
 {"v":0,"seq":7,"ts":"2026-12-14T09:42:31.870Z","instance":"sample-7f3a","owner":"octocat","type":"approval","request":"r1","state":"approved","action":"github.pr.open","action_digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","by":"octocat"}
 {"v":0,"seq":8,"ts":"2026-12-14T09:42:35.100Z","instance":"sample-7f3a","owner":"octocat","type":"outcome","session":"s1","kind":"pr_opened","status":"ok","ref":"https://github.com/example/sample/pull/12"}
 {"v":0,"seq":9,"ts":"2026-12-14T09:43:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"log_error","original_type":"tool_call","reason":"redaction failed"}
-{"v":0,"seq":10,"ts":"2026-12-14T11:43:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"lifecycle","action":"stop","status":"ok","reason":"idle for limits.idle_timeout (2h)"}
+{"v":0,"seq":10,"ts":"2026-12-14T10:13:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"lifecycle","action":"stop","status":"ok","reason":"idle for limits.idle_timeout (30m)"}
 ```
 
 The model names, action names and IDs above are only examples. Steps 1.3, 1.6 and 3.1

@@ -64,7 +64,7 @@ network:
 limits:
   cpu: 2                        # step 1.3
   memory: 4g                    # step 1.3
-  idle_timeout: 2h              # step 2.4
+  idle_timeout: 30m             # step 2.4; the default
   run:                          # step 1.4, headless runs
     max_turns: 100
     max_time: 1h
@@ -132,7 +132,7 @@ with no default and "no" under Required is simply absent when left out.
 | `network.egress_allow` | no | none | 3.4 | Domain names the instance may reach, with no scheme, port, path or wildcard. An IP address isn't accepted. With none, the instance reaches only what the broker offers. Can't list a service the broker holds a credential for, which 3.4 checks |
 | `limits.cpu` | no | `2` | 1.3 | CPUs the instance may use. May be a fraction |
 | `limits.memory` | no | `4g` | 1.3 | Memory the instance may use |
-| `limits.idle_timeout` | no | `2h` | 2.4 | An instance idle this long is saved and stopped |
+| `limits.idle_timeout` | no | `30m` | 2.4 | An instance idle this long is saved and stopped. Its work is saved first, and `up --resume` brings it back |
 | `limits.run.max_turns` | no | `100` | 1.4 | A headless run stops at this many turns, or at `max_time`, whichever comes first |
 | `limits.run.max_time` | no | `1h` | 1.4 | |
 | `limits.max_lifetime` | no | `24h` | 8.6 | The longest a cloud instance lives |

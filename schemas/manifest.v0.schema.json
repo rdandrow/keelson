@@ -211,7 +211,7 @@
         },
         "idle_timeout": {
           "$ref": "#/$defs/duration",
-          "default": "2h"
+          "default": "30m"
         },
         "run": {
           "type": "object",
