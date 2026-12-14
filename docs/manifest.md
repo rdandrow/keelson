@@ -89,7 +89,9 @@ on standard error. It checks, in this order:
 
 1. The file is YAML 1.2 that reads one way: no duplicate keys (counting `1` and
    `"1"` as one), no unknown tags, no `%YAML 1.1` directive, no alias without an
-   anchor, only plain text as a key, one document, and a mapping at the top.
+   anchor, one document, and a mapping at the top. A key is text, a number or
+   `true`/`false`, read as its text; not null (`~`), a list, a mapping, an alias or
+   a value a tag such as `!!binary` makes.
 2. `version` is a manifest version this Keelson reads. If it isn't, nothing else is
    checked, because the other fields can't be judged against the wrong version's
    schema.

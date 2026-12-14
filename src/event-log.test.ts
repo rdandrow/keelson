@@ -80,7 +80,8 @@ function section(doc: string, heading: string): string {
   let inFence = false;
   let found = false;
   for (const line of doc.split("\n")) {
-    if (line.startsWith("```")) inFence = !inFence;
+    // A fence may be indented (under a list item) and made of backticks or tildes.
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
     const isHeading = !inFence && /^#{2,3} /.test(line);
     if (found && isHeading) break;
     if (found) out.push(line);
@@ -91,8 +92,14 @@ function section(doc: string, heading: string): string {
 }
 
 test("a section is found by its whole heading, and a fenced line doesn't end it", () => {
-  const doc = "#### `gate`\n| `x` | |\n### `gate`\n| `a` | |\n```sh\n## a comment\n```\n| `b` | |\n### `next`\n";
-  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b"]);
+  const doc = [
+    "#### `gate`", "| `x` | |", "### `gate`", "| `a` | |",
+    "```sh", "## a comment", "```", "| `b` | |",
+    "- a step:", "  ```sh", "  ## indented", "  ```", "| `c` | |",
+    "~~~", "### in tildes", "~~~", "| `d` | |",
+    "### `next`", "| `e` | |",
+  ].join("\n");
+  assert.deepEqual(tableFields(section(doc, "### `gate`")), ["a", "b", "c", "d"]);
 });
 
 test("every field in the schema has a row in the doc's tables, and no row is for anything else", () => {
