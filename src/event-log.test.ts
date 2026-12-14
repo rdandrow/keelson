@@ -178,6 +178,8 @@ test("values of the wrong shape are refused with the field's name", () => {
     ["gate", { at: "agent" }, /^at: must be one of/],
     ["gate", { reason: "" }, /^reason: /],
     ["approval", { action_digest: "abc" }, /^action_digest: not valid\. Expected: sha256:/],
+    // One hex digit short of a SHA-256.
+    ["approval", { action_digest: `sha256:${"a".repeat(63)}` }, /^action_digest: not valid\. Expected: sha256:/],
     ["usage", { input_tokens: -5 }, /^input_tokens: must be >= 0$/],
     ["usage", { source: "agent" }, /^source: must be one of \["broker","runtime"\]$/],
     ["model_choice", { role: "boss" }, /^role: must be one of/],

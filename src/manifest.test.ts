@@ -190,6 +190,35 @@ test("values of the wrong shape are refused with the field's path", () => {
   assert.match(errorsFor((t) => t.replace("name: sample", "name: My_App"))[0] ?? "", /^project\.name: not valid/);
 });
 
+// Each limit the schema sets, at the last value it accepts and the first it refuses.
+test("each limit in the schema holds at its edge", () => {
+  const cases: [string, string, RegExp][] = [
+    ["limits:\n  idle_timeout: 1s\n", "limits:\n  idle_timeout: 0s\n", /^limits\.idle_timeout: not valid\. Expected: a whole number/],
+    ["limits:\n  memory: 1m\n", "limits:\n  memory: 0g\n", /^limits\.memory: not valid\. Expected: a whole number/],
+    [
+      "agent:\n  plugins:\n    marketplaces:\n      - github: owner/repo\n",
+      "agent:\n  plugins:\n    marketplaces:\n      - github: https://github.com/owner/repo\n",
+      /^agent\.plugins\.marketplaces\[0\]\.github: not valid\. Expected: a GitHub repository/,
+    ],
+  ];
+  // A domain name is at most 253 characters, in labels of at most 63.
+  const domain = (lastLabel: number) => `${"a".repeat(63)}.`.repeat(3) + "a".repeat(lastLabel);
+  assert.equal(domain(61).length, 253);
+  cases.push([
+    `network:\n  egress_allow:\n    - ${domain(61)}\n`,
+    `network:\n  egress_allow:\n    - ${domain(62)}\n`,
+    /^network\.egress_allow\[0\]: must NOT have more than 253 characters$/,
+  ]);
+  for (const [accepted, refused, expected] of cases) {
+    assert.deepEqual(errorsFor((t) => t + accepted), [], accepted);
+    const errors = errorsFor((t) => t + refused);
+    assert.equal(errors.length, 1, `${JSON.stringify(refused)} gave ${JSON.stringify(errors)}`);
+    assert.match(errors[0] ?? "", expected);
+  }
+  assert.deepEqual(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(63)}`)), []);
+  assert.match(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(64)}`))[0] ?? "", /^project\.name: not valid/);
+});
+
 test("a warning at or above the pause limit is refused", () => {
   assert.deepEqual(errorsFor((t) => t + "limits:\n  budget:\n    warn_usd: 10\n    pause_usd: 10\n"), [
     "limits.budget.warn_usd: must be less than limits.budget.pause_usd",
