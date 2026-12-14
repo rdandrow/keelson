@@ -131,3 +131,20 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   Evidence: asked to audit PR #6, the session had kit-dev 1.10.0 for this project
   (1.11.0, with `audit-pr`, was installed for other projects that day), and
   audited by hand until the user updated it.
+- KC-15 [open] 2026-12-14 (kit-testing:review-tests): A test that takes its cases
+  from the thing it checks (the rules in a schema, the routes in a router, the
+  entries in a config) passes when one is removed: the case leaves with the rule.
+  It needs a list of its own to compare with, and section 2's mutation should remove
+  a rule, not only change one. Evidence: in PR #6 a test that walked the schemas for
+  every length and range limit passed with 26 of 31 event limits removed; the
+  manifest's 20 "kills" came only from a floor on how many limits it found. A pinned
+  list of the expected limits made all 51 removals fail.
+- KC-16 [open] 2026-12-14 (kit-dev:work-step): An escape for an invisible or
+  line-breaking character typed into a tool call (`\u2028`, `\u202e`, `\u200b` in
+  an Edit, a heredoc or a printf) can arrive in the file as the character itself,
+  which reads the same in a diff. In a regex literal U+2028 ends the line and the
+  file stops parsing; in a test it silently tests something else. After writing
+  such an escape, scan the file's bytes for the characters, and write them from a
+  script that builds the escape (`"\\" + "u" + hex`). Evidence: on PR #6's audit
+  fixes this happened twice, in a source file (a SyntaxError) and in two test files
+  (found only by a byte scan), and once more in this entry.
