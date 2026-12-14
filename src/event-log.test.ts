@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import schema from "../schemas/event.v0.schema.json" with { type: "json" };
 import { parseEventLine, validateEvent } from "./event-log.ts";
+import { show } from "./schema.ts";
+import { described, printed, schemaEdges, withValue } from "./schema-edges.test-helper.ts";
 
 const COMMON = { v: 0, seq: 3, ts: "2026-12-14T09:30:00.000Z", instance: "sample-7f3a", owner: "octocat" };
 
@@ -91,6 +93,59 @@ test("every field in the schema has a row in the doc's tables, and no row is for
     const own = Object.keys(def.properties ?? {});
     const required = (def.required ?? []).filter((field) => common.includes(field));
     assert.deepEqual(tableFields(section(doc, `### \`${type}\``)).sort(), [...own, ...required].sort(), type);
+  }
+});
+
+// Every length and range limit in the schema, found by walking it, so one added later
+// is checked too: the last value it accepts is valid, and the first it refuses is one
+// error at that field.
+test("every length and range limit in the schema holds at its edge", () => {
+  const edges = schemaEdges(schema, schema.properties.type.enum);
+  // The limits this version of a line sets, by type. A change here is a contract change.
+  assert.deepEqual(described(edges), [
+    "approval: action minLength 1",
+    "approval: by minLength 1",
+    "approval: request minLength 1",
+    "gate: action minLength 1",
+    "gate: call minLength 1",
+    "gate: request minLength 1",
+    "gate: rule minLength 1",
+    "instance minLength 1",
+    "lifecycle: backend minLength 1",
+    "lifecycle: image minLength 1",
+    "lifecycle: keelson minLength 1",
+    "lifecycle: project minLength 1",
+    "log_error: original_type minLength 1",
+    "model_choice: model minLength 1",
+    "model_choice: recommended minLength 1",
+    "outcome: ref minLength 1",
+    "owner minLength 1",
+    "reason minLength 1",
+    "redactions minimum 1",
+    "seq minimum 0",
+    "session minLength 1",
+    "tool_call: call minLength 1",
+    "tool_call: duration_ms minimum 0",
+    "tool_call: tool minLength 1",
+    "usage: cache_read_tokens minimum 0",
+    "usage: cache_write_tokens minimum 0",
+    "usage: cost_usd minimum 0",
+    "usage: input_tokens minimum 0",
+    "usage: model minLength 1",
+    "usage: output_tokens minimum 0",
+    "usage: prices minLength 1",
+  ]);
+  for (const { def, path, rule, accepted, refused } of edges) {
+    const type = def ?? "outcome";
+    // `cost_usd` needs `prices`, so a usage event carries both.
+    const base = type === "usage" ? { ...MINIMAL[type], cost_usd: 0.01, prices: "2026-12-01" } : { ...MINIMAL[type] };
+    const name = `${type} ${printed(path)} ${rule}`;
+    const ok = validateEvent(withValue(base, path, accepted));
+    assert.deepEqual(ok.ok ? [] : ok.errors, [], `${name} accepts ${show(accepted)}`);
+    const bad = validateEvent(withValue(base, path, refused));
+    const errors = bad.ok ? [] : bad.errors;
+    assert.equal(errors.length, 1, `${name} refuses ${show(refused)}: ${JSON.stringify(errors)}`);
+    assert.ok(errors[0]?.startsWith(`${printed(path)}: must`), `${name}: ${errors[0]}`);
   }
 });
 

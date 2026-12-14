@@ -85,6 +85,11 @@ Three Ajv settings matter, all set in `compileSchema`:
   table, and in each event type's table and the common fields'), the stated defaults
   are the schema's, every event type has a section and an example line. Nothing ties
   the "Required" column to the schema: read it.
+- Each length and range limit (`minLength`, `maxLength`, `minimum`,
+  `exclusiveMinimum`, `maximum`) is listed in a test of its own format's, which
+  checks each at its edge. Adding, changing or removing one fails that test until the
+  list says so: update the list in the same commit. A pattern needs its own case in
+  "each pattern in the schema holds at its edge" (manifest) or the wrong-shape cases.
 - Break the new rule (remove it from the schema, or from the validator) and watch its
   test fail. Give each mutant a time limit.
 - `git grep -n '<field>'` across the repo: the plan, the threat model and the README

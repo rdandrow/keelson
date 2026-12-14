@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import pkg from "../package.json" with { type: "json" };
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
 import { validateManifest } from "./manifest.ts";
+import { show } from "./schema.ts";
+import { described, printed, schemaEdges, withValue } from "./schema-edges.test-helper.ts";
 
 const MINIMAL = `version: 0
 keelson: ">=0.1"
@@ -190,8 +192,61 @@ test("values of the wrong shape are refused with the field's path", () => {
   assert.match(errorsFor((t) => t.replace("name: sample", "name: My_App"))[0] ?? "", /^project\.name: not valid/);
 });
 
-// Each limit the schema sets, at the last value it accepts and the first it refuses.
-test("each limit in the schema holds at its edge", () => {
+// Every length and range limit in the schema, found by walking it, so one added later
+// is checked too: the last value it accepts is valid, and the first it refuses is one
+// error at that field.
+test("every length and range limit in the schema holds at its edge", () => {
+  const doc = readFileSync(new URL("../docs/manifest.md", import.meta.url), "utf8");
+  const example = validateManifest(yamlBlocks(doc)[0] ?? "", pkg.version);
+  assert.ok(example.ok);
+  // Every field present, less the budget, which compares its two fields.
+  const base = JSON.parse(JSON.stringify(example.manifest)) as Record<string, unknown>;
+  delete (base["limits"] as Record<string, unknown>)["budget"];
+  // A domain name is at most 253 characters, in labels of at most 63.
+  const domain = (lastLabel: number) => `${"a".repeat(63)}.`.repeat(3) + "a".repeat(lastLabel);
+  assert.equal(domain(61).length, 253);
+  const edges = schemaEdges(schema).map((e) =>
+    printed(e.path) === "network.egress_allow[0]" && e.rule === "maxLength"
+      ? { ...e, accepted: domain(61), refused: domain(62) }
+      : e,
+  );
+  // The limits this version of the manifest sets. A change here is a contract change.
+  assert.deepEqual(described(edges), [
+    "agent.context_budget_tokens minimum 1",
+    "agent.mcp[0] minLength 1",
+    "agent.model.endpoint minLength 1",
+    "image.base minLength 1",
+    "image.registry minLength 1",
+    "image.setup[0] minLength 1",
+    "image.setup_inputs[0] minLength 1",
+    "limits.budget.pause_usd exclusiveMinimum 0",
+    "limits.budget.warn_usd exclusiveMinimum 0",
+    "limits.cpu exclusiveMinimum 0",
+    "limits.run.max_turns minimum 1",
+    "network.egress_allow[0] maxLength 253",
+    "policy minLength 1",
+    "project.base_branch minLength 1",
+    "project.repo minLength 1",
+    "test_env.compose minLength 1",
+    "test_env.preview_port maximum 65535",
+    "test_env.preview_port minimum 1",
+    "test_env.ready_check minLength 1",
+    "test_env.seed minLength 1",
+  ]);
+  for (const { path, rule, accepted, refused } of edges) {
+    const name = `${printed(path)} ${rule}`;
+    // JSON is YAML 1.2, so the changed manifest goes through the real parser.
+    const ok = validateManifest(JSON.stringify(withValue(base, path, accepted)), pkg.version);
+    assert.deepEqual(ok.ok ? [] : ok.errors, [], `${name} accepts ${show(accepted)}`);
+    const bad = validateManifest(JSON.stringify(withValue(base, path, refused)), pkg.version);
+    const errors = bad.ok ? [] : bad.errors;
+    assert.equal(errors.length, 1, `${name} refuses ${show(refused)}: ${JSON.stringify(errors)}`);
+    assert.ok(errors[0]?.startsWith(`${printed(path)}: must`), `${name}: ${errors[0]}`);
+  }
+});
+
+// Each pattern the schema sets, at a value it accepts and a near one it refuses.
+test("each pattern in the schema holds at its edge", () => {
   const cases: [string, string, RegExp][] = [
     ["limits:\n  idle_timeout: 1s\n", "limits:\n  idle_timeout: 0s\n", /^limits\.idle_timeout: not valid\. Expected: a whole number/],
     ["limits:\n  memory: 1m\n", "limits:\n  memory: 0g\n", /^limits\.memory: not valid\. Expected: a whole number/],
@@ -201,14 +256,6 @@ test("each limit in the schema holds at its edge", () => {
       /^agent\.plugins\.marketplaces\[0\]\.github: not valid\. Expected: a GitHub repository/,
     ],
   ];
-  // A domain name is at most 253 characters, in labels of at most 63.
-  const domain = (lastLabel: number) => `${"a".repeat(63)}.`.repeat(3) + "a".repeat(lastLabel);
-  assert.equal(domain(61).length, 253);
-  cases.push([
-    `network:\n  egress_allow:\n    - ${domain(61)}\n`,
-    `network:\n  egress_allow:\n    - ${domain(62)}\n`,
-    /^network\.egress_allow\[0\]: must NOT have more than 253 characters$/,
-  ]);
   for (const [accepted, refused, expected] of cases) {
     assert.deepEqual(errorsFor((t) => t + accepted), [], accepted);
     const errors = errorsFor((t) => t + refused);
