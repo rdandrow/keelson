@@ -92,7 +92,10 @@ Three Ajv settings matter, all set in `compileSchema`:
 - Each length and range limit (`minLength`, `maxLength`, `minimum`,
   `exclusiveMinimum`, `maximum`) is listed in a test of its own format's, which
   checks each at its edge. Adding, changing or removing one fails that test until the
-  list says so: update the list in the same commit. A pattern needs its own case in
+  list says so: update the list in the same commit. A limit the walk can't reach
+  (under `$ref`, `allOf`, `if` or `then`), or of another kind (`maxItems`,
+  `exclusiveMaximum`, ...), makes `src/schema-edges.test-helper.ts` throw: teach the
+  helper that case rather than leave the limit unchecked. A pattern needs its own case in
   "each pattern in the schema holds at its edge" (manifest) or the wrong-shape cases.
 - Break the new rule (remove it from the schema, or from the validator) and watch its
   test fail. Give each mutant a time limit.

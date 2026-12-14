@@ -41,8 +41,36 @@ function edgesOf(node: Node, path: FieldPath): Edge[] {
   return edges;
 }
 
+// Limit keywords this helper doesn't check. One in a schema is an error, so a new
+// kind of limit can't go unchecked.
+const UNCHECKED = [
+  "exclusiveMaximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "minProperties",
+  "maxProperties",
+  "minContains",
+  "maxContains",
+];
+
+// Every limit keyword in `value`, wherever it sits: a $defs entry reached by $ref,
+// a branch of allOf, if or then. A keyword counts only with a number as its value,
+// so a field that happens to be named "minimum" doesn't.
+function limitKeywords(value: unknown): string[] {
+  if (typeof value !== "object" || value === null) return [];
+  const found: string[] = [];
+  for (const [key, child] of Object.entries(value)) {
+    if (typeof child === "number" && ([...RULES, ...UNCHECKED] as string[]).includes(key)) found.push(key);
+    found.push(...limitKeywords(child));
+  }
+  return found;
+}
+
 // The limits in `schema`'s own fields. `defs` names $defs entries to walk too, each
 // as fields of the same object (the event schema keeps each type's fields there).
+// Throws when the schema has a limit the walk doesn't reach, or of a kind it doesn't
+// check: the test that uses it then fails, instead of passing with a limit unchecked.
 export function schemaEdges(schema: object, defs: readonly string[] = []): (Edge & { def?: string })[] {
   const root = schema as Node & { $defs?: Record<string, Node> };
   const edges: (Edge & { def?: string })[] = edgesOf({ properties: root.properties ?? {} }, []);
@@ -50,6 +78,12 @@ export function schemaEdges(schema: object, defs: readonly string[] = []): (Edge
     const node = root.$defs?.[def];
     if (node === undefined) throw new Error(`no $defs entry "${def}"`);
     edges.push(...edgesOf({ properties: node.properties ?? {} }, []).map((e) => ({ ...e, def })));
+  }
+  const all = limitKeywords(schema);
+  const unchecked = all.filter((key) => UNCHECKED.includes(key));
+  if (unchecked.length > 0) throw new Error(`the schema uses limits this helper doesn't check: ${unchecked.join(", ")}`);
+  if (all.length !== edges.length) {
+    throw new Error(`the schema has ${all.length} limits and the walk reached ${edges.length}: one sits under $ref, allOf, if or then`);
   }
   return edges;
 }
