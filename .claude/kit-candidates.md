@@ -49,8 +49,9 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   plugin isn't enabled. Move the script to `kit-dev`, or say what to do without it.
   Evidence: with only `kit-dev` and `kit-ci` enabled, 34 mutations on that branch were
   run with a script written in the scratchpad.
-- KC-3 [open] 2026-12-14 (kit-dev:work-step): A mutation run needs a time limit on each
-  mutant. A mutant can loop forever, and the run then hangs with the broken file still
+- KC-3 [open] 2026-12-14 (kit-testing:review-tests): A mutation run needs a time limit
+  on each mutant, and `mutate.sh` (0.7.0) has none: it runs each test command with a
+  plain `bash -c`. A mutant can loop forever, and the run then hangs with the broken file still
   in place. Evidence: removing an escape check from a string scanner made its loop run
   off the end of the input; the test run hung past the two-minute tool limit and had to
   be stopped and the file restored by hand. (macOS has no `timeout` command, so the
