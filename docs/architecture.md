@@ -80,8 +80,9 @@ group made for it, and 1.8 adds the part.
 
 Everything that must outlive an instance goes through five calls on keys of the form
 `<owner id>/<project>/<kind>/<name>`. The kinds are `events`, `memory`, `pending` (memory not
-yet reviewed), `work` and `sessions`. Under every kind but `memory`, a name starts
-with the instance's ID, which is how the store hands a keeper its own instance's
+yet reviewed), `work` and `sessions`. Under every kind but `memory`, a name has the
+form `<instance id>/<rest>`, so each instance's objects sit under a prefix of their
+own (a directory, in the local store), which is how the store hands a keeper its own instance's
 objects and no other's.
 
 | Call | Does |
@@ -174,13 +175,14 @@ Labels never hold a secret: anyone who can list containers can read them.
 
 A status comes from the states of the agent's container and the keeper (a service's
 state is shown beside it and doesn't change the status), which the backend reports, and from one
-question the CLI asks a running keeper through `exec`: whether it holds its
-credentials.
+question the CLI asks a running keeper through `exec`: whether it holds a
+usable credential for each service, the model and GitHub. A keeper that lacks one,
+or whose GitHub token has expired, is `locked`, and `list` names which.
 
 | Agent's container | Keeper | `list` shows | The CLI then |
 |---|---|---|---|
 | Running | Running, holding credentials | `running` | |
-| Running | Running, without credentials | `locked` | Hands them back, if the owner ran the command |
+| Running | Running, missing a credential or holding an expired one | `locked` (GitHub, the model, or both) | Hands them back or renews them, if the owner ran the command |
 | Running | Stopped or missing | `unguarded` | Stops the agent's container at once |
 | Stopped | Either | `stopped` | Offers `up --resume` or `down` |
 
@@ -293,7 +295,7 @@ keeper's other state is in the store or on its volume:
 | The keeper crashes | The backend restarts it, because it exited with an error (**docs:** the `on-failure` policy; see below). It comes back `locked` |
 | Docker restarts | **Docs:** "By default, when the Docker daemon terminates, it shuts down running containers" ([live restore](https://docs.docker.com/engine/daemon/live-restore/)), and `on-failure` doesn't start them again. The instance is `stopped`, with its volumes intact, and the owner runs `up --resume` (1.4, 1.8). Nothing starts without the owner |
 | The laptop sleeps | Both containers freeze together. On waking, the idle timer compares clock times, so an idle timeout that passed during sleep fires at once. The heartbeat counts with a clock that doesn't advance while frozen, so waking isn't taken for a dead keeper. A token that expired meanwhile leaves the instance `locked`. **Unverified:** Docker Desktop's documentation doesn't describe sleep and wake |
-| The owner's machine is off, cloud backend | The instance keeps running until its GitHub token expires (`docs/credentials.md`), then it is `locked` for GitHub only |
+| The owner's machine is off, cloud backend | The instance keeps running until its GitHub token expires (`docs/credentials.md`), then it is `locked` (GitHub) |
 
 **The restart policy is `on-failure` for the keeper and none for the agent's
 container.** A part that exits with success meant to stop, and stays stopped; that
