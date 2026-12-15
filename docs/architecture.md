@@ -246,7 +246,12 @@ both networks. Step 3.4 must close it and test it from the agent's container and
 from a service (`docs/threat-model.md`).
 
 Inside the instance, the broker's endpoints are the keeper's name on the first
-network (`docs/credentials.md`). The keeper knows a request came from the agent's
+network (`docs/credentials.md`). `gh` needs a Unix socket rather than an address, and
+no volume is shared between the two containers, so the supervisor (below) runs a
+small relay in the agent's container: a root-owned socket at a short, fixed path,
+passed on to the keeper's address. The alternative, a volume holding only the socket
+and mounted into both, would be the one thing shared between them; 1.5 picks the
+relay unless it fails. The keeper knows a request came from the agent's
 container because nothing else is on that network. The services are on the second
 only, so they have no route to the broker or the proxy, and none outside once 3.4 has
 closed the gateway address: a service that needs the internet doesn't get it in V1.

@@ -197,7 +197,9 @@ Three things the trial showed that the design has to respect:
 - **`gh` wants a token to be set**, even one the broker ignores. The trial set a
   placeholder. Not tried: `gh` with none.
 - **A socket's path is limited to about 100 characters.** A longer one failed with
-  "invalid argument". The socket lives at a short, fixed path in the instance.
+  "invalid argument". The socket lives at a short, fixed path in the agent's
+  container, where a relay run by the supervisor passes it on to the keeper's
+  address (`docs/architecture.md`, **Network**).
 
 **Tested: a custom host is not a route.** With `GH_HOST` set to the broker's address,
 `gh` asked for `https://<host>/api/v3/...` and failed against a plain HTTP listener.
@@ -381,7 +383,7 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
 | `gh` with no token set at all | 1.5 |
 | Plain HTTP to the keeper's name is accepted by Claude Code, and by Git | 1.5 |
-| A socket shared between the keeper and the agent's container works on Docker Desktop | 1.5 |
+| `gh` reaches the keeper through the supervisor's socket relay in the agent's container, and the agent's user can't replace the socket | 1.5 |
 | Which answer to a refused model request stops Claude Code quickly | 3.3 |
 | The upstream GitHub MCP server through a loopback relay | Not needed in V1 |
 | A GitHub App token against GitHub's registry (the docs name only the classic token) | Not needed in V1 |

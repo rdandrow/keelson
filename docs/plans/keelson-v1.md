@@ -274,7 +274,8 @@ question that blocks Phase 1.
     own sign-in to the base URL in 0.7's trial, so the image must contain none);
     plain HTTP to the keeper's name works for Claude Code and Git, or a relay on the
     instance's loopback address is used; `gh` reaches the broker through a socket at
-    a short path; a request for any repository but the project's is refused by the broker, and by
+    a short path, relayed to the keeper by the supervisor in the agent's container
+    (0.6), and the agent's user can't replace the socket; a request for any repository but the project's is refused by the broker, and by
     GitHub when the broker is bypassed in the test; two sign-ins by one owner both
     stay valid, and a test records whether an eleventh ends an earlier one; a refreshed token keeps its one-repository limit.
   - `project.repo` is narrowed to an `https://github.com/<owner>/<repo>` URL, through
