@@ -209,3 +209,24 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   asked once and answered in one reply, and two of the recommendations had changed
   while gathering facts (a fine-grained token can't read check results; a GitHub App
   key would be a secret on every machine).
+- KC-24 [open] 2026-12-15 (kit-dev:design-step, see KC-17): What an agent CLI loads at
+  startup can be tried with no model request and no cost: an empty config directory,
+  a placeholder key, a base URL on a dead loopback port, and the first lines of the
+  streamed output, stopped by a time limit. Try a fresh config directory and a second
+  run on it, since they can differ. Local copy: `design-step`, section 3b. Evidence:
+  step 1.2's plugin trials here found that a first headless run starts without a
+  pre-installed plugin unless one variable is set, and a second run has it; the docs
+  mention the variable on another page and not with the seed directory.
+- KC-25 [open] 2026-12-15 (kit-dev:work-step): The skill has no rule for an item whose
+  main tool isn't installed on the machine. Say: ask the user how the tool will be
+  got (they install it, the agent installs a named alternative, or CI only), then
+  build and commit the parts that can be checked without it, run the trials that
+  need only tools at hand, and hold the code that would be written against the
+  missing tool until it runs. Evidence: plan step 1.2 here builds container images
+  and no container tool was installed; the sample project and the plugin trials went
+  ahead, and the build waited.
+- KC-26 [open] 2026-12-15 (kit-dev:work-step): A shell fallback written as
+  `$(cmd-a || cmd-b)` keeps what `cmd-a` printed before it failed, so the value is
+  two lines. `git rev-parse HEAD~5` in a shallow clone prints `HEAD~5`, then fails.
+  Check a captured value's shape before using it in a trial. Evidence: a trial here
+  passed such a value to a pin and read the tool's refusal as the pin not working.

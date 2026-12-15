@@ -37,6 +37,7 @@ hook trials there.
 | How is the starting context measured? | `claude -p "/context"` prints it by category without a model request. Tested, but not documented | 1.7 |
 | How do headless runs and resume work? | `-p` with JSON output, `--resume <id>`. History is a file per session under `~/.claude/projects/`. Tested and docs | 1.4 |
 | Which limits does a headless run accept? | Turns and spend: tested. **No time limit**: docs and help | 1.4 |
+| How do plugins get into an image at a pinned commit? | Installed at build into a seed directory, from a marketplace pinned to a full commit; sessions load them from the seed in place. Tested on 2026-12-15. A first headless run starts without them unless it is told to wait | 1.2, 1.4 |
 | How are memory and preferences loaded? | `CLAUDE.md` files, rules, an auto memory directory, and a `SessionStart` hook. Docs | 4.1 |
 
 ## 1. Hooks
@@ -340,6 +341,51 @@ Preferences that aren't memory live in `~/.claude/settings.json`,
 **In headless runs** memory loads as in an interactive session, unless `--bare` is
 given, which skips `CLAUDE.md` discovery and auto memory.
 
+## 9. Plugins in an image
+
+Added on 2026-12-15 for step 1.2, with 2.1.332 on macOS. No model request was made:
+every run had its own empty config directory (`CLAUDE_CONFIG_DIR`), a placeholder key,
+and a base URL on a loopback port with nothing listening.
+
+**Docs** ([plugins for organizations](https://code.claude.com/docs/en/plugins/org)):
+"pre-populate a plugins directory at build time and point `CLAUDE_CODE_PLUGIN_SEED_DIR`
+at it. Claude Code registers the seed's marketplaces at startup and loads plugin caches
+from the seed in place, without cloning." The seed is built by running the ordinary
+install commands with `CLAUDE_CODE_PLUGIN_CACHE_DIR` set to its path. "Claude Code
+never writes to the seed and forces `autoUpdate` off for seed marketplaces", and "The
+plugins in a seed aren't enabled on their own": `enabledPlugins` names them, in
+managed settings or the repository's.
+
+**Tested:**
+
+- **Building the seed needs no sign-in.** `claude plugin marketplace add <owner>/<repo>`
+  then `claude plugin install <plugin>@<marketplace>`, both with `--json`, cloned a
+  public marketplace and installed from it with no credential for the model.
+- **A marketplace can be pinned to a commit.** `marketplace add <owner>/<repo>#<full
+  SHA>` checked out that commit, eight behind the branch's head. A SHA the repository
+  doesn't have failed. The clone is shallow.
+- **The commit is recorded.** The seed's `installed_plugins.json` has a `gitCommitSha`
+  for each plugin (the marketplace's commit, for a plugin kept in the marketplace's own
+  repository) and its `version`. `known_marketplaces.json` has the source, with the
+  SHA as its `ref` when one was given.
+- **A session loads the plugin from the seed in place.** With a fresh config directory
+  whose settings held only `enabledPlugins`, the `system/init` line listed the plugin
+  with a `path` under the seed, and its skills. That held with the seed moved to
+  another path after it was built, and with every file in it read-only.
+- **A first headless run starts without it.** In `-p`, the first run with a fresh
+  config directory printed its `init` line with no plugin and none of its skills. With
+  `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` it printed `plugin_install` events first and
+  then an `init` line with the plugin. A second run on the same config directory had
+  the plugin either way: the first run records it under the config directory's
+  `plugins/`, which holds no copy of the plugin's files.
+- `claude plugin list` and `claude plugin marketplace list` don't show what a seed
+  holds. The `init` line is the check, as the docs say.
+
+**Not covered:** a plugin whose source is a repository other than its marketplace's
+(its commit is the marketplace's entry to pin, with `sha`; **docs**), a private
+marketplace, Linux, and an interactive session's first start. Step 1.2 repeats the
+trial in the image it builds.
+
 ## What this changes
 
 Step 0.8 says a "no" changes the steps that depend on it before they start. These are
@@ -348,13 +394,18 @@ the changes, and the plan's steps now say them.
 - **1.2 Image build.** Install with the versioned installer and verify the binary
   against the signed manifest. Set `DISABLE_UPDATES`, not only `DISABLE_AUTOUPDATER`,
   and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. The lock file records the version.
+  Plugins are installed at build into a seed directory the agent's user can't write,
+  each marketplace pinned to the full commit the lock file records, and enabled in
+  managed settings. The image sets `CLAUDE_CODE_PLUGIN_SEED_DIR` and
+  `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` (section 9).
 - **1.4 Sessions.** Keelson enforces `limits.run.max_time` itself, by stopping the
   run, because Claude Code has no time limit. `max_turns` maps to `--max-turns`.
   Before Phase 3 a headless run uses `--permission-prompts none` and an explicit
   `--tools` list: the file tools, and the shell only if a test shows its read-only
   commands can't reach out (section 6). Every launch repeats its flags, resume included. One writer per
   session. Session history is copied to the state store as sensitive data. Test that
-  a copied session resumes in a new container.
+  a copied session resumes in a new container. Test that an instance's first headless
+  run has the manifest's plugins (section 9).
 - **1.6 Event log writer.** `usage` events with `source: "runtime"` come from
   telemetry's per-request events and are the agent's word. Test that the export
   works with non-essential traffic off. A headless run's total isn't a `usage`
@@ -399,6 +450,8 @@ the changes, and the plan's steps now say them.
 | A session copied to a new container resumes | 1.4 |
 | `/context` in `-p` keeps working across versions | 1.7, at each change of pin |
 | Claude Code refuses prompt-free mode as root | 3.6 |
+| The seed behaves on Linux, in the image, as it did in section 9's trials | 1.2 |
+| A plugin kept outside its marketplace's repository is pinned by the marketplace's entry | 1.2, when a project first lists one |
 
 None of these blocks Phase 1. Each has a fallback in the step that tests it.
 

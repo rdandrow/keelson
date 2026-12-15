@@ -200,6 +200,12 @@ question that blocks Phase 1.
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
+  Plugins go into a seed directory at build (`docs/runtime-claude-code.md`, section 9):
+  each marketplace is added at a full commit, which the lock file records, the plugins
+  are enabled in managed settings, and the agent's user can't write the seed. The
+  first build resolves each marketplace's branch to a commit; a later build uses the
+  lock file's commit until the owner asks for newer ones. A test in the built image
+  reads a session's `init` line and finds each plugin under the seed.
   From 0.6 and 0.7: the keeper's image is built here too, and its digest goes in
   `keelson.lock`. Pushing and pulling use the host's own registry sign-in. Keelson
   takes no registry credential.
@@ -253,6 +259,9 @@ question that blocks Phase 1.
     and includes some web fetches.
   - Every launch passes its flags again, because a resumed session doesn't keep them.
     One process writes to a session at a time.
+  - A first headless run in a new instance starts without the manifest's plugins unless
+    `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` is set (1.2 sets it in the image). A test runs
+    one and finds them.
   - Session history holds everything the agent read, unredacted. It is stored for the
     owner only. A test copies a session into a new instance and resumes it.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
