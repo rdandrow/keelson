@@ -130,11 +130,13 @@ owner approves a code in a browser at every `up`.
 
 **Limits on signing in. Docs:**
 
-- "When a user submits the verification code on the browser, there is a rate limit
-  of 50 submissions in an hour per application"
+- GitHub's page on OAuth apps says "When a user submits the verification code on
+  the browser, there is a rate limit of 50 submissions in an hour per application"
   ([device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#rate-limits-for-the-device-flow)).
-  Everyone using one app shares that, so one app serves about fifty `up`s an hour.
-  It is one more reason for a team to register its own app.
+  The GitHub App page on the device flow has no such sentence. **Unverified:**
+  whether it applies to a GitHub App. If it does, everyone using one app shares it,
+  so one app serves about fifty `up`s an hour, which is one more reason for a team
+  to register its own app.
 - For OAuth apps, "There is a limit of ten tokens that are issued per
   user/application/scope combination", past which GitHub revokes one, and "a rate
   limit of ten tokens created per hour"
@@ -377,6 +379,7 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | What | Tested in |
 |---|---|
 | A refreshed token keeps the one-repository limit set at sign-in (the refresh request has no such parameter) | 1.5 |
+| Whether the device flow's limit of 50 code submissions an hour, documented for OAuth apps, applies to a GitHub App | 1.5 |
 | Two device-code sign-ins by one owner give two tokens that both stay valid, and whether an eleventh ends an earlier one (a ten-token limit is documented for OAuth apps) | 1.5 |
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
 | How the CLI tells that a new token is limited to one repository, since GitHub ignores `repository_id` without an error when it can't apply it | 1.5 |
