@@ -44,7 +44,7 @@ agent:
       - kit-dev@agent-skills-kit
       - kit-testing@agent-skills-kit
   mcp:                          # names from Keelson's integrations catalog
-    - github                    # goes through the broker (0.7)
+    - github                    # Keelson's own GitHub tools, through the broker
   model:
     endpoint: default           # configuration, so a gateway can be put in front later
   context_budget_tokens: 40000  # warn when the starting context grows past this (6.3)
@@ -118,7 +118,7 @@ with no default and "no" under Required is simply absent when left out.
 | `version` | yes | | all | The manifest schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | yes | | all | The Keelson versions this manifest works with, as a range (see **Value formats**). Keelson refuses to run when its own version is outside it, whether too old or too new |
 | `project.name` | yes | | 1.2, 1.3 | Names the project's images and instances. Lowercase letters, digits and hyphens, at most 63 characters |
-| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. Step 0.7 decides which URL forms the broker supports |
+| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. In V1 the broker supports `https://github.com/<owner>/<repo>` only, and step 1.5 narrows the schema to it (`docs/credentials.md`) |
 | `project.base_branch` | no | `main` | 1.3 | `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
 | `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
 | `image.base` | yes | | 1.2 | The base image. Resolved to a digest in `keelson.lock` |
@@ -127,7 +127,7 @@ with no default and "no" under Required is simply absent when left out.
 | `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private (plan D19). Without it, images stay on the machine that built them |
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
-| `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker (0.7) |
+| `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |
 | `agent.model.endpoint` | no | `default` | 1.2, 1.5 | One of the seams (plan §3). `default` is the provider's own API. The instance reaches it through the broker |
 | `agent.context_budget_tokens` | no | | 1.7, 6.3 | Warn when the starting context grows past this. No warning when absent |
 | `test_env.compose` | with `test_env` | | 2.1 | The Compose file for the test environment's services. Leave `test_env` out for a project with none |
@@ -146,7 +146,7 @@ with no default and "no" under Required is simply absent when left out.
 | `limits.budget.pause_usd` | no | | 3.7, 6.2 | The broker refuses model requests once the instance has spent this much. There is no default, and prompt-free mode is refused without it |
 | `tracker.kind` | with `tracker` | | Phase 5 | After V1. `github-issues` is the only value |
 
-Phase 2 (step 2.1) may still change `test_env`, and step 0.7 may narrow `project.repo`.
+Phase 2 (step 2.1) may still change `test_env`, and step 1.5 narrows `project.repo`.
 Any such change follows **Versions** below.
 
 ## Value formats

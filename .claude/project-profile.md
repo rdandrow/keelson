@@ -57,8 +57,8 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 - **Picking the next item:** the first unticked step, following the plan's **Build
   order** line (6.1 and 6.2 come before 7, the rest of 6 after V1). Skip steps marked
   *(after V1)*. Stop and ask when a step depends on an open decision (the plan's
-  **Decisions** section), unless settling it is what the step is for (0.6 and D14, 0.7
-  and D13): then bring the owner a recommendation
+  **Decisions** section), unless settling it is what the step is for (as 0.6 was for D14):
+  then bring the owner a recommendation
 - **Done when:** what the step says is built and checked, its checkbox is ticked, and
   its **Progress log** row is in the same PR. Each phase ends with an **Exit** check.
   A step's PR says how it will be checked before the code is written
@@ -68,7 +68,7 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   log line or another published format) and `.claude/skills/design-step/` (a step whose
   output is a design page: evidence for each fact, trials against Claude Code,
   decisions for the owner). The plan names the ones still to write, at the steps that
-  add them (1.3, 3.1)
+  add them (1.3, 3.1, 3.3)
 
 ## Branching
 
@@ -132,6 +132,12 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   - Text a user supplies that an error or log line prints: a newline or a control
     character in it. Finding behind it: PR #6, a manifest key with a newline forged a
     `valid` line in `validate`'s output
+  - A provider's docs quoted in a design page: read the whole description around each
+    quote (what happens on a bad or unusable input), the page it came from (which kind
+    of app or token it covers), and, for each "can't", the provider's API reference
+    for another route. Finding behind it: PR #9, `repository_id` "will be ignored"
+    when it can't apply, a rate limit quoted from the OAuth apps page for a GitHub
+    App, and "can't revoke" with `POST /credentials/revoke` available
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints

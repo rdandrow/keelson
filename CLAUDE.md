@@ -19,6 +19,11 @@ current source of work.
   when they disagree.
 - `docs/threat-model.md`: what the trust layer defends against, and which plan step
   delivers each defence.
+- `docs/architecture.md`: the backend and state store interfaces, where identity
+  comes from, and the keeper (the container beside each instance that holds the
+  broker, proxy and log writer). Nothing in it has been run yet.
+- `docs/credentials.md`: how each credential is issued, limited, kept and ended, the
+  named GitHub actions the broker offers, and what was tested against a local broker.
 - `docs/runtime-claude-code.md`: what Claude Code was checked to do (hooks, settings,
   limits, usage, memory), each answer marked tested, docs or unverified, for one named
   version. Re-run its trials when the pinned version changes.

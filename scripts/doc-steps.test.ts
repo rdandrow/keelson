@@ -25,7 +25,12 @@ const plan = read("docs/plans/keelson-v1.md");
 const steps = planSteps(plan);
 
 // Pages whose bare "N.M" numbers are all meant as plan steps.
-const PAGES = ["docs/threat-model.md", "docs/runtime-claude-code.md"];
+const PAGES = [
+  "docs/threat-model.md",
+  "docs/runtime-claude-code.md",
+  "docs/architecture.md",
+  "docs/credentials.md",
+];
 
 test("the plan's steps are found", () => {
   assert.ok(steps.has("0.3") && steps.has("3.1") && steps.has("10.3"), [...steps].join(" "));
@@ -53,7 +58,7 @@ test("every threat names at least one step that addresses it", () => {
     .filter((line) => line.startsWith("| ") && line !== "| Threat | Addressed by |");
   // A count of this test's own, so a row that goes missing is noticed. Change it
   // when a threat is added or removed on purpose.
-  assert.equal(rows.length, 28, "the number of threat rows changed");
+  assert.equal(rows.length, 35, "the number of threat rows changed");
   for (const row of rows) {
     const cells = row.split("|").map((c) => c.trim());
     const [threat, addressedBy] = [cells[1] ?? "", cells[2] ?? ""];

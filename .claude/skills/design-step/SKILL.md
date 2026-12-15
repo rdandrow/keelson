@@ -45,6 +45,13 @@ Rules that came from doing it:
   where there is none. Then re-read the quotes for the answers the design rests on. An
   agent's summary of a long page can report a sentence as missing that is there, and
   the reverse.
+- **Quote the whole description, and check every "can't".** A parameter's first
+  sentence said a GitHub token could be limited to one repository; its second said
+  the limit "will be ignored" when it can't apply, with no error. A rate limit was
+  quoted from the page for another kind of app. And "Keelson can't revoke it" missed
+  an endpoint that needs no secret. Read on to the end of each description you quote,
+  say which page and product it is from, and search the provider's API reference
+  before writing that something can't be done.
 - **Say what the trial didn't cover.** 0.8's trials ran on a laptop as the user, not
   in a container with root-owned settings. The page says so, and names the step that
   repeats them where it matters.
@@ -69,6 +76,31 @@ Rules that came from doing it:
 - Afterwards, `claude purge -y <scratch repo>` removes the sessions the trials left
   under `~/.claude/projects/` (preview with `--dry-run`). Only ever purge a
   directory the trial created.
+
+## 3a. A trial of something that needs a credential
+
+Step 0.7's trials used no real credential, and still settled how three tools reach
+a broker.
+
+- **Put a stub where the service goes.** A few lines of Node on a local port or
+  socket that logs each request and either answers itself or forwards without a
+  credential to something public. It shows the paths, the headers and whether the
+  tool accepts the route, which is what the design rests on.
+- **Assume the tool sends every credential it can find.** Pointed at the stub with no
+  API key, Claude Code sent the machine's own sign-in to it. Before a run, take away
+  what the tool could find (its config directory, its environment variables, its
+  keychain entry if it can be told not to look), keep the stub on the loopback
+  address, log credentials as a short prefix and a length, and delete the log
+  afterwards. Tell the owner if one was sent anyway.
+- **A Unix socket's path is limited to about 100 characters,** and the scratchpad's
+  is longer. Start the server and the client from the socket's directory and name it
+  by a relative path.
+- **Say what a stub can't show:** anything the real service decides, such as a
+  permission or a refusal.
+
+When a tool the design rests on isn't installed (Docker, for 0.6), say at the top of
+the page that nothing was run, and give every such claim to the first step that
+builds the part.
 
 ## 4. Decisions
 

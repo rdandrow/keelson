@@ -33,7 +33,7 @@ Every event has these.
 | `seq` | yes | The line's number within this instance's log, from 0, rising by 1. A gap means lines are missing |
 | `ts` | yes | When the event was written, in UTC with milliseconds: `2026-12-14T09:30:00.000Z`. It must be a real date and time. The writer's clock, not the instance's |
 | `instance` | yes | The instance's ID |
-| `owner` | yes | The instance's owner, from the authenticated identity (plan D14). Step 0.6 decides its form |
+| `owner` | yes | The instance's owner, from the authenticated identity (plan D14): the owner's GitHub login, such as `octocat`. The account's numeric ID, not this field, is what access checks use (`docs/architecture.md`) |
 | `type` | yes | One of the types below |
 | `reason` | by type | Why, in words a person can read. Required where the tables below say so |
 | `session` | no | The agent session the event belongs to, when there is one (step 1.4). The usage report groups by it |

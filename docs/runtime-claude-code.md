@@ -185,8 +185,8 @@ those sessions have no `runtime` figures and the broker's (3.7) are the only one
 `ANTHROPIC_API_KEY` is sent as `X-Api-Key`, `ANTHROPIC_AUTH_TOKEN` as
 `Authorization: Bearer`, and an `apiKeyHelper` command's output as both, re-run every
 five minutes by default and after a 401 or 403. In an interactive session Claude Code
-asks once before using an API key; in `-p` it never asks. These are inputs to step 0.7,
-which decides what the instance holds in place of a real key.
+asks once before using an API key; in `-p` it never asks. Step 0.7 used these:
+the instance holds a placeholder key (`docs/credentials.md`).
 
 **Unverified:** which of those hosts Claude Code still needs when `ANTHROPIC_BASE_URL`
 points at the broker and non-essential traffic is off. Step 3.4 finds out, since it
