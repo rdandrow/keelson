@@ -45,6 +45,13 @@ Rules that came from doing it:
   where there is none. Then re-read the quotes for the answers the design rests on. An
   agent's summary of a long page can report a sentence as missing that is there, and
   the reverse.
+- **Quote the whole description, and check every "can't".** A parameter's first
+  sentence said a GitHub token could be limited to one repository; its second said
+  the limit "will be ignored" when it can't apply, with no error. A rate limit was
+  quoted from the page for another kind of app. And "Keelson can't revoke it" missed
+  an endpoint that needs no secret. Read on to the end of each description you quote,
+  say which page and product it is from, and search the provider's API reference
+  before writing that something can't be done.
 - **Say what the trial didn't cover.** 0.8's trials ran on a laptop as the user, not
   in a container with root-owned settings. The page says so, and names the step that
   repeats them where it matters.

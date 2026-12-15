@@ -132,6 +132,12 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   - Text a user supplies that an error or log line prints: a newline or a control
     character in it. Finding behind it: PR #6, a manifest key with a newline forged a
     `valid` line in `validate`'s output
+  - A provider's docs quoted in a design page: read the whole description around each
+    quote (what happens on a bad or unusable input), the page it came from (which kind
+    of app or token it covers), and, for each "can't", the provider's API reference
+    for another route. Finding behind it: PR #9, `repository_id` "will be ignored"
+    when it can't apply, a rate limit quoted from the OAuth apps page for a GitHub
+    App, and "can't revoke" with `POST /credentials/revoke` available
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints
