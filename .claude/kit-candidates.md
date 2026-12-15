@@ -188,3 +188,24 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   session created, or `--no-session-persistence` on runs that don't test resume.
   Evidence: 22 trial runs here left one such directory; the projects folder already
   held a dozen from earlier sessions' trials.
+- KC-21 [open] 2026-12-14 (kit-dev:work-step): A trial of a tool that talks to a
+  service needing a credential can usually run without one: a local stub on a port
+  or socket that logs requests and answers, or forwards without a credential to
+  something public. Add to the "check it against the tool" guidance, with the trap
+  that goes with it: the tool sends whatever credential it can find to wherever it is
+  pointed. Take the ambient credentials away first (config directory, environment,
+  keychain), keep the stub on loopback, and mask what the log records.
+  Evidence: here, pointing Claude Code at a stub with no API key set sent the
+  machine's subscription sign-in to the stub. Local copy: `design-step`, section 3a.
+- KC-22 [open] 2026-12-14 (kit-dev:run-locally): A Unix socket's path is limited to
+  about 100 characters (104 on macOS, 108 on Linux), and a session scratchpad's path
+  is longer, so a server told to listen on a socket there fails with "invalid
+  argument" in the client, with nothing pointing at the length. Add: start both ends
+  from the socket's directory and use a relative path.
+  Evidence: the first `gh` trial here failed on every command for this reason.
+- KC-23 [open] 2026-12-14 (kit-dev:design-step, see KC-17): Ask the owner for every
+  decision a design step needs in one batch, after the facts are in, each with a
+  recommendation, its cost and the alternative's cost. Here three decisions were
+  asked once and answered in one reply, and two of the recommendations had changed
+  while gathering facts (a fine-grained token can't read check results; a GitHub App
+  key would be a secret on every machine).

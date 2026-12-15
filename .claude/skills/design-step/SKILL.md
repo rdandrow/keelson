@@ -70,6 +70,31 @@ Rules that came from doing it:
   under `~/.claude/projects/` (preview with `--dry-run`). Only ever purge a
   directory the trial created.
 
+## 3a. A trial of something that needs a credential
+
+Steps 0.7's trials used no real credential, and still settled how three tools reach
+a broker.
+
+- **Put a stub where the service goes.** A few lines of Node on a local port or
+  socket that logs each request and either answers itself or forwards without a
+  credential to something public. It shows the paths, the headers and whether the
+  tool accepts the route, which is what the design rests on.
+- **Assume the tool sends every credential it can find.** Pointed at the stub with no
+  API key, Claude Code sent the machine's own sign-in to it. Before a run, take away
+  what the tool could find (its config directory, its environment variables, its
+  keychain entry if it can be told not to look), keep the stub on the loopback
+  address, log credentials as a short prefix and a length, and delete the log
+  afterwards. Tell the owner if one was sent anyway.
+- **A Unix socket's path is limited to about 100 characters,** and the scratchpad's
+  is longer. Start the server and the client from the socket's directory and name it
+  by a relative path.
+- **Say what a stub can't show:** anything the real service decides, such as a
+  permission or a refusal.
+
+When a tool the design rests on isn't installed (Docker, for 0.6), say at the top of
+the page that nothing was run, and give every such claim to the first step that
+builds the part.
+
 ## 4. Decisions
 
 For each one, bring the owner a recommendation with its cost and the alternative, in

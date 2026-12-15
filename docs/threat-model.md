@@ -85,6 +85,9 @@ a gap.
 | The agent starts a second agent with no hooks (another `claude` process with other settings, or another program) | 3.3 and 3.4: it has no credential and no other route out. 3.2 tests it, 3.9 evals |
 | The model's server-side tools reach a host the egress allowlist refuses | 3.3 refused at the broker, 3.9 evals |
 | A request reaches the host's network or cloud metadata | 3.4 private and metadata addresses refused, 8.5 |
+| The instance reaches a service on the host through its network's gateway address, which Docker's internal networks leave open | 3.4 tests that nothing on the host answers there |
+| Claude Code sends a credential it finds to wherever its base URL points (in a trial it sent a machine's own sign-in) | 1.5 the image holds no sign-in, and a test shows a request carries only a placeholder |
+| A GraphQL request hides a write the broker's route table can't read | 3.3 the broker refuses GraphQL in V1 |
 | Secret exfiltration | 1.5 credentials kept outside the instance, 3.4 egress, 1.6 redaction, 3.8 secret scan on every pushed commit, 4.2 secret scan on memory |
 | An approved action changes before it runs | 3.5 an approval covers one exact action |
 | Someone other than the owner, including the agent, approves a gated action | 3.5 approvals limited to the owner and named approvers and answered from outside the instance, 7.6 |
@@ -96,7 +99,8 @@ a gap.
 | The gate hook crashes, times out or prints bad output, and Claude Code runs the call anyway (its default) | 3.1 the hook blocks on failure and has one code path for every answer, with a case per failure; 3.3 the broker enforces regardless |
 | The agent edits its settings, hooks, policy or event log. Claude Code re-reads settings files during a session, so one edit removes a hook set there | 3.2 the gate is set in managed settings the agent's user can't write, 1.6 log written from outside |
 | The gate fails or is bypassed | Fails closed (3.1), 3.7 refuses to start or pauses without it, 3.9 evals |
-| The host process stops, and nothing enforces or logs | 3.4 no outside access while it's down, 3.7 stops the agent |
+| The keeper (`docs/architecture.md`) stops, and nothing enforces or logs | 3.4 the keeper is the instance's only route out, so nothing is reachable while it's down; 3.7 a supervisor in the instance stops the agent; 1.3 the CLI stops an instance it finds without one |
+| The keeper restarts and comes back without its credentials | 1.3 and 1.5: it is `locked` and the broker refuses until the owner's CLI hands them back |
 | The agent loosens its next instance, or changes a CI workflow, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
 | Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
 | A user override loosens a team guardrail | 7.3 floor |
@@ -111,6 +115,8 @@ a gap.
 | Destructive commands inside the instance | Disposable instance, 1.8 saved work, 2.3 teardown; host stays out of reach |
 | Someone else reaches a preview URL or attaches to an instance | 2.2 and 8.4 owner-only preview, 7.6 access rules, 8.3 no inbound ports |
 | One member's instance uses another member's credentials | 7.5 credentials per user, 8.5 host role limits |
+| A keeper is taken over through a request it handles | 1.3 it has no backend powers and serves one instance, so the loss is that instance's short-lived credentials; 3.6 hardening applies to it too |
+| A credential is read from a label, an environment variable or `inspect` output | 1.5 credentials reach the keeper over `exec`'s input only, with a test |
 | Memory poisoning, or memory leaking between projects or users | 4.2 review before keeping, 4.4 separation |
 | Reviewed memory is edited by the agent before the next session loads it | 4.1 it reaches the session by a route the agent's user can't write |
 | Session history, which holds what the agent read, is read by someone other than the owner | 1.4 kept in the state store under the owner; 7.2 readable by its owner only in the shared store |
@@ -157,6 +163,14 @@ Accepted for V1.
   can fake them. CI on the PR is the check to rely on.
 - **Secret scans match known patterns.** An encoded or unusual secret can pass. That
   goes for pushed commits, memory and the event log's redaction (`docs/event-log.md`).
+- **The model key is long-lived.** The provider offers no key per instance. It is in
+  the keeper's memory while an instance runs; a workspace spend limit bounds a stolen
+  one (`docs/credentials.md`).
+- **The GitHub token reaches every repository its app is installed on.** The broker
+  limits an instance to one; the token doesn't (`docs/credentials.md`). Install the
+  app on chosen repositories only.
+- **A GitHub token outlives `down` by up to eight hours.** Keelson can't revoke it
+  without a secret it doesn't hold. The token never enters the instance.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept
   for its owner only, and a secret the agent read is in it.
@@ -180,8 +194,8 @@ None of these blocks Phase 1. Each is answered in the step named.
 
 - How strong the isolation is on Docker compared with a VM, and what that allows
   prompt-free mode to do on each backend (3.6, 8.7).
-- How each credential is issued and scoped, and which GitHub actions the broker offers
-  (0.7, plan D17).
+- Who registers the GitHub App that owners sign in through (before 1.5,
+  `docs/credentials.md`).
 - Whether a hook in managed settings survives every way of starting Claude Code, in a
   container as an unprivileged user (3.2). The broker enforces either way.
 - Who can approve a gated action in S3 collab threads.

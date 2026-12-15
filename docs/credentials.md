@@ -1,0 +1,360 @@
+# Credentials
+
+For each credential an instance needs: how it is issued, what it is limited to,
+where it is kept, and how it ends. This is plan step 0.7, written on 2026-12-14.
+The rule it serves is `CLAUDE.md`'s rule 4: the agent never holds a secret, and a
+broker outside the instance adds credentials to the requests the policy allows (plan
+D13, D17). The broker runs in the instance's keeper (`docs/architecture.md`). Step
+numbers are the plan's (`docs/plans/keelson-v1.md`).
+
+## How to read the evidence
+
+- **Tested**: run on 2026-12-14 on macOS against a throwaway local broker, with
+  GitHub CLI 2.105.0, Git 2.56.1 and Claude Code 2.1.332. **How the trials were run**
+  describes them. No real credential was used: the broker forwarded without one to a
+  public repository, or answered itself.
+- **Docs**: the provider's documentation, with the page linked. Read on 2026-12-14.
+- **Unverified**: not confirmed. Each names the step that tests it.
+
+## Summary
+
+| Credential | Issued as | Limited to | Kept | Ends |
+|---|---|---|---|---|
+| GitHub | A GitHub App user access token, from the owner's sign-in. Decided 2026-12-14 (plan D13) | The repositories the app is installed on, and the app's permissions. The broker limits it to the project's repository (see **One repository**) | In the keeper's memory | Expires after eight hours. The keeper forgets it at `down` |
+| The owner's GitHub sign-in | A refresh token, from a device-code sign-in | Getting new tokens for this owner | In the owner's credential store, on their machine | Expires after six months, or when the owner revokes the app |
+| Model | An API key the owner creates (plan D18) | Its workspace, and that workspace's spend limit | In the keeper's memory. Keelson never stores it | The keeper forgets it at `down`. Only the owner can revoke it |
+| Registry | The host's own registry sign-in | Whatever the owner gave it | With the container tool on the host. Keelson never reads it | Outside Keelson |
+
+What the agent's container holds: a placeholder where each tool insists on a
+credential, and nothing else. Step 1.5's test reads everything the agent can read
+and finds no secret.
+
+## 1. GitHub
+
+### The credential
+
+A GitHub App's **user access token**, obtained by the device flow. The owner runs
+`keelson login` once per machine, opens GitHub's page, and types a code.
+
+**Docs:**
+
+- No secret ships with Keelson. "The `client_secret` is not needed for the device
+  flow" ([device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)).
+  The app's client ID is public. The app must have the device flow turned on.
+- The token is short-lived. "The user access token expires after eight hours, and the
+  refresh token expires after six months"
+  ([refreshing user access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)).
+- It can be limited to one repository when it is first issued. The request that
+  exchanges the device code accepts `repository_id`, "The ID of a single repository that the user access token
+  can access"
+  ([generating a user access token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)).
+- It works for Git over HTTPS. "If you want your app to use an installation or user
+  access token to authenticate for HTTP-based Git access, you should request the
+  "Contents" repository permission"
+  ([choosing permissions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app)).
+- It acts as the owner, and can do no more than the owner and the app both can: "A
+  GitHub App user access token only has permissions that both the user and the app
+  have" (same page).
+
+**The app's permissions**, all on the repository
+([permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)):
+
+| Permission | Level | For |
+|---|---|---|
+| Contents | Read and write | Cloning, and pushing the work branch |
+| Pull requests | Read and write | Opening a PR, reading reviews |
+| Issues | Read | Reading issues. Write is added with step 5.3 |
+| Actions | Read | Workflow runs and their logs |
+| Checks | Read | Check results on a commit |
+| Workflows | **Not requested** | See below |
+
+Leaving out **Workflows** makes GitHub itself refuse a push that changes a file
+under `.github/workflows`: "If your app specifically needs to access or edit Actions
+files in the `.github/workflows` directory, request the "Workflows" repository
+permission" (same page). That is a second check on the protected paths of step 3.8,
+enforced by the provider. **Unverified:** the refusal itself; 3.8 tests it.
+
+**Why not the alternatives.** An installation token (one hour, also limited to one
+repository) is made from the app's private key, a long-lived secret that would sit on
+every owner's machine. A fine-grained personal token is made by hand, can't be created
+or revoked through the API, and can't read check results: the docs list "Using
+fine-grained personal access token to call the Checks API" among its gaps
+([personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)).
+The token `gh` already holds on the host is usually far broader than one repository.
+
+### Its life
+
+1. **`keelson login`**, once per machine: the device flow. The refresh token goes
+   into the owner's credential store. Step 1.5 picks the store for each operating
+   system, and it is never a file inside a repo.
+2. **`up`**: the CLI exchanges the refresh token for an access token, calls `GET /user` to learn the owner
+   (`docs/architecture.md`), and hands the access token to the keeper.
+3. **While the instance runs**: any owner command renews a token that is close to
+   expiring. A headless run longer than eight hours with nobody running a command
+   loses GitHub access when the token expires. The broker refuses, the refusal is
+   logged, and the rest of the instance keeps working.
+4. **`down`**: the keeper exits, and the token is gone from the only place it was.
+   It stays valid at GitHub until its eight hours are up (see **Residual risks**).
+
+### One repository
+
+The plan asks for GitHub access to one repository. The token alone doesn't give
+that in this design, and the page says so plainly:
+
+- **Docs.** `repository_id` exists on the request that first issues a token. The
+  request that refreshes one lists only `client_id`, `client_secret`, `grant_type`
+  and `refresh_token`
+  ([refreshing user access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)).
+- So a token made at `up` from the stored sign-in covers every repository the app is
+  installed on that the owner can reach. **Unverified:** whether a refreshed token
+  keeps a limit set at sign-in. Even if it does, one sign-in serves every project.
+
+What limits an instance to its project's repository is, in order:
+
+1. **The broker's table**, which rewrites nothing and refuses any request for
+   another repository.
+2. **Where the app is installed.** The owner installs it on chosen repositories, not
+   on a whole account.
+3. **The app's permissions**, which are the short list above on every repository.
+
+A stricter choice exists: a device-code sign-in at every `up`, limited to the one
+repository, with no stored sign-in at all. It costs typing a code for each instance.
+Step 1.5 offers it as a setting if the test of a refreshed token shows no limit
+survives.
+
+### What the broker offers
+
+The broker's GitHub endpoint is a table of named actions, not a tunnel. A request
+that matches no row is refused and logged. Every row is limited to the project's
+repository, whatever the request says.
+
+| Action | Request | Default policy |
+|---|---|---|
+| `github.clone` | Git fetch over HTTPS (`info/refs`, `git-upload-pack`) | Allow |
+| `github.push` | Git push of the instance's own branch, through the quarantine repo (3.8) | Allow |
+| `github.pr.read` | `GET` on pull requests, their reviews and comments | Allow |
+| `github.pr.open` | `POST /repos/{owner}/{repo}/pulls` | Ask |
+| `github.issue.read` | `GET` on issues and their comments | Allow |
+| `github.ci.read` | `GET` on Actions runs, jobs and logs, and on check runs | Allow |
+| `github.issue.file` | `POST /repos/{owner}/{repo}/issues` | Ask (5.3, after V1) |
+| Anything else, merging included | | Refuse |
+
+Step 3.1 writes these names into the policy file's schema, and 3.3 builds the table.
+Responses are untrusted content like any other the agent reads: an issue's text can
+carry instructions (`docs/threat-model.md`).
+
+### How the agent calls them
+
+**Tested: `gh` works through a broker on a Unix socket.** With `http_unix_socket` set
+in its config, `gh` 2.105.0 sent every request to the socket as plain HTTP, with
+`Host: api.github.com` and its token in `Authorization`. The broker dropped that
+header and forwarded the request, and `gh api repos/<owner>/<repo>`, `gh run list` and
+a check-runs query returned real results. So the instance's `gh` can hold a
+placeholder token, and the broker supplies the real one.
+
+Three things the trial showed that the design has to respect:
+
+- **`gh pr` and `gh issue` use GraphQL.** `gh pr list` and `gh issue view` each sent
+  `POST /graphql`. A GraphQL request names its action in its body, in a query
+  language, so the route table above can't read it. **In V1 the broker refuses
+  `/graphql`.** The agent uses `gh api` with REST paths, `gh run`, and two small
+  Keelson commands for what `gh` only does through GraphQL: opening a PR and reading
+  one. Step 3.3 may add a reader for GraphQL queries if the event log shows the
+  refusals cost much.
+- **`gh` wants a token to be set**, even one the broker ignores. The trial set a
+  placeholder. Not tried: `gh` with none.
+- **A socket's path is limited to about 100 characters.** A longer one failed with
+  "invalid argument". The socket lives at a short, fixed path in the instance.
+
+**Tested: a custom host is not a route.** With `GH_HOST` set to the broker's address,
+`gh` asked for `https://<host>/api/v3/...` and failed against a plain HTTP listener.
+**Docs:** `gh`'s source builds `https://` for every host except the literal
+`github.localhost`
+([host.go](https://github.com/cli/cli/blob/trunk/internal/ghinstance/host.go)).
+
+**Tested: Git works through a broker on a TCP port.** With
+`url.<broker>.insteadOf` set to `https://github.com/`, `git ls-remote` of a public
+repository went to the broker as `GET /<owner>/<repo>/info/refs` and
+`POST .../git-upload-pack`, and returned the real head commit. **Docs:** "Any URL
+that starts with this value will be rewritten to start, instead, with <base>"
+([git-config](https://git-scm.com/docs/git-config)). Git has no setting for a Unix
+socket in its documentation, so Git uses the keeper's TCP address and `gh` uses a
+socket. Not tried: a push, which goes to the quarantine repo and not to this endpoint
+(3.8).
+
+**Docs: the GitHub MCP server is not offered in V1.** It takes a personal token in
+its environment and "HTTPS is required and enforced: non-HTTPS hosts are refused ...
+(the only exception is a loopback host such as `http://localhost`)"
+([github-mcp-server](https://github.com/github/github-mcp-server)). It could reach
+the broker only through a relay on the instance's loopback address, and its tools go
+well past the table above. The hosted server is a different host entirely, with its
+own sign-in. So the manifest's `github` entry under `agent.mcp` means Keelson's own
+small set of tools, backed by the table. **Unverified:** whether the upstream server
+would work through a loopback relay; nothing in V1 depends on it.
+
+**The project's repository** is an `https://github.com/<owner>/<repo>` URL in V1.
+Step 1.5 narrows the manifest's `project.repo` to that form, through the
+`contract-change` skill. Other hosts and SSH URLs have no broker endpoint.
+
+## 2. The model
+
+### The credential
+
+An Anthropic API key (plan D18). The provider doesn't let a program make one:
+"You create API keys in the Claude Console. The Admin API can only read, rename, and
+change the status of existing keys"
+([Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api)). So Keelson
+can't issue a key per instance. The owner creates one, and the broker is what keeps
+it out of the instance.
+
+**Recommended setup, docs:** a workspace made for Keelson, with its own key and a
+monthly limit. "A key scoped to a workspace can only access resources within that
+workspace", and "Spend limits: Cap monthly spending for a workspace"
+([workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces)). That
+limit is the provider's, and it holds even if Keelson's own spending limit (3.7)
+fails.
+
+**Keelson never stores the key.** The owner names a command that prints it, or an
+environment variable that holds it, and the CLI reads it at `up` and whenever it
+unlocks a keeper. Step 1.5 defines the setting. It belongs to the owner's own
+configuration, not the manifest.
+
+### How Claude Code reaches the broker
+
+**Tested.** With `ANTHROPIC_BASE_URL` set to a plain HTTP address with a path prefix,
+and `ANTHROPIC_API_KEY` set to a placeholder, Claude Code 2.1.332 sent
+`POST <base>/v1/messages?beta=true` with the placeholder in `x-api-key`. The broker
+replaces that header. Plain HTTP was accepted for a loopback address. **Unverified:**
+that it is accepted for the keeper's name on the instance's network; 1.5 tests it
+first, and the fallback is a relay on the instance's loopback address.
+
+**Tested, and the reason the instance must hold no sign-in.** With no API key set,
+the same command sent the machine's Claude subscription sign-in, as
+`Authorization: Bearer`, to the address in `ANTHROPIC_BASE_URL`. Claude Code sends
+whatever credential it has to wherever that variable points. In an instance there is
+no sign-in to send: the image contains none, and 1.5's test checks that a request
+from the instance carries the placeholder and nothing else.
+
+**Tested.** A `401` from the broker was retried: eleven requests in about three
+minutes before a headless run gave up with "Failed to authenticate". A refusal that
+should stop the agent quickly needs a different answer than `401`. Step 3.3 picks it
+and tests how long Claude Code takes to stop.
+
+**Docs** ([gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)):
+the paths are "`/v1/messages`, `/v1/messages/count_tokens` (optional)", with the
+`anthropic-beta` and `anthropic-version` headers passed on. A gateway may reject the
+`HEAD /api/hello` probe. The broker forwards those two paths and nothing else (3.3).
+
+### Usage
+
+**Docs.** Each response carries `usage` with `input_tokens`, `output_tokens`,
+`cache_creation_input_tokens` and `cache_read_input_tokens`, and "Total input tokens
+in a request is the summation of `input_tokens`, `cache_creation_input_tokens`, and
+`cache_read_input_tokens`"
+([messages](https://platform.claude.com/docs/en/api/messages/create)). In a stream,
+`message_start` carries the first figures and `message_delta` the rest, and "The
+token counts shown in the `usage` field of the `message_delta` event are
+*cumulative*" ([streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)).
+So the broker reads the last `message_delta` of a stream and doesn't add the events
+up. These map onto the event log's `usage` fields with `source: "broker"`
+(`docs/event-log.md`). Step 3.7 builds it.
+
+## 3. The registry
+
+The instance never needs a registry credential. Images are pulled by the backend, on
+the host, before the instance exists.
+
+| Where | How | Evidence |
+|---|---|---|
+| A laptop | The container tool's own sign-in (`docker login`). Keelson asks the backend to pull and never reads the credential | Design |
+| CI | For GitHub's registry, the workflow's `GITHUB_TOKEN`. For Amazon's, a role assumed through OIDC: "You won't need to duplicate your cloud credentials as long-lived GitHub secrets" ([OpenID Connect](https://docs.github.com/en/actions/concepts/security/openid-connect)) | Docs |
+| A cloud host | Amazon's registry, through the host's role. A token "is valid for 12 hours", and a pull-only policy exists ([registry authentication](https://docs.aws.amazon.com/AmazonECR/latest/userguide/registry_auth.html)) | Docs |
+
+**Docs: GitHub's registry accepts only the oldest kind of token outside CI.** "GitHub
+Packages only supports authentication using a personal access token (classic)"
+([container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)).
+Neither the app token above nor a fine-grained token can pull from it. On a laptop
+that is the owner's own `docker login` and stays outside Keelson. A cloud host would
+have to store such a token, so the AWS backend uses Amazon's registry (8.2).
+
+## What this changes
+
+The plan's steps now say these.
+
+- **1.2 Image build.** Pushing and pulling use the host's registry sign-in. Keelson
+  takes no registry credential.
+- **1.5 Broker.** `keelson login` and the owner's credential store; the model key
+  from a command or variable; the broker limited to the project's repository; the
+  instance's placeholders. Tests: no secret readable in the instance; a request from the
+  instance carries only the placeholder; plain HTTP to the keeper works, or the
+  relay is used. It narrows `project.repo`.
+- **3.1 Policy file.** The action names in the table are the policy's vocabulary for
+  GitHub.
+- **3.3 Enforcement.** The GitHub route table, `/graphql` refused, the two model
+  paths, and an answer to a refused model request that stops Claude Code quickly.
+- **3.8 Ship.** The app has no Workflows permission, and a test shows GitHub refuses
+  a push that changes a workflow file even when Keelson's own check is turned off.
+- **7.5 Credentials per user.** Each member signs in as themselves, so each
+  instance's token is its owner's.
+- **8.2 Thin host image**, **8.5 Broker on AWS.** Images come from Amazon's
+  registry through the host's role. The owner's CLI still supplies and renews the
+  GitHub token and the model key.
+
+## Residual risks
+
+Accepted for V1, and listed in `docs/threat-model.md`.
+
+- **The model key is long-lived.** The provider offers nothing shorter. It sits in
+  the keeper's memory while an instance runs. The workspace's spend limit bounds what
+  a stolen key can cost.
+- **A GitHub token outlives `down` by up to eight hours.** Revoking a user access
+  token through the API needs the app's client secret, which Keelson doesn't have.
+  The token never entered the instance.
+- **The GitHub token reaches more than one repository.** It covers each repository
+  the app is installed on. A broker bug that let a request through for another
+  repository would have a credential that works there. See **One repository**.
+- **An owner who can use Docker can read a keeper's memory.** The owner is trusted
+  (`docs/threat-model.md`), and they are the owner's own credentials.
+
+## Still unverified
+
+| What | Tested in |
+|---|---|
+| A refreshed token keeps a one-repository limit set at sign-in (the refresh request has no such parameter) | 1.5 |
+| A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
+| `gh` with no token set at all | 1.5 |
+| Plain HTTP to the keeper's name is accepted by Claude Code, and by Git | 1.5 |
+| A socket shared between the keeper and the agent's container works on Docker Desktop | 1.5 |
+| Which answer to a refused model request stops Claude Code quickly | 3.3 |
+| The upstream GitHub MCP server through a loopback relay | Not needed in V1 |
+| A GitHub App token against GitHub's registry (the docs name only the classic token) | Not needed in V1 |
+
+None blocks Phase 1.
+
+## Left for the owner
+
+- **Who registers the GitHub App.** Each team can register its own, or Keelson can
+  publish one that anyone installs. A team's own app keeps the permissions under its
+  control and depends on nobody else. Needed before 1.5.
+- **The terms question in plan D18** is still open, and still due before 1.5.
+
+## How the trials were run
+
+A throwaway broker, about fifty lines of Node, listened on a Unix socket and a TCP
+port. It logged each request with credentials cut to a few characters, removed the
+`Authorization` header, and forwarded GitHub paths over HTTPS with no credential to
+a public repository. Paths for the model were answered with a `401` and never
+forwarded. `gh` ran with its own empty config directory and a placeholder token, Git
+with no credential helper, and Claude Code in a scratch repository with only project
+settings loaded.
+
+What the trials don't show: anything with a real credential, a push, a container, or
+a second machine. Requests without a credential to GitHub's GraphQL endpoint are
+refused by GitHub, so the trial shows that `gh pr list` reached the broker, not that
+it would have worked.
+
+One trial did something unplanned. The run with no API key was meant to show Claude
+Code refusing to start. It sent the machine's own subscription sign-in to the local
+broker instead. That request stayed on the loopback address, the broker logged only
+a short prefix and the length, and the log was deleted afterwards. It is the second
+tested finding under **The model**.
