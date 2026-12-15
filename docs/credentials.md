@@ -347,9 +347,16 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 - **The model key is long-lived.** The provider offers nothing shorter. It sits in
   the keeper's memory while an instance runs. The workspace's spend limit bounds what
   a stolen key can cost.
-- **A GitHub token outlives `down` by up to eight hours.** Revoking a user access
-  token through the API needs the app's client secret, which Keelson doesn't have.
-  The token never entered the instance.
+- **A GitHub token outlives `down` by up to eight hours.** Keelson doesn't revoke it
+  at `down`. The app's own revocation endpoint needs its client secret, which
+  Keelson doesn't have. GitHub's endpoint for revoking credentials (`POST
+  /credentials/revoke`) needs no secret and accepts both a GitHub App's user tokens
+  (`ghu_`) and its refresh tokens (`ghr_`), but it is "intended to revoke
+  credentials the caller does not own", "Credential owners will be notified of the
+  revocation", and it allows 60 requests an hour
+  ([revoke](https://docs.github.com/en/rest/credentials/revoke)). An email at every
+  `down` would teach owners to ignore it, so that endpoint is kept for a token that
+  may have leaked. The token never entered the instance.
 - **The model key falls short of `CLAUDE.md`'s rule 4 as written.** The rule says a
   credential is issued for each instance, scoped to it, and expires with it. The
   GitHub token is issued and scoped per instance, and expires up to eight hours

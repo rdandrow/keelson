@@ -173,8 +173,10 @@ Accepted for V1.
 - **A renewed GitHub token may reach every repository its app is installed on.**
   Unverified until 1.5 (`docs/credentials.md`). The broker limits an instance to
   one either way. Install the app on chosen repositories only.
-- **A GitHub token outlives `down` by up to eight hours.** Keelson can't revoke it
-  without a secret it doesn't hold. The token never enters the instance.
+- **A GitHub token outlives `down` by up to eight hours.** Keelson doesn't revoke it
+  at `down`: the one route without the app's secret is GitHub's endpoint for leaked
+  credentials, which emails the owner each time (`docs/credentials.md`). The token
+  never enters the instance.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept
   for its owner only, and a secret the agent read is in it.

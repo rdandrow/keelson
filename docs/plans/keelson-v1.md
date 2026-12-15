@@ -251,8 +251,8 @@ question that blocks Phase 1.
     owner only. A test copies a session into a new instance and resumes it.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
   to a broker outside the instance at `up`, limited to the instance there, and gone
-  from the broker at `down`. (0.7 found that GitHub issues one per instance but Keelson can't
-  revoke it, and the model provider issues none per instance; `docs/credentials.md`, **Residual risks**.)
+  from the broker at `down`. (0.7 found that GitHub issues one per instance but Keelson doesn't
+  revoke it at `down`, and the model provider issues none per instance; `docs/credentials.md`, **Residual risks**.)
   A test reads everything the agent can read inside the instance and finds no
   secret.
   From 0.7 and 0.6 (`docs/credentials.md`):
