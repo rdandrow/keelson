@@ -1,6 +1,8 @@
 # Plan: Keelson v1
 
-Status: **Phase 0 done; Phase 1 next**. Created 2026-12-05. Revised 2026-12-08 after an
+Status: **Phase 0's steps done; Phase 1 next.** Phase 0's exit check isn't met yet:
+two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
+terms question), though not 1.1 to 1.4. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
 end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
 it. Build it with `kit-dev:work-step` (once the kit is enabled here in step 0.5), one
