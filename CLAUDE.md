@@ -17,8 +17,11 @@ current source of work.
 - `schemas/`: the JSON Schemas those two pages describe, one file per schema version.
   A field changes in the schema and its page in the same commit; tests in `src/` fail
   when they disagree.
-- `docs/threat-model.md`: what the trust layer defends against, and which phase
+- `docs/threat-model.md`: what the trust layer defends against, and which plan step
   delivers each defence.
+- `docs/runtime-claude-code.md`: what Claude Code was checked to do (hooks, settings,
+  limits, usage, memory), each answer marked tested, docs or unverified, for one named
+  version. Re-run its trials when the pinned version changes.
 - `src/`: TypeScript, run directly by Node 26 (`.nvmrc`), which strips the types.
   `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
@@ -27,7 +30,8 @@ current source of work.
   `kit-testing`, and makes Claude Code ask before the usual commands that push, change
   a PR or run a workflow.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
-  to a published format. The plan names the next ones at the steps that add them.
+  to a published format, and `design-step` a step whose output is a design page. The
+  plan names the next ones at the steps that add them.
 - `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
   kit's skills. Update it in the PR that changes one of them.
@@ -36,6 +40,8 @@ current source of work.
   and the tests. A missing tool is a warning locally and an error in CI.
 - `scripts/scan-terms.sh`: the private-name scan, reading the gitignored
   `.forbidden-terms`. It fails closed. Its cases are in `scripts/scan-terms.test.ts`.
+- `scripts/doc-steps.test.ts`: fails when a design page names a plan step the plan
+  doesn't have, or a threat has no step that addresses it.
 - `scripts/hooks/pre-push`, installed by `scripts/install-hooks.sh`: scans every
   commit the target remote doesn't have yet (message, author, file names, added
   lines), then runs `check.sh` on each pushed tip. `scripts/pre-push.test.ts` tests

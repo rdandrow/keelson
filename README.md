@@ -7,7 +7,8 @@ finished project.**
 the structure underneath your agents.* Pronounced "KEL-sun".
 
 > Status: **planning**. No instances run yet. What exists so far: the
-> [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), the
+> [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a record
+> of [what Claude Code was checked to do](docs/runtime-claude-code.md), the
 > [manifest spec](docs/manifest.md) with a command that checks a manifest against it,
 > the [event log schema](docs/event-log.md), and the checks and tests that guard this
 > repo.

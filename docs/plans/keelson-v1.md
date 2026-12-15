@@ -109,14 +109,12 @@ goals. Steps after V1 are marked *(after V1)*.
   defaults, and which step reads it. Add a JSON Schema and `keelson validate`. The
   manifest names the Keelson version it needs, and Keelson refuses a manifest it's
   too old or too new for.
-- [ ] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
+- [x] **0.3 Threat model v0.** Fill in `docs/threat-model.md` and map each threat to
   the step that addresses it.
 
-  **Local skill to add with the first of 0.3, 0.6, 0.7 and 0.8: `design-step`.** How a
-  design-document step is done here: check each mechanism against the provider's
-  current docs or source, mark what couldn't be confirmed "unverified", bring the owner
-  a recommendation for each open decision, and record the answer in §6. Write it from
-  what the first of these steps actually took, and use it for the rest.
+  **Local skill for 0.3, 0.6, 0.7 and 0.8: `design-step`**
+  (`.claude/skills/design-step/`), written from what 0.3 and 0.8 took. Steps 0.6 and
+  0.7 use it.
 - [x] **0.4 Event log schema v0.** One JSON object per line. Common fields are `ts`,
   `instance`, `owner`, `type` and `reason`. Types include `tool_call`, `gate`,
   `approval`, `usage`, `model_choice`, `lifecycle` and `outcome`. Version the schema
@@ -150,7 +148,7 @@ goals. Steps after V1 are marked *(after V1)*.
 
   Check each mechanism against the provider's current docs and record the result in
   `docs/credentials.md`, with anything not confirmed marked "unverified".
-- [ ] **0.8 Runtime checks against Claude Code.** Confirm against its docs or source,
+- [x] **0.8 Runtime checks against Claude Code.** Confirm against its docs or source,
   and record in `docs/runtime-claude-code.md`:
   - whether `PreToolUse` hooks run in prompt-free mode, for sub-agents and for MCP
     tools
@@ -163,7 +161,9 @@ goals. Steps after V1 are marked *(after V1)*.
   - how memory and preferences are loaded into a session
 
   Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.7 and 4.1 depend on these answers. A "no"
-  changes those steps before they start.
+  changes those steps before they start. The answers changed all eight
+  (`docs/runtime-claude-code.md`, **What this changes**), and each now says how.
+  Steps 3.3, 3.4, 3.6 and 7.2 each gained a test for something 0.8 left unverified.
 
 **Exit:** the manifest validates, and the three design documents exist with no open
 question that blocks Phase 1.
@@ -179,6 +179,11 @@ question that blocks Phase 1.
   commit, the Keelson version, and the built image's digest per architecture. Images
   are built for amd64 and arm64 and can be pushed to the manifest's `image.registry`,
   which must be private, because the images contain Claude Code (D19).
+  Claude Code is installed at an exact version and checked against its publisher's
+  signed checksum list. Every update path is off (`DISABLE_UPDATES`, which also stops
+  a manual update; `DISABLE_AUTOUPDATER` doesn't), and so is its non-essential
+  traffic. Prompt-free mode is disabled in the image's managed settings
+  (`permissions.disableBypassPermissionsMode`) until 3.7.
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
@@ -206,10 +211,21 @@ question that blocks Phase 1.
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
   history is kept in the state store, so a session resumes after a detach or a stop.
   Until Phase 3 a headless run has nobody to answer a permission prompt, so it may
-  use only tools that can't reach outside the instance (the list is confirmed in
-  0.8), and any other call is refused, not left waiting. A headless run stops at the
+  use only tools that can't reach outside the instance, and any other call is
+  refused, not left waiting. 0.8 found no published list to confirm, so this step
+  names the tools: the file tools, and the shell only if a test here shows its
+  built-in read-only commands can't reach the network. A headless run stops at the
   manifest's `limits.run.max_turns` or `limits.run.max_time`, and its session can be
-  resumed.
+  resumed. From 0.8:
+  - Claude Code limits turns but not time, so Keelson stops a run at `max_time`
+    itself.
+  - A run that can't ask is started so that a call needing approval is refused at
+    once. Claude Code's built-in list of calls that need no approval isn't published
+    and includes some web fetches.
+  - Every launch passes its flags again, because a resumed session doesn't keep them.
+    One process writes to a session at a time.
+  - Session history holds everything the agent read, unredacted. It is stored for the
+    owner only. A test copies a session into a new instance and resumes it.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are issued
   at `up`, scoped to the instance, kept in a broker outside it and revoked at `down`.
   A test reads everything the agent can read inside the instance and finds no
@@ -218,8 +234,17 @@ question that blocks Phase 1.
   to the state store by a process the agent can't write to, so the agent can't edit
   or delete its own log. The redaction rules from 0.4 run before each line is
   written, and a test plants a secret in a tool call and shows it isn't logged.
+  A usage figure that comes from Claude Code's telemetry is logged per request with
+  `source: "runtime"`: it is the agent's word, made inside the instance. A test shows
+  the telemetry export still works with non-essential traffic off (1.2). A headless
+  run's total isn't a `usage` event. Usage is never read from Claude Code's session
+  files, whose format isn't stable.
 - [ ] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
+  `/context` in a headless run gives the breakdown without a model request, but
+  isn't documented for that use; the Agent SDK's `getContextUsage()` is. Put the
+  choice behind one function, test it against the pinned version, and say which
+  figure is shown (it differs from the first request's input tokens).
 - [ ] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
   changes and unpushed commits are saved to the state store. `keelson up --resume
   <instance>` restores them into a new instance. A test kills an instance mid-edit
@@ -273,6 +298,13 @@ owner opens the preview URL.
   reason. The hook fails closed. Set a latency budget for the hook, since it runs on
   every tool call, and measure it in CI (D7).
 
+  Claude Code runs the call when a hook crashes, times out or exits with an unknown
+  code (0.8). So the hook is registered with `onFailure: "block"` and a short timeout,
+  one code path produces every answer and ends in a refusal when anything is
+  unexpected, and it prints nothing but its answer: malformed output with exit code 0
+  passes even with `onFailure`. A gate case covers each of those failures, and an
+  unknown exit code and a thrown error with `onFailure`, which 0.8 didn't try.
+
   **Local skill to add in this step: `gate-eval`.** How a gate case is written: the
   action is refused, the refusal is in the event log with its reason, the case fails
   closed when the policy can't be read, and the case is shown to fail when the gate is
@@ -280,6 +312,14 @@ owner opens the preview URL.
 - [ ] **3.2 The agent can't change its own guardrails.** Settings, hooks, the policy
   and the event log are outside what the agent's user can write. Tests try to edit
   each one from inside the instance and fail.
+  Claude Code re-reads project and user settings while a session runs, and in a trial
+  one edit removed a hook set there (0.8). So the gate hook and the deny rules live in
+  Claude Code's managed settings file, owned by root, with only managed hooks allowed.
+  Tests also show the gate survives an edit to every other settings file, and a second
+  `claude` process started with `--bare`, `--safe-mode`, `--settings` or
+  `--setting-sources`, or with `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` set; where
+  one of those does drop the hook, that the process gets nowhere without the broker.
+  These tests run in a container as the agent's user, which 0.8's trials didn't.
 - [ ] **3.3 Enforce at the boundary.** The hook sees a command, not what a script
   does, so the broker (1.5) applies the same policy to every outward request before
   it adds a credential. A script that calls an outside API directly is refused
@@ -288,14 +328,17 @@ owner opens the preview URL.
   its own endpoints (D17); every other host is limited by 3.4. On the model endpoint it
   forwards only the API paths Claude Code needs, and refuses tools that run on the
   provider's side and contact other hosts (web fetch, remote MCP servers) unless the
-  policy allows them. Otherwise they'd be a way around the egress allowlist.
+  policy allows them. Otherwise they'd be a way around the egress allowlist. A test
+  records whether such a tool passes through the gate hook at all (unverified in 0.8).
 - [ ] **3.4 Network egress allowlist** for each instance, by domain, set from the
   manifest. Traffic leaves only through the proxy: direct connections by IP address
   and unlisted DNS lookups fail. The proxy resolves each name itself, refuses private,
   loopback and cloud metadata addresses, and connects to the address it checked. The
   model endpoint and any service the broker holds a credential for, such as GitHub, are
   reached only through the broker and can't be on the allowlist. A test stops the host
-  process and shows that nothing outside the instance can be reached.
+  process and shows that nothing outside the instance can be reached. Another runs
+  Claude Code with the broker as its only route and records which hosts it still
+  asks for (unverified in 0.8).
 - [ ] **3.5 Approvals.** An "ask" decision goes into a queue. The owner sees it in
   the attached session and in `keelson approvals`, and answers with `keelson approve`
   or `keelson deny`. The agent waits on that one action. An unanswered request
@@ -305,7 +348,8 @@ owner opens the preview URL.
   instance: the attached session shows the request, but nothing the agent can write to
   can answer it. Every request and answer is logged.
 - [ ] **3.6 Container hardening.** The agent runs as an unprivileged user with
-  capabilities dropped, no access to the Docker socket and resource limits. Record
+  capabilities dropped, no access to the Docker socket and resource limits. A test
+  shows Claude Code refuses prompt-free mode as root (docs only in 0.8). Record
   in the threat model what prompt-free mode is allowed to do on Docker and what
   waits for a VM.
 - [ ] **3.7 Work without prompts, but only inside the gate.** First add a spending limit:
@@ -314,6 +358,9 @@ owner opens the preview URL.
   sessions too, which Claude Code's own limits don't. Prices come from a versioned table
   in configuration. A model with no price is refused, and so is prompt-free mode without
   a `pause_usd`. Requests already in flight can go slightly past the limit.
+  Claude Code's own `--max-budget-usd` works only in headless runs and is checked
+  after each response against its own estimate (0.8); it is a second limit there, not
+  this one.
 
   Prompt-free mode starts only when the gate, the broker, the egress allowlist, the
   spending limit, the checks from 3.2 and the hardening from 3.6 are all active, and
@@ -355,7 +402,11 @@ the event log shows (D8). V1's scope stays as §2 defines it.
 - [ ] **4.1 User store** in the state store, keyed by owner and project, with three
   kinds kept apart: preferences (structured), learned memory (one user) and project
   knowledge (lives in the project's repo). Document the format and how each kind
-  reaches the runtime (0.8).
+  reaches the runtime (0.8). Reviewed memory reaches a session by a route the agent's
+  user can't write (managed instructions or a managed `SessionStart` hook). Claude
+  Code's auto memory directory is where new, unreviewed memory appears, and 4.2
+  collects it from there as pending. Decide here whether it starts empty in each
+  instance.
 - [ ] **4.2 Load at `up`, save as you go.** Memory written during a session is
   checkpointed to the store at intervals and at `down`, so a crash loses at most one
   interval. New entries are pending until the owner accepts them in `keelson memory
@@ -417,7 +468,8 @@ why.
 - [ ] **7.2 Shared store and registry.** A remote implementation of the state store
   interface, and images built once in CI, pushed to a private registry (D19), and
   pulled by digest by every member. Nobody's instance runs an image built on their own
-  machine.
+  machine. In the shared store, a member's session history, saved work and memory are
+  readable by that member only, and a test tries to read another member's.
 - [ ] **7.3 Layering with a floor.** Team baseline, then user, then project, then
   instance. Later layers can make rules stricter but can never loosen a team
   guardrail. Tests prove this.
@@ -561,6 +613,8 @@ step, check that real use still calls for it.
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 | 0.5 | #5 | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
 | 0.2 | #6 | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
+| 0.8 | #8 | 2026-12-14 | `docs/runtime-claude-code.md`: each answer marked tested (22 headless runs of 2.1.332), docs, help or unverified. Hooks run in prompt-free mode, for sub-agents and MCP tools, but a failing hook lets the call through, and settings outside the managed file are re-read mid-session. No time limit on a run. Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.3, 3.4, 3.6, 3.7 and 4.1 changed |
+| 0.3 | #8 | 2026-12-14 | `docs/threat-model.md` v0: assumptions, which layer carries the weight (broker and proxy, not the hook), 28 threats each mapped to a step, what stands in before Phase 3, residual risks. A test fails when it names a step the plan doesn't have. Step 7.2 changed (session history readable by its owner only) |
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 
 ## 8. Revision notes
