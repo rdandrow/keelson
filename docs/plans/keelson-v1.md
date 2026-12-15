@@ -89,7 +89,7 @@ goals. Steps after V1 are marked *(after V1)*.
 - **Credentials stay outside the instance** (D13). A broker next to the instance adds
   them to approved requests. The agent never holds a long-lived secret.
 - **No laptop assumptions in core.** No host mounts into the agent's container (the
-  local state store's directory is mounted into the keeper only; 0.6), no credentials
+  local state store mounts one instance's directories into its keeper only; 0.6), no credentials
   read from the developer's keychain into the instance, no fixed `localhost` ports.
 - **Claude Code's own permission prompts stay on until Phase 3.** Prompt-free mode
   doesn't exist before the gate does.
@@ -204,7 +204,7 @@ question that blocks Phase 1.
   - `up` fetches the base branch, creates a work branch, and re-runs setup when a
     file the manifest lists in `image.setup_inputs` changed since the image was
     built.
-  - `up` makes the instance as a group (0.6): a private network, the keeper, then the
+  - `up` makes the instance as a group (0.6): two private networks, the keeper, then the
     agent's container. A test kills the keeper and shows it comes back `locked`, with
     the broker refusing, until the owner's next command hands its credentials back.
     Tests also restart Docker (the instance is then `stopped` and resumes with
@@ -217,6 +217,12 @@ question that blocks Phase 1.
     A test edits each one on the work branch and shows the next `up` ignores the edit.
   - A failed `up` removes whatever it created.
   - The manifest's `limits.cpu` and `limits.memory` are applied.
+  From 0.6 and 0.7: `up` signs the owner in through one function. Until 1.5 adds the
+  real one, this step and 1.4 use the tests' fake, which returns a fixed owner and no
+  GitHub token; a released build has no setting for it. A test abandons a sign-in
+  and shows `up` removes what it made. Commands on an instance need that instance's
+  stored sign-in; commands on local data alone use the owner recorded at the last
+  sign-in.
 
   **Local skill to add in this step: `instance-trial`.** How to trial a behavior change
   against a real instance (`CLAUDE.md`, **Before opening a PR**, step 3): bring one up
@@ -245,8 +251,8 @@ question that blocks Phase 1.
     owner only. A test copies a session into a new instance and resumes it.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
   to a broker outside the instance at `up`, limited to the instance there, and gone
-  from the broker at `down`. (0.7 found that neither provider lets Keelson issue or
-  revoke one per instance; `docs/credentials.md`, **Residual risks**.)
+  from the broker at `down`. (0.7 found that GitHub issues one per instance but Keelson can't
+  revoke it, and the model provider issues none per instance; `docs/credentials.md`, **Residual risks**.)
   A test reads everything the agent can read inside the instance and finds no
   secret.
   From 0.7 and 0.6 (`docs/credentials.md`):
@@ -266,7 +272,7 @@ question that blocks Phase 1.
     instance's loopback address is used; `gh` reaches the broker through a socket at
     a short path; a request for any repository but the project's is refused by the broker, and by
     GitHub when the broker is bypassed in the test; two sign-ins by one owner both
-    stay valid; a refreshed token keeps its one-repository limit.
+    stay valid, and a test records whether an eleventh ends an earlier one; a refreshed token keeps its one-repository limit.
   - `project.repo` is narrowed to an `https://github.com/<owner>/<repo>` URL, through
     the `contract-change` skill.
   - Needed first from the owner: who registers the GitHub App, and D18's terms
@@ -280,9 +286,10 @@ question that blocks Phase 1.
   the telemetry export still works with non-essential traffic off (1.2). A headless
   run's total isn't a `usage` event. Usage is never read from Claude Code's session
   files, whose format isn't stable.
-  The writer runs in the keeper (0.6). For the local store, the owner's directory is
-  mounted into the keeper and never into the agent's container; a test shows that
-  works on Docker Desktop.
+  The writer runs in the keeper (0.6). For the local store, this instance's own
+  directories and the owner's reviewed memory (read-only) are mounted into the
+  keeper, and nothing into the agent's container. Tests show the mount works on
+  Docker Desktop, and that a keeper can't read another instance's directories.
 - [ ] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
   `/context` in a headless run gives the breakdown without a model request, but
@@ -299,6 +306,8 @@ question that blocks Phase 1.
 - [ ] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
   a scripted session with the model stubbed, and `down`, then checks nothing is left
   behind. It runs on every PR from here on.
+  It runs with the fake sign-in (0.6): CI has no browser, and the sample project
+  clones without a credential.
 - [ ] **1.10 Quickstart and `keelson doctor`.** `doctor` checks Docker, disk, the
   registry and credentials, and says how to fix what's wrong. The README quickstart
   takes a new user from clone to an attached instance of the sample project, building
@@ -318,9 +327,17 @@ with permission prompts on. The spike's findings are folded into
 
 - [ ] **2.1 Manifest `test_env`.** Services (Compose), seed command, readiness check
   and preview port.
+  From 0.6: the backend starts the services as parts of the instance's group, on a
+  second internal network shared with the agent's container only. They have no
+  route to the keeper or outside. This step says which parts of a Compose file it
+  accepts.
 - [ ] **2.2 Preview URL** for each instance, reachable by the agent and by the owner
   and by nobody else. Two instances of one project on one host don't collide on
   ports, names or volumes, and a test runs two at once.
+  From 0.6: the agent's container is on internal networks only, so the URL leads to
+  one port published on the keeper, bound to the loopback address on a laptop, which
+  passes connections to the manifest's preview port. A test reaches it on Linux and
+  on Docker Desktop.
 - [ ] **2.3 Teardown that always runs.** Runs on `down`, on errors and on interrupt.
   It saves work first (1.8), then checks that no containers, volumes or networks are
   left behind.
@@ -427,6 +444,10 @@ owner opens the preview URL.
   Claude Code's own `--max-budget-usd` works only in headless runs and is checked
   after each response against its own estimate (0.8); it is a second limit there, not
   this one.
+  From 0.6 and 0.7: a test wakes a laptop and shows the heartbeat isn't tripped.
+  Usage in a stream is read from `message_start`, with each field the last
+  `message_delta` reports replacing it; a test uses a stream whose last event has
+  output tokens only.
 
   Prompt-free mode starts only when the gate, the broker, the egress allowlist, the
   spending limit, the checks from 3.2 and the hardening from 3.6 are all active, and
@@ -445,7 +466,8 @@ owner opens the preview URL.
   - Only the instance's own branch is forwarded.
   From 0.7: the GitHub App has no Workflows permission. A test turns Keelson's own
   protected-path check off and shows GitHub still refuses a push that changes a
-  workflow file. Another shows the owner's token pushes over HTTPS.
+  workflow file. Another shows the owner's token pushes over HTTPS. This step
+  builds the agent's command that opens a PR, since `gh`'s own uses GraphQL.
 
   An end-to-end test takes the sample project from `up` to an open PR. To act on CI
   failures or review comments, the owner resumes the instance and asks (10.1 automates
@@ -697,8 +719,8 @@ step, check that real use still calls for it.
 | 0.8 | #8 | 2026-12-14 | `docs/runtime-claude-code.md`: each answer marked tested (22 headless runs of 2.1.332), docs, help or unverified. Hooks run in prompt-free mode, for sub-agents and MCP tools, but a failing hook lets the call through, and settings outside the managed file are re-read mid-session. No time limit on a run. Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.3, 3.4, 3.6, 3.7 and 4.1 changed |
 | 0.3 | #8 | 2026-12-14 | `docs/threat-model.md` v0: assumptions, which layer carries the weight (broker and proxy, not the hook), 28 threats each mapped to a step, what stands in before Phase 3, residual risks. A test fails when it names a step the plan doesn't have. Step 7.2 changed (session history readable by its owner only) |
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
-| 0.6 | #9 | 2026-12-14 | `docs/architecture.md`: the backend and state store interfaces, identity from the GitHub login (D14), `list` reads the backend's labels, the fingerprint for 7.4, and one keeper per instance (D20). Nothing run: Docker isn't installed here, so its behavior is from docs and 1.3 tests it. Steps 1.2, 1.3, 1.5, 1.6, 2.4, 3.4, 3.6, 3.7, 6.2 and 9.2 changed |
-| 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.5, 3.1, 3.3, 3.8, 7.5, 8.2 and 8.5 changed |
+| 0.6 | #9 | 2026-12-14 | `docs/architecture.md`: the backend and state store interfaces, identity from the GitHub login (D14), `list` reads the backend's labels, the fingerprint for 7.4, and one keeper per instance (D20). Nothing run: Docker isn't installed here, so its behavior is from docs and 1.3 tests it. Steps 1.2, 1.3, 1.5, 1.6, 1.9, 2.1, 2.2, 2.4, 3.4, 3.6, 3.7, 6.2 and 9.2 changed, and §3's rule on host mounts |
+| 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.3, 1.5, 3.1, 3.3, 3.7, 3.8, 7.5, 8.2 and 8.5 changed |
 
 ## 8. Revision notes
 

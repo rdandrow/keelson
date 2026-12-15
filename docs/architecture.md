@@ -33,14 +33,15 @@ carry no label.
 | The agent's container | In the backend | The instance | The project's image: the checkout, Claude Code, the test environment's client side. No credentials |
 | The keeper | In the backend, beside it | The instance | The broker, the egress proxy, the event log writer, the timers. The instance's credentials, in memory only |
 | The state store | A local directory, later a shared remote store | Outlives every instance | Event logs, memory, saved work, session history |
-| The owner's credential store | On the owner's machine | Outlives every instance | One GitHub refresh token per running instance (`docs/credentials.md`) |
+| The owner's credential store | On the owner's machine | Outlives every instance | One GitHub refresh token for each instance, from `up` until `down`, and who last signed in (`docs/credentials.md`) |
 
 The CLI is the only part with the backend's full powers. The keeper has none: it
 can't create, stop or remove a container.
 
 **What a keeper that is taken over can reach** is what it holds, and that is more
 than one instance's worth (`docs/credentials.md`): the owner's model key, which is
-long-lived; a GitHub token for the project's repository, for up to eight hours; this instance's part of the state store; and the owner's
+long-lived; a GitHub token, for up to eight hours, limited to the project's repository when
+issued (whether a renewed one keeps that limit is unverified; `docs/credentials.md`); this instance's part of the state store; and the owner's
 reviewed memory for the project, to read. It can't reach the backend, another
 owner's data, or another instance's logs, saved work or session history. The keeper
 is therefore hardened like the agent's container (3.6), and the code in it that
@@ -78,8 +79,10 @@ group made for it, and 1.8 adds the part.
 ## The state store interface (seam 6)
 
 Everything that must outlive an instance goes through five calls on keys of the form
-`<owner id>/<project>/<kind>/<name>`. The kinds are `events`, `memory`, `work` and
-`sessions`.
+`<owner id>/<project>/<kind>/<name>`. The kinds are `events`, `memory`, `pending` (memory not
+yet reviewed), `work` and `sessions`. Under every kind but `memory`, a name starts
+with the instance's ID, which is how the store hands a keeper its own instance's
+objects and no other's.
 
 | Call | Does |
 |---|---|
@@ -98,9 +101,10 @@ arrived before it destroys anything.
 
 **How the keeper reaches the store.** A store implementation says how a keeper is
 connected to it, and the CLI puts that in the `spec`. The local directory answers
-with a mount: this instance's own directories for `events`, `work` and `sessions`,
-and the owner's reviewed memory for the project, read-only. Memory the instance
-writes goes into its own directory as pending (4.2). Nothing is mounted into the
+with a mount: this instance's own directories under `events`, `pending`, `work` and
+`sessions`, and the owner's reviewed `memory` for the project, read-only. Memory the
+instance writes goes to `pending` (4.2). A test in 1.6 shows a keeper can't read
+another instance's directories. Nothing is mounted into the
 agent's container. A remote store answers with a URL and a short-lived credential
 limited to the same paths (7.2). Plan §3's rule against host mounts for state is
 reworded to allow exactly this one, since the local store can't work without it. **Unverified:** the mount works on Docker Desktop as it
@@ -116,6 +120,26 @@ sign-in belongs to (`GET /user`) and records two values as labels on the group:
   event log's `owner` field (`docs/event-log.md`).
 - **`owner_id`**, the account's numeric ID. Logins can be renamed and IDs can't, so
   every access check and every state store key uses the ID.
+
+**Commands other than `up`.** The CLI keeps nothing secret between commands, and
+only `up` signs in. So:
+
+- A command on an instance (`attach`, `run`, `down`, unlocking a keeper) needs that
+  instance's refresh token from the owner's credential store. Having it is the proof
+  of being the owner. On a machine without it, the owner signs in again for that
+  instance.
+- A command on local data with no instance (`list --saved`, reviewing memory) uses
+  the owner the CLI recorded at the last sign-in: a login and an ID in its own
+  settings, which is no secret. That is remembered, not proven. It is enough because
+  the local store is files on the owner's own machine, protected by that machine.
+- Anything shared proves it. The remote store and another member's instances check
+  a real sign-in that leads to the same GitHub ID (7.2, 7.6).
+
+**Tests and CI have no browser.** The sign-in is one function, and tests replace it
+with a fake that returns a fixed owner and no GitHub token; the public sample
+project clones without one. A released build has no setting that does this. Steps
+1.3 and 1.4 are built with that fake, before the app exists, and 1.5 adds the real
+sign-in.
 
 The operating system's username is never used (plan §3, seam 1). Keelson needs GitHub
 in V1 for repos and PRs already, so this adds no new service. A project on another
@@ -139,7 +163,7 @@ and labels "are static for the lifetime of the object"
 | Label | Value |
 |---|---|
 | `keelson.instance` | The instance's ID |
-| `keelson.part` | `agent` or `keeper` |
+| `keelson.part` | `agent`, `keeper`, or `service:<name>` |
 | `keelson.owner`, `keelson.owner_id` | As above |
 | `keelson.project` | The manifest's `project.name` |
 | `keelson.created` | When `up` ran, in UTC |
@@ -148,7 +172,8 @@ and labels "are static for the lifetime of the object"
 
 Labels never hold a secret: anyone who can list containers can read them.
 
-A status comes from the parts' states, which the backend reports, and from one
+A status comes from the states of the agent's container and the keeper (a service's
+state is shown beside it and doesn't change the status), which the backend reports, and from one
 question the CLI asks a running keeper through `exec`: whether it holds its
 credentials.
 
@@ -216,23 +241,25 @@ from other networks"
 
 The same page adds: "Communication with the gateway IP address (and thus
 appropriately configured host services) is possible". So an internal network alone
-doesn't keep the agent from a service listening on the host. Step 3.4 must close that
-and test it (`docs/threat-model.md`).
+doesn't keep a container from a service listening on the host, and that goes for
+both networks. Step 3.4 must close it and test it from the agent's container and
+from a service (`docs/threat-model.md`).
 
 Inside the instance, the broker's endpoints are the keeper's name on the first
 network (`docs/credentials.md`). The keeper knows a request came from the agent's
 container because nothing else is on that network. The services are on the second
-only, so they have no route to the broker, the proxy or anything outside: a service
-that needs the internet doesn't get it in V1.
+only, so they have no route to the broker or the proxy, and none outside once 3.4 has
+closed the gateway address: a service that needs the internet doesn't get it in V1.
 
 **The services** are started by the backend from the test environment file in the
 `spec`, as parts of the group, so `destroy` and `list` cover them. Neither the agent
 nor the keeper can start a container. Step 2.1 builds this and says which parts of a
 Compose file it accepts.
 
-**The preview URL** comes in through the keeper. `create` publishes one port of the
-keeper on the host, chosen by the backend and not fixed, and the keeper passes
-connections on it to the manifest's preview port in the agent's container.
+**The preview URL** comes in through the keeper. The `spec` names the manifest's preview port. `create` publishes one port of the
+keeper on the host, chosen by the backend and not fixed, bound to the loopback
+address on a laptop, and the keeper passes connections on it to that port in the
+agent's container. `expose` returns its URL, and refuses any other port.
 **Docs don't say** that a container on an internal network can publish a port, and
 on Docker Desktop the host can't reach a container's address directly, which is why
 the route is the keeper. Step 2.2 builds and tests it, and 8.4 puts a sign-in in
@@ -313,12 +340,15 @@ The plan's steps now say these.
   the keeper.
 - **2.4 Idle timeout.** The keeper asks the supervisor to save and exit, and both
   exit with success so nothing restarts them.
+- **1.9 End-to-end test in CI.** It runs with the fake sign-in.
 - **3.4 Egress.** The proxy runs in the keeper. A test shows the gateway address of
-  the internal network reaches nothing on the host.
+  each internal network reaches nothing on the host, from the agent's container and
+  from a service.
 - **3.6 Hardening.** The supervisor runs as root as the container's first process;
   the agent is an unprivileged user and can't signal it. Neither container gets the
   Docker socket.
-- **3.7 Prompt-free mode.** The heartbeat and the supervisor.
+- **3.7 Prompt-free mode.** The heartbeat and the supervisor, with a test that a
+  laptop waking doesn't trip it.
 - **6.2 Budgets.** A budget across instances is counted from the state store.
 - **7.4 Reproduce it.** The fingerprint's list.
 - **9.2 Install and release.** The keeper image is published with each release.
@@ -336,7 +366,8 @@ The plan's steps now say these.
 | The local store's directory mounts into the keeper on Docker Desktop | 1.6 |
 | Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
-| The internal network's gateway address reaches no host service, on Linux and on Docker Desktop | 3.4 |
+| Each internal network's gateway address reaches no host service, from the agent's container and from a service, on Linux and on Docker Desktop | 3.4 |
+| Killing the keeper from outside still counts as a failure that `on-failure` restarts; if not, the tests crash it from inside | 1.3 |
 | One machine can host the group on AWS, and the interface needs no eighth call | 1.11 |
 
 None of these blocks Phase 1: each is the first test of the step that builds the

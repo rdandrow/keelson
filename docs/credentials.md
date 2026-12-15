@@ -90,7 +90,8 @@ token, that refresh token and the old user access token will no longer work"
 ([refreshing user access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)).
 A second `up` that refreshed a shared sign-in would cut off the first instance. The
 same page's refresh request also has no `repository_id`, so a shared sign-in couldn't
-be limited to one project either.
+be limited to one project either. It does work without a secret: `client_secret` is
+"Required unless the user access token was generated using the device flow".
 
 So each `up` signs in for itself (decided 2026-12-14). What that buys: each
 instance's token is its own, limited to its project's repository, and unaffected by
@@ -111,12 +112,39 @@ owner approves a code in a browser at every `up`.
    instance. A headless run longer than eight hours with nobody running a command
    loses GitHub access when the token expires. The broker refuses, the refusal is
    logged, and the rest of the instance keeps working.
-3. **`down`**: the keeper exits, and the CLI deletes the instance's refresh token.
+3. **`down`, and every other way an instance ends**: the keeper exits, and the CLI
+   deletes the instance's refresh token. That includes a failed `up`, a sweep (8.6),
+   and an instance removed behind Keelson's back: any command that finds a stored
+   token whose instance is gone from the backend deletes it.
    The access token stays valid at GitHub until its eight hours are up (see
    **Residual risks**).
 
+**Limits on signing in. Docs:**
+
+- "When a user submits the verification code on the browser, there is a rate limit
+  of 50 submissions in an hour per application"
+  ([device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#rate-limits-for-the-device-flow)).
+  Everyone using one app shares that, so one app serves about fifty `up`s an hour.
+  It is one more reason for a team to register its own app.
+- For OAuth apps, "There is a limit of ten tokens that are issued per
+  user/application/scope combination", past which GitHub revokes one, and "a rate
+  limit of ten tokens created per hour"
+  ([token expiration](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation)).
+  The page's heading names OAuth apps. **Unverified:** whether it applies to a
+  GitHub App's user tokens. If it does, an owner's eleventh running instance ends
+  the token of one of the first ten, and that instance loses GitHub until its owner
+  signs in for it again. Step 1.5 tests it.
+
+**A second machine** has no refresh token for an instance started elsewhere. The
+owner signs in again there for that instance, which gives that machine its own
+token for the same repository.
+
 The broker's table still refuses any request for another repository. The token's own
-limit is a second check behind it, not the only one.
+limit is a second check behind it. **Unverified:** that a renewed token keeps the
+limit, since the refresh request has no `repository_id`. A keeper that restarts is
+unlocked with a renewed token, so this matters from an instance's first minutes, not
+only after eight hours. Until 1.5's test settles it, install the app on chosen
+repositories only.
 
 ### What the broker offers
 
@@ -281,8 +309,9 @@ The plan's steps now say these.
 
 - **1.2 Image build.** Pushing and pulling use the host's registry sign-in. Keelson
   takes no registry credential.
-- **1.3 CLI lifecycle.** `up` includes a device-code sign-in, so it can't run
-  unattended; a test covers an `up` whose sign-in is abandoned.
+- **1.3 CLI lifecycle.** `up` includes a sign-in, behind one function that tests
+  replace with a fake (`docs/architecture.md`). From 1.5 a real `up` can't run
+  unattended, and a test covers an `up` whose sign-in is abandoned.
 - **1.5 Broker.** The sign-in at `up`, the owner's credential store, and the lock
   around a refresh; the model key
   from a command or variable; the broker limited to the project's repository; the
@@ -313,10 +342,14 @@ Accepted for V1, and listed in `docs/threat-model.md`.
   The token never entered the instance.
 - **The model key falls short of `CLAUDE.md`'s rule 4 as written.** The rule says a
   credential is issued for each instance, scoped to it, and expires with it. The
-  GitHub token now is. The model key can't be: the provider issues none per
+  GitHub token is issued and scoped per instance, and expires up to eight hours
+  after it. The model key can't be any of those: the provider issues none per
   instance. The rule's other half holds in full: nothing is in an image, a manifest,
   a lock file, a log or memory, and nothing enters the instance. Whether to reword
   the rule is the owner's call (**Left for the owner**).
+- **A renewed GitHub token may reach more than one repository.** Unverified either
+  way until 1.5. If it does, a broker bug that let a request through for another
+  repository would have a credential that works there.
 - **An owner who can use Docker can read a keeper's memory.** The owner is trusted
   (`docs/threat-model.md`), and they are the owner's own credentials.
 
@@ -325,7 +358,7 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | What | Tested in |
 |---|---|
 | A refreshed token keeps the one-repository limit set at sign-in (the refresh request has no such parameter) | 1.5 |
-| Two device-code sign-ins by one owner give two tokens that both stay valid (the docs state no limit) | 1.5 |
+| Two device-code sign-ins by one owner give two tokens that both stay valid, and whether an eleventh ends an earlier one (a ten-token limit is documented for OAuth apps) | 1.5 |
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
 | `gh` with no token set at all | 1.5 |
@@ -335,8 +368,8 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | The upstream GitHub MCP server through a loopback relay | Not needed in V1 |
 | A GitHub App token against GitHub's registry (the docs name only the classic token) | Not needed in V1 |
 
-None blocks Phase 1. If a refreshed token loses its limit, an instance older than
-eight hours holds a token for every repository the app is installed on, and the
+None blocks Phase 1. If a renewed token loses its limit, an instance whose token
+has been renewed (after eight hours, or after any keeper restart) holds a token for every repository the app is installed on, and the
 broker's table is what limits it; 1.5 says so in its PR if that is what the test
 shows. If a second sign-in kills the first, one owner can run one instance at a
 time until the design changes, and 1.5 stops and asks.
