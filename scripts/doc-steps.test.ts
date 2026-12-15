@@ -58,7 +58,7 @@ test("every threat names at least one step that addresses it", () => {
     .filter((line) => line.startsWith("| ") && line !== "| Threat | Addressed by |");
   // A count of this test's own, so a row that goes missing is noticed. Change it
   // when a threat is added or removed on purpose.
-  assert.equal(rows.length, 34, "the number of threat rows changed");
+  assert.equal(rows.length, 35, "the number of threat rows changed");
   for (const row of rows) {
     const cells = row.split("|").map((c) => c.trim());
     const [threat, addressedBy] = [cells[1] ?? "", cells[2] ?? ""];

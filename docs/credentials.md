@@ -49,6 +49,10 @@ not one per machine, and the next section says why.
   exchanges the device code accepts `repository_id`, "The ID of a single repository that the user access token
   can access"
   ([generating a user access token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)).
+  The same description goes on: "If the GitHub App or user cannot access the
+  repository, this will be ignored." A wrong ID, or an app not installed on the
+  repository, gives a token with **no** repository limit and no error. So `up`
+  checks the limit after signing in (see **Its life**).
 - It works for Git over HTTPS. "If you want your app to use an installation or user
   access token to authenticate for HTTP-based Git access, you should request the
   "Contents" repository permission"
@@ -101,7 +105,12 @@ owner approves a code in a browser at every `up`.
 ### Its life
 
 1. **`up`**: the device flow, with `repository_id` set to the project's repository.
-   The CLI calls `GET /user` with the new token to learn the owner
+   The CLI then checks that the token reaches the project's repository and no other,
+   since GitHub drops the limit silently when it can't apply it (above). If the
+   check fails or can't be made, `up` stops and removes what it made (`CLAUDE.md`'s
+   rule 2). **Unverified:** how to check it; listing the repositories the token can
+   reach (`GET /user/installations`, then each installation's repositories) is the
+   first thing 1.5 tries. The CLI calls `GET /user` with the new token to learn the owner
    (`docs/architecture.md`), hands the access token to the keeper, and puts the
    refresh token in the owner's credential store under the instance's ID. Step 1.5
    picks the store for each operating system. It is never a file inside a repo.
@@ -315,7 +324,8 @@ The plan's steps now say these.
 - **1.5 Broker.** The sign-in at `up`, the owner's credential store, and the lock
   around a refresh; the model key
   from a command or variable; the broker limited to the project's repository; the
-  instance's placeholders. Tests: no secret readable in the instance; a request from the
+  instance's placeholders. Tests: a token whose repository limit didn't apply stops
+  `up`; no secret readable in the instance; a request from the
   instance carries only the placeholder; plain HTTP to the keeper works, or the
   relay is used. It narrows `project.repo`.
 - **3.1 Policy file.** The action names in the table are the policy's vocabulary for
@@ -360,6 +370,7 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | A refreshed token keeps the one-repository limit set at sign-in (the refresh request has no such parameter) | 1.5 |
 | Two device-code sign-ins by one owner give two tokens that both stay valid, and whether an eleventh ends an earlier one (a ten-token limit is documented for OAuth apps) | 1.5 |
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
+| How the CLI tells that a new token is limited to one repository, since GitHub ignores `repository_id` without an error when it can't apply it | 1.5 |
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
 | `gh` with no token set at all | 1.5 |
 | Plain HTTP to the keeper's name is accepted by Claude Code, and by Git | 1.5 |

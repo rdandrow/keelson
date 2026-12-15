@@ -88,6 +88,7 @@ a gap.
 | The instance reaches a service on the host through the gateway address of either of its networks, which Docker's internal networks leave open | 3.4 tests that nothing on the host answers there, from the agent's container and from a service |
 | Claude Code sends a credential it finds to wherever its base URL points (in a trial it sent a machine's own sign-in) | 1.5 the image holds no sign-in, and a test shows a request carries only a placeholder |
 | A GraphQL request hides a write the broker's route table can't read | 3.3 the broker refuses GraphQL in V1 |
+| GitHub ignores the one-repository limit at sign-in (it does so without an error when the app can't reach the repository), and the token reaches every repository the app is installed on | 1.5 `up` checks the new token's reach and stops when it isn't the project's repository alone |
 | Secret exfiltration | 1.5 credentials kept outside the instance, 3.4 egress, 1.6 redaction, 3.8 secret scan on every pushed commit, 4.2 secret scan on memory |
 | An approved action changes before it runs | 3.5 an approval covers one exact action |
 | Someone other than the owner, including the agent, approves a gated action | 3.5 approvals limited to the owner and named approvers and answered from outside the instance, 7.6 |

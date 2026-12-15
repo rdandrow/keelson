@@ -258,7 +258,9 @@ question that blocks Phase 1.
   From 0.7 and 0.6 (`docs/credentials.md`):
   - The broker runs in the keeper. Each `up` signs the owner in to GitHub by device
     code, limited to the project's repository: one sign-in can't serve two instances,
-    because a refresh kills the token before it. `up` learns the owner from the token
+    because a refresh kills the token before it. GitHub ignores the repository limit
+    without an error when it can't apply it, so `up` checks the new token reaches the
+    project's repository and no other, and stops if it can't tell. `up` learns the owner from the token
     (D14) and sends the keeper its credentials over `exec`'s input: never an
     environment variable, a label or a file. The refresh token is kept per instance
     in the owner's credential store on their machine, chosen here for each operating
