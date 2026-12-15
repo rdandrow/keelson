@@ -1,6 +1,6 @@
 # Plan: Keelson v1
 
-Status: **Phase 0 in progress**. Created 2026-12-05. Revised 2026-12-08 after an
+Status: **Phase 0 done; Phase 1 next**. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
 end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
 it. Build it with `kit-dev:work-step` (once the kit is enabled here in step 0.5), one
@@ -88,7 +88,8 @@ goals. Steps after V1 are marked *(after V1)*.
   owner passes on the host. They are never read from the agent's work branch.
 - **Credentials stay outside the instance** (D13). A broker next to the instance adds
   them to approved requests. The agent never holds a long-lived secret.
-- **No laptop assumptions in core.** No host bind mounts for state, no credentials
+- **No laptop assumptions in core.** No host mounts into the agent's container (the
+  local state store's directory is mounted into the keeper only; 0.6), no credentials
   read from the developer's keychain into the instance, no fixed `localhost` ports.
 - **Claude Code's own permission prompts stay on until Phase 3.** Prompt-free mode
   doesn't exist before the gate does.
@@ -147,6 +148,7 @@ goals. Steps after V1 are marked *(after V1)*.
     endpoint (its `http_unix_socket` setting is one route to try), and do the same for
     the GitHub MCP server. Where they don't, the agent gets a small Keelson command or
     MCP tool.
+
   Done in `docs/credentials.md`. `gh` works through a broker on a Unix socket for REST
   calls; its PR and issue commands use GraphQL, which the broker refuses in V1, so the
   agent gets two small Keelson commands. The GitHub MCP server isn't offered in V1.
@@ -205,8 +207,10 @@ question that blocks Phase 1.
   - `up` makes the instance as a group (0.6): a private network, the keeper, then the
     agent's container. A test kills the keeper and shows it comes back `locked`, with
     the broker refusing, until the owner's next command hands its credentials back.
-    Tests also restart Docker and, on a laptop, sleep and wake it, since 0.6 had only
-    Docker's docs for both.
+    Tests also restart Docker (the instance is then `stopped` and resumes with
+    `up --resume`) and, on a laptop, sleep and wake it, since 0.6 had only Docker's
+    docs for both. `start` and `stop` take a part, so `up` can hand the keeper its
+    credentials before the agent's container starts.
   - `list` shows `running`, `locked`, `unguarded` or `stopped`, and any command that
     finds an agent's container without a running keeper stops it.
   - The manifest and the other files that set an instance's rules are read as §3 says.
@@ -239,15 +243,20 @@ question that blocks Phase 1.
     One process writes to a session at a time.
   - Session history holds everything the agent read, unredacted. It is stored for the
     owner only. A test copies a session into a new instance and resumes it.
-- [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are issued
-  at `up`, scoped to the instance, kept in a broker outside it and revoked at `down`.
+- [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
+  to a broker outside the instance at `up`, limited to the instance there, and gone
+  from the broker at `down`. (0.7 found that neither provider lets Keelson issue or
+  revoke one per instance; `docs/credentials.md`, **Residual risks**.)
   A test reads everything the agent can read inside the instance and finds no
   secret.
   From 0.7 and 0.6 (`docs/credentials.md`):
-  - The broker runs in the keeper. `keelson login` signs the owner in to GitHub by
-    device code, and the sign-in is kept in the owner's credential store on their
-    machine, chosen here for each operating system. `up` gets a token from that sign-in, learns the owner from it (D14), and sends the keeper its
-    credentials over `exec`'s input: never an environment variable, a label or a file.
+  - The broker runs in the keeper. Each `up` signs the owner in to GitHub by device
+    code, limited to the project's repository: one sign-in can't serve two instances,
+    because a refresh kills the token before it. `up` learns the owner from the token
+    (D14) and sends the keeper its credentials over `exec`'s input: never an
+    environment variable, a label or a file. The refresh token is kept per instance
+    in the owner's credential store on their machine, chosen here for each operating
+    system, replaced under a lock at each renewal, and deleted at `down`.
   - The model key is read from a command or a variable the owner names. Keelson
     doesn't store it.
   - The instance holds placeholders only. Tests: a request from the instance carries
@@ -255,10 +264,9 @@ question that blocks Phase 1.
     own sign-in to the base URL in 0.7's trial, so the image must contain none);
     plain HTTP to the keeper's name works for Claude Code and Git, or a relay on the
     instance's loopback address is used; `gh` reaches the broker through a socket at
-    a short path; a request for any repository but the project's is refused. The token itself covers
-    every repository the app is installed on, because GitHub's refresh request takes
-    no repository limit; a test records whether a limit set at sign-in survives a
-    refresh, and if not this step offers a sign-in per `up` as a stricter setting.
+    a short path; a request for any repository but the project's is refused by the broker, and by
+    GitHub when the broker is bypassed in the test; two sign-ins by one owner both
+    stay valid; a refreshed token keeps its one-repository limit.
   - `project.repo` is narrowed to an `https://github.com/<owner>/<repo>` URL, through
     the `contract-change` skill.
   - Needed first from the owner: who registers the GitHub App, and D18's terms
@@ -324,6 +332,7 @@ with permission prompts on. The spike's findings are folded into
   duration past the limit.
   The keeper can't stop a container (0.6), so it asks the supervisor in the instance
   to save work and exit, which stops the agent's container, and then exits itself.
+  Both exit with success, and the restart policy (`on-failure`) leaves them stopped.
 
 **Exit:** the agent runs the sample project's tests against its own database, and the
 owner opens the preview URL.
@@ -370,6 +379,8 @@ owner opens the preview URL.
   provider's side and contact other hosts (web fetch, remote MCP servers) unless the
   policy allows them. Otherwise they'd be a way around the egress allowlist. A test
   records whether such a tool passes through the gate hook at all (unverified in 0.8).
+  This step builds the agent's command for reading a PR, since `gh`'s own uses
+  GraphQL; 3.8 builds the one that opens a PR.
   **Local skill to add in this step: `broker-action`.** How a named action is added:
   its route in the broker, its name in the policy schema, its row in
   `docs/credentials.md`, the event log's `action` value, and a test that the request
@@ -667,7 +678,7 @@ step, check that real use still calls for it.
 | D10 | Build on Docker before AWS, or AWS first? | Docker first: the manifest, gate, broker, log and memory are the unproven parts and behave the same on both, and Docker is fast, free and runs in CI. Design for the cloud from the start (seams 5 and 6), and run a short AWS spike right after Phase 1 (1.11), while the interfaces are cheap to change | **Docker first, cloud-shaped, early spike** (2026-12-08) |
 | D11 | How do the backends stay identical? | One image, built once, run by digest everywhere. The AMI is a thin host for that image, not a second build of the project. Cost: a second layer of networking and some boot time on AWS, measured in 1.11 | **One image on every backend** (2026-12-08) |
 | D12 | What is V1? | The scenario in §2. Memory, the team baseline, AWS and release are in; the tracker, the model recommender and preference enforcement come after | **As §2** (2026-12-08) |
-| D13 | Where do credentials live, and how is each issued? | Outside the instance, in a broker that adds them to approved requests. The mechanism for each credential comes from 0.7 | **Brokered** (2026-12-08). **Mechanisms** (2026-12-14, `docs/credentials.md`): GitHub by a GitHub App sign-in (device code; an eight-hour token, limited to the project's repository by the broker and by where the app is installed); the model by the owner's API key, read at `up` and never stored; the registry by the host's own sign-in |
+| D13 | Where do credentials live, and how is each issued? | Outside the instance, in a broker that adds them to approved requests. The mechanism for each credential comes from 0.7 | **Brokered** (2026-12-08). **Mechanisms** (2026-12-14, `docs/credentials.md`): GitHub by a GitHub App sign-in (a device-code sign-in at each `up`; an eight-hour token limited to the project's repository; one sign-in per instance, because a refresh ends the token before it); the model by the owner's API key, read at `up` and never stored; the registry by the host's own sign-in |
 | D14 | Where does the owner's identity come from? | An authenticated identity, for example the GitHub login, so it means the same thing on every machine | **Authenticated identity** (2026-12-08). **Source: the GitHub login** of the owner's sign-in, with the account's numeric ID used for access checks and storage (2026-12-14, `docs/architecture.md`) |
 | D15 | Where does the team config live? | A repo the team owns, referenced at a pinned commit, so a change to the floor is reviewed like code | Open (7.1) |
 | D16 | How do people reach a cloud instance? | Through the provider's session service, with no inbound SSH. Confirm against current AWS docs in 1.11 | Open (1.11) |
@@ -687,7 +698,7 @@ step, check that real use still calls for it.
 | 0.3 | #8 | 2026-12-14 | `docs/threat-model.md` v0: assumptions, which layer carries the weight (broker and proxy, not the hook), 28 threats each mapped to a step, what stands in before Phase 3, residual risks. A test fails when it names a step the plan doesn't have. Step 7.2 changed (session history readable by its owner only) |
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 | 0.6 | #9 | 2026-12-14 | `docs/architecture.md`: the backend and state store interfaces, identity from the GitHub login (D14), `list` reads the backend's labels, the fingerprint for 7.4, and one keeper per instance (D20). Nothing run: Docker isn't installed here, so its behavior is from docs and 1.3 tests it. Steps 1.2, 1.3, 1.5, 1.6, 2.4, 3.4, 3.6, 3.7, 6.2 and 9.2 changed |
-| 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.5, 3.1, 3.3, 3.8, 7.5, 8.2 and 8.5 changed |
+| 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.5, 3.1, 3.3, 3.8, 7.5, 8.2 and 8.5 changed |
 
 ## 8. Revision notes
 

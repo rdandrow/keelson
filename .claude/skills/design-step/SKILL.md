@@ -72,7 +72,7 @@ Rules that came from doing it:
 
 ## 3a. A trial of something that needs a credential
 
-Steps 0.7's trials used no real credential, and still settled how three tools reach
+Step 0.7's trials used no real credential, and still settled how three tools reach
 a broker.
 
 - **Put a stub where the service goes.** A few lines of Node on a local port or

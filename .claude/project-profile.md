@@ -68,7 +68,7 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   log line or another published format) and `.claude/skills/design-step/` (a step whose
   output is a design page: evidence for each fact, trials against Claude Code,
   decisions for the owner). The plan names the ones still to write, at the steps that
-  add them (1.3, 3.1)
+  add them (1.3, 3.1, 3.3)
 
 ## Branching
 

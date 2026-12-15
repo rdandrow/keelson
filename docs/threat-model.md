@@ -115,7 +115,7 @@ a gap.
 | Destructive commands inside the instance | Disposable instance, 1.8 saved work, 2.3 teardown; host stays out of reach |
 | Someone else reaches a preview URL or attaches to an instance | 2.2 and 8.4 owner-only preview, 7.6 access rules, 8.3 no inbound ports |
 | One member's instance uses another member's credentials | 7.5 credentials per user, 8.5 host role limits |
-| A keeper is taken over through a request it handles | 1.3 it has no backend powers and serves one instance, so the loss is that instance's short-lived credentials; 3.6 hardening applies to it too |
+| A keeper is taken over through a request it handles | 1.3 it has no backend powers, so it can't reach another owner or another instance's data; 3.6 hardening applies to it too. It still holds the owner's model key and a GitHub token for the project's repository: a residual risk |
 | A credential is read from a label, an environment variable or `inspect` output | 1.5 credentials reach the keeper over `exec`'s input only, with a test |
 | Memory poisoning, or memory leaking between projects or users | 4.2 review before keeping, 4.4 separation |
 | Reviewed memory is edited by the agent before the next session loads it | 4.1 it reaches the session by a route the agent's user can't write |
@@ -163,12 +163,12 @@ Accepted for V1.
   can fake them. CI on the PR is the check to rely on.
 - **Secret scans match known patterns.** An encoded or unusual secret can pass. That
   goes for pushed commits, memory and the event log's redaction (`docs/event-log.md`).
+- **A keeper that is taken over holds more than one instance's worth.** The owner's
+  model key, which works beyond the instance and outlives it
+  (`docs/architecture.md`).
 - **The model key is long-lived.** The provider offers no key per instance. It is in
   the keeper's memory while an instance runs; a workspace spend limit bounds a stolen
   one (`docs/credentials.md`).
-- **The GitHub token reaches every repository its app is installed on.** The broker
-  limits an instance to one; the token doesn't (`docs/credentials.md`). Install the
-  app on chosen repositories only.
 - **A GitHub token outlives `down` by up to eight hours.** Keelson can't revoke it
   without a secret it doesn't hold. The token never enters the instance.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
@@ -190,12 +190,12 @@ Accepted for V1.
 
 ## Open questions
 
-None of these blocks Phase 1. Each is answered in the step named.
+None of these blocks starting Phase 1. Each is answered in the step named.
 
 - How strong the isolation is on Docker compared with a VM, and what that allows
   prompt-free mode to do on each backend (3.6, 8.7).
-- Who registers the GitHub App that owners sign in through (before 1.5,
-  `docs/credentials.md`).
+- Who registers the GitHub App that owners sign in through. Steps 1.1 to 1.4 don't
+  need it; 1.5 does (`docs/credentials.md`).
 - Whether a hook in managed settings survives every way of starting Claude Code, in a
   container as an unprivileged user (3.2). The broker enforces either way.
 - Who can approve a gated action in S3 collab threads.
