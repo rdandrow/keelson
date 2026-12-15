@@ -317,7 +317,7 @@ owner opens the preview URL.
   Claude Code's managed settings file, owned by root, with only managed hooks allowed.
   Tests also show the gate survives an edit to every other settings file, and a second
   `claude` process started with `--bare`, `--safe-mode`, `--settings` or
-  `--setting-sources`; where
+  `--setting-sources`, or with `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` set; where
   one of those does drop the hook, that the process gets nowhere without the broker.
   These tests run in a container as the agent's user, which 0.8's trials didn't.
 - [ ] **3.3 Enforce at the boundary.** The hook sees a command, not what a script
@@ -613,8 +613,8 @@ step, check that real use still calls for it.
 | 0.1 | commits `a295748`, `e1d8cf8` | 2026-12-05 | Toolchain, checks, CI and the private-name scan. Schema validation moved to 0.2 and 3.1 |
 | 0.5 | #5 | 2026-12-10 | `kit-dev` and `kit-ci` enabled, with the profile their skills read. Claude Code asks before the usual commands that push, change a PR or run a workflow |
 | 0.2 | #6 | 2026-12-14 | `docs/manifest.md` as a spec, `schemas/manifest.v0.schema.json` and `keelson validate`. Unknown fields are refused. The version range is a small grammar of its own, not full semver. The package version went from 0.0.0 to 0.1.0 so the example's `>=0.1` holds. Adds `ajv` and `yaml` |
-| 0.8 | #8 | 2026-12-14 | `docs/runtime-claude-code.md`: each answer marked tested (22 headless runs of 2.1.332), docs, help or unverified. Hooks run in prompt-free mode, for sub-agents and MCP tools, but a failing hook lets the call through, and settings outside the managed file are re-read mid-session. No time limit on a run. Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.7 and 4.1 changed |
-| 0.3 | #8 | 2026-12-14 | `docs/threat-model.md` v0: assumptions, which layer carries the weight (broker and proxy, not the hook), 28 threats each mapped to a step, what stands in before Phase 3, residual risks. A test fails when it names a step the plan doesn't have |
+| 0.8 | #8 | 2026-12-14 | `docs/runtime-claude-code.md`: each answer marked tested (22 headless runs of 2.1.332), docs, help or unverified. Hooks run in prompt-free mode, for sub-agents and MCP tools, but a failing hook lets the call through, and settings outside the managed file are re-read mid-session. No time limit on a run. Steps 1.2, 1.4, 1.6, 1.7, 3.1, 3.2, 3.3, 3.4, 3.6, 3.7 and 4.1 changed |
+| 0.3 | #8 | 2026-12-14 | `docs/threat-model.md` v0: assumptions, which layer carries the weight (broker and proxy, not the hook), 28 threats each mapped to a step, what stands in before Phase 3, residual risks. A test fails when it names a step the plan doesn't have. Step 7.2 changed (session history readable by its owner only) |
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 
 ## 8. Revision notes

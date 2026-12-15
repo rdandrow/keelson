@@ -19,8 +19,8 @@ Each answer says where it comes from:
 - **Unverified**: not confirmed either way. Each one names the step that must test it
   before relying on it.
 
-Nothing here was tested inside a container, as root, or with settings in the managed
-location. Those are the conditions an instance runs under, so step 3.2 repeats the
+Nothing here was tested inside a container, as an unprivileged user, or with settings
+in the managed location. Those are the conditions an instance runs under, so step 3.2 repeats the
 hook trials there.
 
 ## Summary
@@ -96,8 +96,8 @@ So Claude Code's hook mechanism **fails open**, and Keelson's gate must fail clo
   can call an API, and so can a second copy of Claude Code started from the shell:
   `claude --bare` skips "hooks (those defined in settings and by installed plugins",
   and `claude --safe-mode` starts with hooks disabled (**help**). Each sets a
-  variable (`CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE`), which the agent could
-  also set directly.
+  variable (`CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE`). **Unverified:** whether
+  setting the variable alone has the same effect. Step 3.2 tests it with the flags.
 - **Unverified:** whether either also skips a hook set in the managed settings file.
   For `--bare` the help text exempts only "the hooks of your organization's managed
   plugins"; for `--safe-mode` it says "Admin-managed (policy) settings and the hooks
@@ -390,7 +390,7 @@ the changes, and the plan's steps now say them.
 | What | Tested in |
 |---|---|
 | Hooks from managed settings behave as in these trials: in a container, as an unprivileged user, with root owning the file | 3.2 |
-| Whether `--bare` or `--safe-mode` skips a hook set in managed settings | 3.2 |
+| Whether `--bare` or `--safe-mode`, or the variable each sets, skips a hook set in managed settings | 3.2 |
 | `onFailure: "block"` for an unknown exit code and a hook that throws (tried only without it) | 3.1 |
 | Whether provider-side tools pass through `PreToolUse` | 3.3 |
 | Which hosts Claude Code needs with the broker as its only route | 3.4 |
