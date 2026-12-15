@@ -1,0 +1,15 @@
+{
+  "name": "keelson-sample",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A small to-do API: the sample project Keelson is built and tested against.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test"
+  }
+}

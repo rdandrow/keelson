@@ -31,6 +31,11 @@ current source of work.
   `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
+- `examples/sample/`: the sample project (plan step 1.1), a small to-do API with its
+  own `keelson.yaml`. Later steps are built and tested against it, and
+  `src/sample.test.ts` validates its manifest and runs its tests. It is written as a
+  repository of its own (step 1.10 publishes it), so nothing in it imports from
+  Keelson.
 - `.claude/settings.json`: enables agent-skills-kit's `kit-dev`, `kit-ci` and
   `kit-testing`, and makes Claude Code ask before the usual commands that push, change
   a PR or run a workflow.

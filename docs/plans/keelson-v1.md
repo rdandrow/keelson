@@ -1,6 +1,6 @@
 # Plan: Keelson v1
 
-Status: **Phase 0's steps done; Phase 1 next.** Phase 0's exit check isn't met yet:
+Status: **Phase 1 under way (1.1 done).** Phase 0's exit check isn't met yet:
 two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
 terms question), though not 1.1 to 1.4. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
@@ -179,8 +179,12 @@ question that blocks Phase 1.
 
 ### Phase 1: A preloaded instance on Docker
 
-- [ ] **1.1 Public sample project.** A small public app with a manifest. Every later
+- [x] **1.1 Public sample project.** A small public app with a manifest. Every later
   step is built and tested against it, and the quickstart uses it.
+  Done in `examples/sample/`: a to-do API with no dependencies, its tests and its
+  manifest. It lives in this repository, so the tests run without a network, and a
+  test that needs it as a repository makes a throwaway one from the directory. Step
+  1.10 publishes it as the repository its manifest names, with the owner's approval.
 - [ ] **1.2 Image build and lock file.** `keelson build` makes the image from the
   manifest: the app checkout, dependencies, Claude Code, and the manifest's plugins,
   settings, hooks and MCP configs. It writes `keelson.lock` with everything that was
@@ -319,6 +323,8 @@ question that blocks Phase 1.
   registry and credentials, and says how to fix what's wrong. The README quickstart
   takes a new user from clone to an attached instance of the sample project, building
   the image on their own machine (D19) and running it from the local lock file (1.2).
+  This step publishes `examples/sample/` as the public repository its manifest names
+  (1.1), and adds the script that keeps the two the same.
 - [ ] **1.11 AWS spike.** Limited to three working days. Run one instance of the
   sample project on a cloud host: a manually prepared account, a host that pulls the
   image by digest, and `up`, `attach` and `down` through the backend interface.
@@ -729,6 +735,7 @@ step, check that real use still calls for it.
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 | 0.6 | #9 | 2026-12-14 | `docs/architecture.md`: the backend and state store interfaces, identity from the GitHub login (D14), `list` reads the backend's labels, the fingerprint for 7.4, and one keeper per instance (D20). Nothing run: Docker isn't installed here, so its behavior is from docs and 1.3 tests it. Steps 1.2, 1.3, 1.5, 1.6, 1.9, 2.1, 2.2, 2.4, 3.4, 3.6, 3.7, 6.2 and 9.2 changed, and §3's rule on host mounts |
 | 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.3, 1.5, 3.1, 3.3, 3.7, 3.8, 7.5, 8.2 and 8.5 changed |
+| 1.1 | (this PR) | 2026-12-15 | `examples/sample/`: a to-do API on Node's standard library with nine tests, a manifest (a base image, `npm ci`, one plugin) and the kit's profile. Keelson's tests validate the manifest and run the sample's tests. In this repository for now; 1.10 publishes it |
 
 ## 8. Revision notes
 

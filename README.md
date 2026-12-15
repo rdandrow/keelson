@@ -11,8 +11,8 @@ the structure underneath your agents.* Pronounced "KEL-sun".
 > of [what Claude Code was checked to do](docs/runtime-claude-code.md), the
 > [architecture](docs/architecture.md) and [credential design](docs/credentials.md), the
 > [manifest spec](docs/manifest.md) with a command that checks a manifest against it,
-> the [event log schema](docs/event-log.md), and the checks and tests that guard this
-> repo.
+> the [event log schema](docs/event-log.md), a [sample project](examples/sample/) that
+> later steps are built against, and the checks and tests that guard this repo.
 > The plan defines V1 as two developers building in identical instances from one
 > repo, on Docker and on AWS. Results from real instances will be added here once
 > Phase 1 runs.
@@ -78,7 +78,7 @@ GitHub Actions for CI. Instances will run Claude Code on Docker first, then on A
 running the same image (see the plan).
 
 There's nothing to install and run yet. A quickstart arrives with Phase 1, built
-around a public sample project (plan steps 1.1 and 1.10). To work on Keelson itself:
+around the [sample project](examples/sample/) (plan steps 1.1 and 1.10). To work on Keelson itself:
 
 ```sh
 npm ci                     # the pinned toolchain

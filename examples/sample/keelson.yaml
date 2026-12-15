@@ -1,0 +1,31 @@
+# The sample project's manifest. Every field is described in Keelson's
+# docs/manifest.md. Fields for later phases (test_env, policy, budget) are added
+# by the plan steps that build them.
+version: 0
+keelson: ">=0.1"
+
+project:
+  name: keelson-sample
+  repo: https://github.com/rdandrow/keelson-sample
+  base_branch: main
+
+runtime: claude-code
+
+image:
+  base: node:24-bookworm
+  setup:
+    - npm ci
+  setup_inputs:
+    - package.json
+    - package-lock.json
+
+agent:
+  plugins:
+    marketplaces:
+      - github: rdandrow/agent-skills-kit
+    enabled:
+      - kit-dev@agent-skills-kit
+
+limits:
+  cpu: 1
+  memory: 2g

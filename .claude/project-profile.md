@@ -49,7 +49,9 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
   file still broken (a hand-written run hung this way on 2026-12-14). Watch for it and
   restore the file. Whether `node --test --test-timeout=<ms>` stops such a loop is
   unverified
-- **Test locations:** next to the code, `*.test.ts` in `src/` and `scripts/`
+- **Test locations:** next to the code, `*.test.ts` in `src/` and `scripts/`. The
+  sample project's own tests are in `examples/sample/test/`; `src/sample.test.ts` runs
+  them, or `npm test` from `examples/sample/`
 
 ## Plan
 

@@ -15,7 +15,8 @@ The fields are defined by [`schemas/manifest.v0.schema.json`](../schemas/manifes
 manifest against the schema. Until a step that reads a field is built, the field is
 validated and otherwise unused.
 
-This example shows every field:
+[`examples/sample/keelson.yaml`](../examples/sample/keelson.yaml) is a small working
+manifest. This example shows every field:
 
 ```yaml
 version: 0
