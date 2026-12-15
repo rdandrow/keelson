@@ -88,7 +88,7 @@ a gap.
 | The instance reaches a service on the host through the gateway address of either of its networks, which Docker's internal networks leave open | 3.4 tests that nothing on the host answers there, from the agent's container and from a service |
 | Claude Code sends a credential it finds to wherever its base URL points (in a trial it sent a machine's own sign-in) | 1.5 the image holds no sign-in, and a test shows a request carries only a placeholder |
 | A GraphQL request hides a write the broker's route table can't read | 3.3 the broker refuses GraphQL in V1 |
-| GitHub ignores the one-repository limit at sign-in (it does so without an error when the app can't reach the repository), and the token reaches every repository the app is installed on | 1.5 `up` checks the new token's reach and stops when it isn't the project's repository alone |
+| A GitHub token reaches more than the project's repository: GitHub ignores the limit at sign-in without an error when the app can't reach the repository, and a renewal may not keep it. Such a token reaches every repository that both the owner and the app can access | 1.5 the CLI checks each new or renewed token's reach and never uses one that isn't limited to the project's repository |
 | Secret exfiltration | 1.5 credentials kept outside the instance, 3.4 egress, 1.6 redaction, 3.8 secret scan on every pushed commit, 4.2 secret scan on memory |
 | An approved action changes before it runs | 3.5 an approval covers one exact action |
 | Someone other than the owner, including the agent, approves a gated action | 3.5 approvals limited to the owner and named approvers and answered from outside the instance, 7.6 |
@@ -170,12 +170,13 @@ Accepted for V1.
 - **The model key is long-lived.** The provider offers no key per instance. It is in
   the keeper's memory while an instance runs; a workspace spend limit bounds a stolen
   one (`docs/credentials.md`).
-- **A renewed GitHub token may reach every repository its app is installed on.**
-  Unverified until 1.5 (`docs/credentials.md`). The broker limits an instance to
-  one either way. Install the app on chosen repositories only.
+- **A renewed GitHub token may not keep its one-repository limit.** Unverified until
+  1.5 (`docs/credentials.md`). The CLI refuses such a token, so the cost is a new
+  sign-in at every renewal, not a wider token. Install the app on chosen
+  repositories only.
 - **A GitHub token outlives `down` by up to eight hours.** Keelson doesn't revoke it
   at `down`: the one route without the app's secret is GitHub's endpoint for leaked
-  credentials, which emails the owner each time (`docs/credentials.md`). The token
+  credentials, which notifies the owner each time (`docs/credentials.md`). The token
   never enters the instance.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept

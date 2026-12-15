@@ -274,10 +274,12 @@ question that blocks Phase 1.
     own sign-in to the base URL in 0.7's trial, so the image must contain none);
     plain HTTP to the keeper's name works for Claude Code and Git, or a relay on the
     instance's loopback address is used; `gh` reaches the broker through a socket at
-    a short path, relayed to the keeper by the supervisor in the agent's container
-    (0.6), and the agent's user can't replace the socket; a request for any repository but the project's is refused by the broker, and by
+    a short path, relayed to the keeper by a process in the agent's container
+    (the supervisor's job from 3.6; until then the container's first process); a request for any repository but the project's is refused by the broker, and by
     GitHub when the broker is bypassed in the test; two sign-ins by one owner both
-    stay valid, and a test records whether an eleventh ends an earlier one; a refreshed token keeps its one-repository limit.
+    stay valid, and a test records whether an eleventh ends an earlier one; a test
+    records whether a refreshed token keeps its one-repository limit, and the CLI
+    refuses a renewed token that doesn't.
   - `project.repo` is narrowed to an `https://github.com/<owner>/<repo>` URL, through
     the `contract-change` skill.
   - Needed first from the owner: who registers the GitHub App, and D18's terms
@@ -438,7 +440,8 @@ owner opens the preview URL.
   in the threat model what prompt-free mode is allowed to do on Docker and what
   waits for a VM.
   The supervisor is the agent's container's first process and runs as root (0.6). A
-  test shows the agent's user can't signal or replace it. Neither container gets the
+  test shows the agent's user can't signal or replace it, or replace the socket it
+  relays to the broker (1.5). Neither container gets the
   Docker socket.
 - [ ] **3.7 Work without prompts, but only inside the gate.** First add a spending limit:
   the broker counts usage on the model requests it forwards, and refuses more once the

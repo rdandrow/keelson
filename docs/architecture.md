@@ -41,7 +41,7 @@ can't create, stop or remove a container.
 **What a keeper that is taken over can reach** is what it holds, and that is more
 than one instance's worth (`docs/credentials.md`): the owner's model key, which is
 long-lived; a GitHub token, for up to eight hours, limited to the project's repository when
-issued (whether a renewed one keeps that limit is unverified; `docs/credentials.md`); this instance's part of the state store; and the owner's
+issued and checked again at each renewal (`docs/credentials.md`); this instance's part of the state store; and the owner's
 reviewed memory for the project, to read. It can't reach the backend, another
 owner's data, or another instance's logs, saved work or session history. The keeper
 is therefore hardened like the agent's container (3.6), and the code in it that
@@ -94,7 +94,9 @@ objects and no other's.
 | `delete(key)` | Removes one object |
 
 A key starts with the owner's numeric ID, so the remote store can limit each member
-to their own prefix (7.2), and a renamed login keeps its data.
+to their own prefix (7.2), and a renamed login keeps its data. Every such limit, and
+every `list`, uses the prefix with its trailing `/` (`12/`, never `12`), or member
+12's limit would also cover member 123's keys. The same goes for an instance's ID.
 
 **Who writes.** While an instance runs, its keeper appends the event log and writes
 memory checkpoints and saved work. At `down` the CLI checks that the last of them
@@ -176,7 +178,7 @@ Labels never hold a secret: anyone who can list containers can read them.
 A status comes from the states of the agent's container and the keeper (a service's
 state is shown beside it and doesn't change the status), which the backend reports, and from one
 question the CLI asks a running keeper through `exec`: whether it holds a
-usable credential for each service, the model and GitHub. A keeper that lacks one,
+usable credential for the model and one for GitHub. A keeper that lacks one,
 or whose GitHub token has expired, is `locked`, and `list` names which.
 
 | Agent's container | Keeper | `list` shows | The CLI then |
@@ -251,7 +253,9 @@ Inside the instance, the broker's endpoints are the keeper's name on the first
 network (`docs/credentials.md`). `gh` needs a Unix socket rather than an address, and
 no volume is shared between the two containers, so the supervisor (below) runs a
 small relay in the agent's container: a root-owned socket at a short, fixed path,
-passed on to the keeper's address. The alternative, a volume holding only the socket
+passed on to the keeper's address. Step 1.5 builds the relay before 3.6 adds the
+supervisor and the unprivileged agent user, so until then the container's first
+process runs it, and 3.6 tests that the agent's user can't replace the socket. The alternative, a volume holding only the socket
 and mounted into both, would be the one thing shared between them; 1.5 picks the
 relay unless it fails. The keeper knows a request came from the agent's
 container because nothing else is on that network. The services are on the second
@@ -274,7 +278,9 @@ front of it.
 
 ### Starting, and handing over credentials
 
-1. `up` runs the GitHub sign-in and learns the owner.
+1. `up` runs the GitHub sign-in, checks that the token reaches the project's
+   repository and no other (`docs/credentials.md`), and learns the owner. If the
+   check fails or can't be made, `up` stops here, before `create`.
 2. `create` makes the group. `start` starts the keeper.
 3. The CLI sends the keeper its credentials over `exec`'s input stream. They are
    never in an environment variable, a label, an image or a file: `docker inspect`
@@ -341,6 +347,7 @@ The plan's steps now say these.
   owner command unlocks it. `list` shows the four statuses, and the CLI stops an
   `unguarded` instance.
 - **1.5 Broker.** It runs in the keeper. Credentials arrive over `exec`'s input.
+  A relay in the agent's container carries `gh`'s socket to it.
 - **1.6 Event log writer.** It runs in the keeper and reaches the store as above.
 - **2.1 Test environment**, **2.2 Preview URL.** Services are parts of the group on
   a second internal network, with no route out. The preview URL comes in through
@@ -352,7 +359,8 @@ The plan's steps now say these.
   each internal network reaches nothing on the host, from the agent's container and
   from a service.
 - **3.6 Hardening.** The supervisor runs as root as the container's first process;
-  the agent is an unprivileged user and can't signal it. Neither container gets the
+  the agent is an unprivileged user and can't signal it or replace the socket it
+  relays. Neither container gets the
   Docker socket.
 - **3.7 Prompt-free mode.** The heartbeat and the supervisor, with a test that a
   laptop waking doesn't trip it.

@@ -108,15 +108,21 @@ owner approves a code in a browser at every `up`.
    The CLI then checks that the token reaches the project's repository and no other,
    since GitHub drops the limit silently when it can't apply it (above). If the
    check fails or can't be made, `up` stops and removes what it made (`CLAUDE.md`'s
-   rule 2). **Unverified:** how to check it; listing the repositories the token can
+   rule 2). **Unverified:** how to check it. Listing the repositories the token can
    reach (`GET /user/installations`, then each installation's repositories) is the
-   first thing 1.5 tries. The CLI calls `GET /user` with the new token to learn the owner
+   first thing 1.5 tries, but the docs describe that list as what the user can
+   reach and don't mention the token's limit. So 1.5 compares a limited token with
+   an unlimited one, and if their lists are the same, uses another signal, such as
+   a read of a second repository. The CLI calls `GET /user` with the new token to learn the owner
    (`docs/architecture.md`), hands the access token to the keeper, and puts the
    refresh token in the owner's credential store under the instance's ID. Step 1.5
    picks the store for each operating system. It is never a file inside a repo.
 2. **While the instance runs**: an owner command that finds the token close to
-   expiring refreshes it, stores the new refresh token in place of the old one, and
-   hands the keeper the new access token. Two commands must not refresh one instance
+   expiring refreshes it, stores the new refresh token in place of the old one,
+   runs the same check on the new access token, and hands it to the keeper only if
+   it passes. A renewed token that reaches more than the project's repository is
+   never used: the instance stays `locked` (GitHub) until the owner signs in again
+   for it, with a new device code. Two commands must not refresh one instance
    at once, since the loser's refresh token is already dead; the CLI takes a lock per
    instance. A headless run longer than eight hours with nobody running a command
    loses GitHub access when the token expires. The broker refuses, the refusal is
@@ -151,11 +157,13 @@ owner signs in again there for that instance, which gives that machine its own
 token for the same repository.
 
 The broker's table still refuses any request for another repository. The token's own
-limit is a second check behind it. **Unverified:** that a renewed token keeps the
-limit, since the refresh request has no `repository_id`. A keeper that restarts is
-unlocked with a renewed token, so this matters from an instance's first minutes, not
-only after eight hours. Until 1.5's test settles it, install the app on chosen
-repositories only.
+limit is a second check behind it, and the CLI checks it after every renewal (above).
+**Unverified:** that a renewed token keeps the limit, since the refresh request has
+no `repository_id`. A keeper that restarts is unlocked with a renewed token, so this
+matters from an instance's first minutes, not only after eight hours. If it doesn't
+keep it, every renewal becomes a new sign-in: the owner approves a code after each
+keeper restart and every eight hours. Install the app on chosen repositories only
+either way.
 
 ### What the broker offers
 
@@ -200,8 +208,8 @@ Three things the trial showed that the design has to respect:
   placeholder. Not tried: `gh` with none.
 - **A socket's path is limited to about 100 characters.** A longer one failed with
   "invalid argument". The socket lives at a short, fixed path in the agent's
-  container, where a relay run by the supervisor passes it on to the keeper's
-  address (`docs/architecture.md`, **Network**).
+  container, where a relay passes it on to the keeper's address. The supervisor
+  runs the relay once 3.6 adds it (`docs/architecture.md`, **Network**).
 
 **Tested: a custom host is not a route.** With `GH_HOST` set to the broker's address,
 `gh` asked for `https://<host>/api/v3/...` and failed against a plain HTTP listener.
@@ -328,8 +336,8 @@ The plan's steps now say these.
 - **1.5 Broker.** The sign-in at `up`, the owner's credential store, and the lock
   around a refresh; the model key
   from a command or variable; the broker limited to the project's repository; the
-  instance's placeholders. Tests: a token whose repository limit didn't apply stops
-  `up`; no secret readable in the instance; a request from the
+  instance's placeholders, and the socket relay for `gh`. Tests: a token whose
+  repository limit didn't apply stops `up`, and a renewed one is refused; no secret readable in the instance; a request from the
   instance carries only the placeholder; plain HTTP to the keeper works, or the
   relay is used. It narrows `project.repo`.
 - **3.1 Policy file.** The action names in the table are the policy's vocabulary for
@@ -357,10 +365,11 @@ Accepted for V1, and listed in `docs/threat-model.md`.
   /credentials/revoke`) needs no secret and accepts both a GitHub App's user tokens
   (`ghu_`) and its refresh tokens (`ghr_`), but it is "intended to revoke
   credentials the caller does not own", "Credential owners will be notified of the
-  revocation", and it allows 60 requests an hour
-  ([revoke](https://docs.github.com/en/rest/credentials/revoke)). An email at every
+  revocation", and it is "limited to only 60 unauthenticated requests per hour";
+  a request that is authenticated gets a `403`
+  ([revoke](https://docs.github.com/en/rest/credentials/revoke)). A notice at every
   `down` would teach owners to ignore it, so that endpoint is kept for a token that
-  may have leaked. The token never entered the instance.
+  may have leaked. **Unverified:** how the owner is notified. The token never entered the instance.
 - **The model key falls short of `CLAUDE.md`'s rule 4 as written.** The rule says a
   credential is issued for each instance, scoped to it, and expires with it. The
   GitHub token is issued and scoped per instance, and expires up to eight hours
@@ -368,9 +377,6 @@ Accepted for V1, and listed in `docs/threat-model.md`.
   instance. The rule's other half holds in full: nothing is in an image, a manifest,
   a lock file, a log or memory, and nothing enters the instance. Whether to reword
   the rule is the owner's call (**Left for the owner**).
-- **A renewed GitHub token may reach more than one repository.** Unverified either
-  way until 1.5. If it does, a broker bug that let a request through for another
-  repository would have a credential that works there.
 - **An owner who can use Docker can read a keeper's memory.** The owner is trusted
   (`docs/threat-model.md`), and they are the owner's own credentials.
 
@@ -386,15 +392,16 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
 | `gh` with no token set at all | 1.5 |
 | Plain HTTP to the keeper's name is accepted by Claude Code, and by Git | 1.5 |
-| `gh` reaches the keeper through the supervisor's socket relay in the agent's container, and the agent's user can't replace the socket | 1.5 |
+| `gh` reaches the keeper through a socket relay in the agent's container | 1.5 |
+| The agent's user can't replace the relay's socket | 3.6 |
 | Which answer to a refused model request stops Claude Code quickly | 3.3 |
 | The upstream GitHub MCP server through a loopback relay | Not needed in V1 |
 | A GitHub App token against GitHub's registry (the docs name only the classic token) | Not needed in V1 |
 
-None blocks Phase 1. If a renewed token loses its limit, an instance whose token
-has been renewed (after eight hours, or after any keeper restart) holds a token for every repository the app is installed on, and the
-broker's table is what limits it; 1.5 says so in its PR if that is what the test
-shows. If a second sign-in kills the first, one owner can run one instance at a
+None blocks Phase 1. If a renewed token loses its limit, the CLI's check refuses
+it, and the owner signs in again after every keeper restart and every eight hours;
+1.5 says so in its PR if that is what the test shows, and stops and asks if the
+cost is too high. If a second sign-in kills the first, one owner can run one instance at a
 time until the design changes, and 1.5 stops and asks.
 
 ## Left for the owner
