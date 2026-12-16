@@ -20,7 +20,8 @@ jobs:
     # The required-check name for the main branch's ruleset. Rename both together.
     name: Keelson checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The tests build the sample project's image, which downloads Claude Code.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +49,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/actionlint"
           tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
           echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+
+      # keelson build needs the containerd image store: with it, an image built here
+      # has the digest a registry would give it, and runs by that digest. The setting
+      # is merged into whatever the runner's daemon.json already holds.
+      - name: Turn on Docker's containerd image store
+        run: |
+          config=/etc/docker/daemon.json
+          if [ -f "$config" ]; then current=$(sudo cat "$config"); else current='{}'; fi
+          printf '%s' "$current" | jq '.features["containerd-snapshotter"] = true' | sudo tee "$config" > /dev/null
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter
 
       - name: Keelson checks
         # The same script contributors run locally. ShellCheck is preinstalled on

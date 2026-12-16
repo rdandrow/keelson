@@ -230,3 +230,44 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   two lines. `git rev-parse HEAD~5` in a shallow clone prints `HEAD~5`, then fails.
   Check a captured value's shape before using it in a trial. Evidence: a trial here
   passed such a value to a pin and read the tool's refusal as the pin not working.
+- KC-27 [open] 2026-12-15 (kit-testing:review-tests): A check of a file's permissions
+  or of a guardrail run as root proves little: root reads and writes what the user
+  the software really runs as can't. Run such checks as the least-privileged user
+  the product uses, and say in the test which user that is. Evidence: plan step 1.2
+  here. A settings directory was created with no search permission; every check run
+  as root in the image passed, and the first session started as an ordinary user ran
+  with no managed settings at all, which the tool reports only as a warning.
+- KC-28 [open] 2026-12-15 (new: kit-dev:image-change): A procedure for changing what
+  goes into a container image a project builds: fixed Dockerfiles with values passed
+  as arguments or copied files, never pasted text; pins by digest or checksum; state
+  the owner and mode of every guardrail file and of the directory that holds it
+  (`COPY --chmod=0644` gives a parent directory it creates that same mode, so nobody
+  but root can look inside); test in the built image as the unprivileged user, read
+  what the program loaded and not which files exist, and try each thing the image
+  must refuse. Local skill: `.claude/skills/image-change/`. Evidence: plan step 1.2
+  here; the directory mode was found only by the test that started a session as an
+  ordinary user.
+- KC-29 [open] 2026-12-15 (kit-ci:ci-github-actions): A test that needs a daemon or a
+  heavy tool (a container engine, a browser) is often skipped when the tool is
+  missing, and then CI can pass by skipping it. Skip only off CI: where the runner is
+  known to have the tool (key on `CI` and the platform), a missing tool fails the
+  test. Evidence: the image build test here skips without Docker on a laptop and on
+  the macOS runner, and fails without it on the Linux runner.
+- KC-30 [open] 2026-12-15 (kit-testing:review-tests): A download check (a signature, a
+  checksum) can't be shown to fail with the real download, so its mutants survive
+  every test that only downloads the real thing. Give it a stand-in release the test
+  makes and signs itself, served by a stub in place of the download tool, and try
+  each way of tampering: a changed file, a changed list, a list signed by another
+  key, no signature. Evidence: here, removing the checksum comparison or the
+  signature check from the download script was caught only by that stand-in; the
+  full image build passed without either.
+- KC-31 [open] 2026-12-15 (kit-dev:run-locally): `zsh`, the default shell on macOS,
+  doesn't split an unquoted variable into words, so `docker run $OPTS image` passes
+  every flag as one argument and fails with "unknown flag". Run a command that
+  carries several flags in a variable through `bash`, or use an array. Evidence: two
+  trials here failed this way before any of them tested anything.
+- KC-32 [open] 2026-12-15 (kit-ci:ci-github-actions): The skill's pinning rules cover
+  `uses:` lines and service containers, and not a base image in a Dockerfile the
+  repo builds from: pin it by digest in the Dockerfile and add Dependabot's `docker`
+  ecosystem for that directory, so the pin doesn't go stale. Evidence: plan step 1.2
+  here added two Dockerfiles with digest pins and the Dependabot entry for them.

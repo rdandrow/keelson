@@ -324,6 +324,17 @@ Neither the app token above nor a fine-grained token can pull from it. On a lapt
 that is the owner's own `docker login` and stays outside Keelson. A cloud host would
 have to store such a token, so the AWS backend uses Amazon's registry (8.2).
 
+**Tested (2026-12-15, step 1.2):** `keelson build --push` pushed a project's image and
+its keeper's to a registry run on the loopback address, with `docker push` and no
+credential of Keelson's, and both were then pulled by the digests in `keelson.lock`.
+The keeper's image is pushed beside the project's, as `<image.registry>/keeper`.
+**Unverified:** that a hosted registry accepts that second name without being set up
+for it (Amazon's needs each repository created first); 7.2 tests it.
+
+**The build clones the project's repository with no credential**, so until 1.5 a
+private repository is built from a checkout on the builder's machine
+(`keelson build --source`).
+
 ## What this changes
 
 The plan's steps now say these.

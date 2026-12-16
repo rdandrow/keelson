@@ -106,6 +106,8 @@ a gap.
 | Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
 | A user override loosens a team guardrail | 7.3 floor |
 | A changed image, plugin or runtime version reaches instances unreviewed, or Claude Code updates itself | 1.2 lock file, pinned version with updates off, 7.2 images pulled by digest |
+| The Claude Code binary or its checksum list is changed where it is downloaded from | 1.2 the build checks the list's signature against a key fingerprint held in Keelson, and the binary against the list and the lock file |
+| The managed settings file can't be read, and Claude Code runs without it (its default) | 1.2 the image states the directory's mode, and a test starts a session as an ordinary user; 3.2 the agent's user can't bring it about, and a session doesn't start without it |
 | Usage or cost reported from inside the instance is wrong, so a budget never trips | 3.7 the broker counts usage on the responses it forwards; 1.6 marks each figure's source |
 
 ### Isolation between instances, users and the host

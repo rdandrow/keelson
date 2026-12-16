@@ -12,17 +12,23 @@ rather than deleting the section, so skills can tell "not applicable" from
 
 TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
 Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
-package, npm. So far `validate`, `--version` and `--help` exist. Two runtime
-dependencies: `ajv` (JSON Schema) and `yaml`.
+package, npm. So far `validate`, `build`, `--version` and `--help` exist. Two runtime
+dependencies: `ajv` (JSON Schema) and `yaml`. `build` runs Docker (buildx, with the
+containerd image store) and `git ls-remote`.
 
 ## Run
 
 - **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
-  `npm run -s keelson -- validate <manifest>` checks a manifest
+  `npm run -s keelson -- validate <manifest>` checks a manifest; `npm run -s keelson --
+  build <manifest> --source <checkout> --platform linux/arm64` builds an image (the
+  sample: copy `examples/sample/` to a scratch directory and `git init` it first)
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** n/a (nothing stays running)
-- **Services:** n/a until plan step 1.3 starts instances on Docker. Update this section then
+- **Services:** Docker Desktop must be running for `build` and for the image build
+  test. Nothing stays running: builds leave images named `keelson-local/*` (remove with
+  `docker image rm`) and build cache (`docker buildx prune`). Plan step 1.3 starts
+  instances; update this section then
 - **Production build:** none: `tsc` only type-checks. Plan step 9.2 adds a release build
 - **Worktree setup:** `npm ci` is enough. `scripts/scan-terms.sh` reads the main clone's
   `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
@@ -31,13 +37,18 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 
 ## Test
 
-- **Baseline (all gates):** `scripts/check.sh` (about 10 seconds): machine paths, the
-  private-name scan, ShellCheck, actionlint, the type check and every test. Locally a
-  missing ShellCheck or actionlint is only a warning, so read the output
+- **Baseline (all gates):** `scripts/check.sh`: machine paths, the private-name scan,
+  ShellCheck, actionlint, the type check and every test. About 30 seconds without
+  Docker; with Docker running the image build test adds one to two minutes with a warm
+  build cache, and several the first time (it downloads Claude Code, about 400 MB).
+  Locally a missing ShellCheck or actionlint is only a warning, and so is Docker not
+  running (the test is skipped), so read the output
 - **Unit / one test:** `npm test`; one file: `node --test src/cli.test.ts`; by name:
   `node --test --test-name-pattern="<text>" <file>`
 - **Scoped runs:** n/a (single package)
-- **E2E:** no browser tests. `scripts/pre-push.test.ts` runs the hook and `check.sh` end
+- **E2E:** no browser tests. `src/build.docker.test.ts` builds the sample's image with
+  a real Docker and runs it (needs a network); run it alone with
+  `node --test src/build.docker.test.ts`. `scripts/pre-push.test.ts` runs the hook and `check.sh` end
   to end in a throwaway clone with local remotes (most of the suite's time)
 - **Types / lint / format:** `npm run typecheck` (strict, see `tsconfig.json`);
   ShellCheck and actionlint run inside `scripts/check.sh`. No TypeScript linter, no
@@ -69,7 +80,8 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 - **Local skills:** `.claude/skills/contract-change/` (changing the manifest, the event
   log line or another published format) and `.claude/skills/design-step/` (a step whose
   output is a design page: evidence for each fact, trials against Claude Code,
-  decisions for the owner). The plan names the ones still to write, at the steps that
+  decisions for the owner), and `.claude/skills/runtime-pin/` (changing the Claude Code
+  version images carry). The plan names the ones still to write, at the steps that
   add them (1.3, 3.1, 3.3)
 
 ## Branching
@@ -95,7 +107,8 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 ## CI
 
 - **Workflows:** `.github/workflows/ci.yml`, on PRs and pushes to `main`: `Keelson
-  checks` runs `scripts/check.sh` on Ubuntu (about 30 seconds); `Tests (macOS)` runs
+  checks` runs `scripts/check.sh` on Ubuntu, image build test included, after a step
+  that turns on Docker's containerd image store (a few minutes); `Tests (macOS)` runs
   `npm test` (about a minute once it gets a runner)
 - **Required checks:** `Keelson checks`, by the rule in `CLAUDE.md`. GitHub doesn't
   enforce it: `main` had no ruleset or branch protection on 2026-12-10, so check it
@@ -113,10 +126,21 @@ dependencies: `ajv` (JSON Schema) and `yaml`.
 
 - **Package managers / lockfiles:** npm (`package-lock.json`)
 - **Upgrade policy:** Dependabot, monthly: actions in one group, dev minor and patch
-  updates in another, each major on its own. Each new dependency needs a reason in its PR
+  updates in another, each major on its own, and the base image digests in `docker/`.
+  Each new dependency needs a reason in its PR
 - **Held packages:** none
 - **Tooling traps:** Dependabot doesn't bump the `actionlint` pin in `ci.yml`: change its
-  version and checksum together, by hand.
+  version and checksum together, by hand. Nothing bumps the Claude Code version in
+  `src/runtime.ts`: a change there follows `.claude/skills/runtime-pin/`. Whether
+  Dependabot finds `docker/*.Dockerfile` (the names end in `.Dockerfile`) is
+  unverified until its first PR for them arrives; if a month passes without one,
+  check the Dependabot log on GitHub.
+  Docker Hub allows a machine with no sign-in about 100 image requests in six hours
+  and each image build makes two or more, so a long run of builds (a batch of
+  mutations took about 40) ends in "429 Too Many Requests"; the image build test is
+  then skipped off CI and says so. `docker login` raises the limit.
+  `zsh` doesn't split an unquoted variable into words, so `docker run $OPTS image`
+  passes one argument: run multi-flag trials through `bash`.
 
 ## Audit
 

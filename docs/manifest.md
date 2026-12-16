@@ -109,6 +109,44 @@ Every command that reads a manifest runs the same checks first and refuses an in
 one. Validation doesn't check that the files a manifest names exist (`policy`,
 `test_env.compose`, `image.setup_inputs`): the steps that read them do.
 
+## Building its image
+
+```sh
+keelson build                 # builds from ./keelson.yaml, writes ./keelson.lock
+keelson build <manifest> --platform linux/arm64   # one platform only
+keelson build --source .      # the app's code from this checkout, not from project.repo
+keelson build --update        # resolve the base image and the plugins again
+keelson build --push          # push the images to image.registry
+```
+
+`keelson build` (plan step 1.2) makes the project's image and writes
+[`keelson.lock`](lock.md) next to the manifest. It needs Docker with the containerd
+image store, which gives an image built on the machine the same digest a registry
+would. The image holds:
+
+- the app's code at `/workspace`, cloned from `project.repo` at the head of
+  `project.base_branch`, with its Git history. The clone uses no credential, so
+  `project.repo` must be a public `https://` URL until step 1.5. `--source
+  <directory>` copies a checkout from the machine instead, exactly as it is, untracked
+  files included: don't use it on a checkout that holds secrets
+- what `image.setup` installed, each command run in order in `/workspace`. The
+  commands stay in the image as `/opt/keelson/setup.sh`
+- Claude Code at the one version this Keelson is checked against, verified against
+  its publisher's signed checksum list, with every update path off and prompt-free
+  mode disabled (`/etc/claude-code/managed-settings.json`)
+- the manifest's plugins under `/opt/keelson/plugins`, each marketplace at the commit
+  the lock file records, enabled in the managed settings
+
+`image.base` must have Git, a shell and glibc (Claude Code's Linux build needs it): a
+Debian or Ubuntu image, not Alpine. The build says so when it doesn't.
+
+Images are built for `linux/amd64` and `linux/arm64` unless `--platform` names one.
+An image for the other kind of processor is built under emulation and is slower. The
+keeper's image is built alongside (`docs/architecture.md`).
+
+A manifest that lists anything under `agent.mcp` can't be built until Keelson's
+integrations catalog exists (step 3.3): the build refuses it.
+
 ## Fields
 
 "Read by" names the plan steps (`docs/plans/keelson-v1.md`) that use the field. A field
@@ -122,10 +160,10 @@ with no default and "no" under Required is simply absent when left out.
 | `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. In V1 the broker supports `https://github.com/<owner>/<repo>` only, and step 1.5 narrows the schema to it (`docs/credentials.md`) |
 | `project.base_branch` | no | `main` | 1.3 | `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
 | `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
-| `image.base` | yes | | 1.2 | The base image. Resolved to a digest in `keelson.lock` |
-| `image.setup` | no | none | 1.2 | Commands run once, in order, when the image is built |
+| `image.base` | yes | | 1.2 | The base image, with Git, a shell and glibc. Resolved to a digest in `keelson.lock`, and kept at that digest until `keelson build --update` |
+| `image.setup` | no | none | 1.2 | Shell commands run once, in order, in the app's checkout when the image is built. The build stops at the first that fails |
 | `image.setup_inputs` | no | none | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
-| `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest. Must be private (plan D19). Without it, images stay on the machine that built them |
+| `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest: an image name such as `ghcr.io/<owner>/<repo>`. Must be private (plan D19). The keeper's image goes beside it, as `<registry>/keeper`. Without it, images stay on the machine that built them, named `keelson-local/<project.name>` |
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
 | `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |
@@ -192,10 +230,10 @@ owner's approval (step 3.8).
 
 `keelson build` writes `keelson.lock` next to the manifest (step 1.2), and the project
 commits it. It records what the manifest resolved to: the base image's digest, the
-Claude Code version, each plugin's commit, the Keelson version, the built image's
-digest for each architecture, and the cloud host image once Phase 8 exists. `up` runs
-what the lock file names, so two people at the same commit get the same instance
-(step 7.4).
+Claude Code version, each plugin marketplace's commit, the Keelson version, the
+commit of the app's code, and the built image's digest for each architecture. `up`
+runs what the lock file names, so two people at the same commit get the same instance
+(step 7.4). Its fields are specified in [`docs/lock.md`](lock.md).
 
 ## What isn't in the manifest
 

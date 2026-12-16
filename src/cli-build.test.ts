@@ -1,0 +1,154 @@
+// The `build` command's arguments, files and output. What a build does is tested in
+// build.test.ts, and against a real Docker in build.docker.test.ts.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { main, type BuildIo } from "./cli.ts";
+import { serializeLock, validateLock } from "./lock.ts";
+
+const MANIFEST = `version: 0
+keelson: ">=0.1"
+project:
+  name: sample
+  repo: https://github.com/example/sample
+runtime: claude-code
+image:
+  base: node:24-bookworm
+`;
+const hex = (c: string, n = 64) => c.repeat(n);
+
+// An Io over these files, with tools that answer as Docker and Git do.
+function io(files: Record<string, string>) {
+  const builds: (readonly string[])[] = [];
+  const io: BuildIo = {
+    readFile(path) {
+      const text = files[path];
+      if (text === undefined) throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+      return text;
+    },
+    exists: (path) => files[path] !== undefined,
+    writeFile(path, text) {
+      files[path] = text;
+    },
+    tools: {
+      async exec(command, args) {
+        if (command === "git") return { code: 0, stdout: `${hex("1", 40)}\t${args.at(-1)}\n`, stderr: "" };
+        if (args[0] === "info") return { code: 0, stdout: '[["driver-type","io.containerd.snapshotter.v1"]]', stderr: "" };
+        if (args[1] === "imagetools") return { code: 0, stdout: JSON.stringify({ digest: `sha256:${hex("b")}` }), stderr: "" };
+        if (args[1] === "build") {
+          builds.push(args);
+          const digest = `sha256:${hex(args.includes("linux/amd64") ? "a" : "c")}`;
+          writeFileSync(args[args.indexOf("--metadata-file") + 1] as string, JSON.stringify({ "containerimage.digest": digest }));
+        }
+        return { code: 0, stdout: `${hex("3", 40)}\n`, stderr: "" };
+      },
+      fetchText: async () => JSON.stringify({ version: "2.1.332", platforms: { "linux-x64": { checksum: hex("a") }, "linux-arm64": { checksum: hex("c") } } }),
+      log() {},
+    },
+  };
+  return { io, files, builds };
+}
+
+const platformsOf = (builds: (readonly string[])[]) => [...new Set(builds.map((b) => b[b.indexOf("--platform") + 1]))];
+
+test("build writes keelson.lock next to the manifest and prints each platform's digests", async () => {
+  const f = io({ "proj/keelson.yaml": MANIFEST });
+  const r = await main(["build", "proj/keelson.yaml"], f.io);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(
+    r.stdout,
+    `  linux/amd64  image sha256:${hex("a")}  keeper sha256:${hex("a")}\n  linux/arm64  image sha256:${hex("c")}  keeper sha256:${hex("c")}\nproj/keelson.lock: written\n`,
+  );
+  const lock = validateLock(f.files["proj/keelson.lock"] ?? "");
+  assert.ok(lock.ok, JSON.stringify(lock));
+  assert.deepEqual(Object.keys(lock.lock.image), ["linux/amd64", "linux/arm64"]);
+  assert.deepEqual(platformsOf(f.builds), ["linux/amd64", "linux/arm64"]);
+});
+
+test("build reads ./keelson.yaml by default and takes its options in any order", async () => {
+  const f = io({ "keelson.yaml": MANIFEST });
+  const r = await main(["build", "--platform", "linux/arm64", "--source", "/a/checkout", "--platform", "linux/arm64"], f.io);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(f.files["keelson.lock"]);
+  assert.deepEqual(platformsOf(f.builds), ["linux/arm64"]);
+  // A platform named twice is built once: the project's image and the keeper's.
+  assert.equal(f.builds.length, 2);
+  assert.ok(f.builds[0]?.includes("app=/a/checkout"));
+  assert.equal(r.stdout.split("\n").length, 3);
+});
+
+test("build keeps an existing lock file's base digest, and --update doesn't", async () => {
+  const first = io({ "keelson.yaml": MANIFEST });
+  await main(["build"], first.io);
+  const moved = (first.files["keelson.lock"] ?? "").replaceAll(hex("b"), hex("9"));
+  const kept = io({ "keelson.yaml": MANIFEST, "keelson.lock": moved });
+  assert.equal((await main(["build"], kept.io)).code, 0);
+  assert.ok(kept.files["keelson.lock"]?.includes(hex("9")));
+  const updated = io({ "keelson.yaml": MANIFEST, "keelson.lock": moved });
+  assert.equal((await main(["build", "--update"], updated.io)).code, 0);
+  assert.ok(!updated.files["keelson.lock"]?.includes(hex("9")));
+});
+
+test("build refuses a lock file it can't read, and leaves it as it was", async () => {
+  const esc = String.fromCodePoint(27);
+  const bad = `{"version": 0, "kee${esc}lson": 1}`;
+  const f = io({ "keelson.yaml": MANIFEST, "keelson.lock": bad });
+  const r = await main(["build"], f.io);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /keelson\.lock is not a valid lock file\. Delete it to build without it\n$/);
+  assert.ok(!r.stderr.includes(esc));
+  assert.equal(f.files["keelson.lock"], bad);
+  assert.equal(f.builds.length, 0);
+});
+
+test("build refuses an invalid or missing manifest before building", async () => {
+  const f = io({ "keelson.yaml": MANIFEST.replace("version: 0", "version: 3") });
+  const r = await main(["build"], f.io);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /keelson\.yaml is not a valid manifest/);
+  assert.equal((await main(["build", "none.yaml"], f.io)).code, 1);
+  assert.equal(f.builds.length, 0);
+  assert.equal(f.files["keelson.lock"], undefined);
+});
+
+test("a failed build exits 1 with the reason and writes no lock file", async () => {
+  const f = io({ "keelson.yaml": MANIFEST.replace("https://github.com/example/sample", "git@github.com:example/sample.git") });
+  const r = await main(["build"], f.io);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /^keelson: build failed: project\.repo must be an https:\/\/ URL/);
+  assert.equal(f.files["keelson.lock"], undefined);
+  const unwritable = io({ "keelson.yaml": MANIFEST });
+  unwritable.io.writeFile = () => { throw new Error("EACCES: permission denied"); };
+  const w = await main(["build"], unwritable.io);
+  assert.equal(w.code, 1);
+  assert.equal(w.stderr, "keelson: can't write keelson.lock: EACCES: permission denied\n");
+});
+
+test("build's usage errors exit 2 and build nothing", async () => {
+  const cases: [string[], RegExp][] = [
+    [["--platform"], /--platform needs a value/],
+    [["--source"], /--source needs a value/],
+    [["--platform", "linux/riscv64"], /unknown platform: linux\/riscv64 \(use linux\/amd64 or linux\/arm64\)/],
+    [["--source", "a", "--source", "b"], /--source was given twice/],
+    [["--no-cache"], /unknown option: --no-cache/],
+    [["a.yaml", "b.yaml"], /unexpected argument: b\.yaml/],
+  ];
+  for (const [args, expected] of cases) {
+    const f = io({ "keelson.yaml": MANIFEST, "a.yaml": MANIFEST });
+    const r = await main(["build", ...args], f.io);
+    assert.equal(r.code, 2, args.join(" "));
+    assert.match(r.stderr, expected);
+    assert.equal(f.builds.length, 0);
+  }
+});
+
+test("every other command still goes through main", async () => {
+  const f = io({ "keelson.yaml": MANIFEST });
+  assert.equal((await main(["validate"], f.io)).stdout, "keelson.yaml: valid (manifest version 0)\n");
+  assert.equal((await main(["launch"], f.io)).code, 2);
+  assert.match((await main(["--help"], f.io)).stdout, /keelson build \[<manifest>\]/);
+  // A lock written by build is the text serializeLock gives.
+  await main(["build"], f.io);
+  const lock = validateLock(f.files["keelson.lock"] ?? "");
+  assert.ok(lock.ok && serializeLock(lock.lock) === f.files["keelson.lock"]);
+});

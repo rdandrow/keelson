@@ -6,11 +6,13 @@ finished project.**
 *A keelson is the beam fastened along a ship's keel to stiffen the hull. Keelson is
 the structure underneath your agents.* Pronounced "KEL-sun".
 
-> Status: **planning**. No instances run yet. What exists so far: the
+> Status: **early building**. No instances run yet, but `keelson build` makes a
+> project's image and its lock file. What else exists so far: the
 > [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a record
 > of [what Claude Code was checked to do](docs/runtime-claude-code.md), the
 > [architecture](docs/architecture.md) and [credential design](docs/credentials.md), the
 > [manifest spec](docs/manifest.md) with a command that checks a manifest against it,
+> the [lock file spec](docs/lock.md),
 > the [event log schema](docs/event-log.md), a [sample project](examples/sample/) that
 > later steps are built against, and the checks and tests that guard this repo.
 > The plan defines V1 as two developers building in identical instances from one
@@ -77,7 +79,7 @@ for type checking; Node's built-in test runner; Bash and ShellCheck for repo scr
 GitHub Actions for CI. Instances will run Claude Code on Docker first, then on AWS
 running the same image (see the plan).
 
-There's nothing to install and run yet. A quickstart arrives with Phase 1, built
+There are no instances to run yet. A quickstart arrives with Phase 1, built
 around the [sample project](examples/sample/) (plan steps 1.1 and 1.10). To work on Keelson itself:
 
 ```sh
@@ -85,9 +87,11 @@ npm ci                     # the pinned toolchain
 scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the checks
 scripts/check.sh           # everything CI runs, plus the private-name scan
 npm run -s keelson -- validate <manifest>   # check a keelson.yaml against the spec
+npm run -s keelson -- build <manifest>      # build its image and write keelson.lock
 ```
 
-You need Node 26, git, ShellCheck and actionlint. The private-name scan reads a gitignored
+You need Node 26, git, ShellCheck and actionlint, and Docker (with the containerd
+image store, Docker Desktop's default) to build images or run the test that does. The private-name scan reads a gitignored
 `.forbidden-terms` file, one name per line, listing anything that must never be
 published. It fails closed, so create the file with at least one term before running
 the checks. [`CLAUDE.md`](CLAUDE.md) has the rules every change follows.

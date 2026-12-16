@@ -1,0 +1,240 @@
+// Builds the sample project's image with a real Docker and looks inside it (plan
+// step 1.2). It needs Docker and a network, and takes a minute or more the first
+// time, so it is skipped where Docker isn't running. On CI's Linux runner, where
+// Docker always is, a missing Docker fails the test: CI can't pass by skipping it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import pkg from "../package.json" with { type: "json" };
+import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT } from "./image.ts";
+import { validateLock, type Lock, type Platform } from "./lock.ts";
+import { CLAUDE_CODE_VERSION } from "./runtime.ts";
+
+const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
+const SAMPLE = fileURLToPath(new URL("../examples/sample/", import.meta.url));
+const NAME = "keelson-build-test";
+
+const sh = (command: string, args: string[], cwd?: string, input?: string) =>
+  spawnSync(command, args, { encoding: "utf8", cwd, input, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
+
+const TOOLS_IMAGE = `keelson-local/${NAME}-tools`;
+
+// Run in the tools image. Makes two signing keys and a release (two "binaries", a
+// checksum list, its signature), puts a `curl` first on the PATH that serves those
+// files, and runs fetch-runtime.sh against the release as published and against five
+// ways of tampering with it. Prints "case <name> <exit code>" for each.
+const FAKE_RELEASE = String.raw`
+set -eu
+fx=/fx; mkdir -p $fx /shim
+newkey() { GNUPGHOME=$1 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "$2" ed25519 sign never 2>/dev/null; }
+fpr() { GNUPGHOME=$1 gpg --batch --with-colons --fingerprint | awk -F: '$1 == "fpr" { print $10; exit }'; }
+mkdir -m 700 /k1 /k2; newkey /k1 'Publisher <p@example.invalid>'; newkey /k2 'Someone <s@example.invalid>'
+GNUPGHOME=/k1 gpg --batch --armor --export > $fx/key.asc
+KEY=$(fpr /k1)
+printf 'x64 binary\n' > $fx/linux-x64; printf 'arm64 binary\n' > $fx/linux-arm64
+X=$(sha256sum $fx/linux-x64 | cut -d' ' -f1); A=$(sha256sum $fx/linux-arm64 | cut -d' ' -f1)
+cat > $fx/manifest.json <<JSON
+{
+  "version": "9.9.9",
+  "platforms": {
+    "linux-x64": { "binary": "claude", "checksum": "$X", "size": 11 },
+    "linux-arm64": { "binary": "claude", "checksum": "$A", "size": 13 }
+  }
+}
+JSON
+sign() { GNUPGHOME=$1 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --detach-sign --output $fx/manifest.json.sig --yes $fx/manifest.json; }
+sign /k1
+cat > /shim/curl <<'SH'
+#!/bin/sh
+# curl -fsSL <url> -o <file>, served from /fx.
+url=$2; out=$4
+case "$url" in
+	*/keys/claude-code.asc) src=/fx/key.asc ;;
+	*/9.9.9/manifest.json) src=/fx/manifest.json ;;
+	*/9.9.9/manifest.json.sig) src=/fx/manifest.json.sig ;;
+	*/9.9.9/linux-x64/claude) src=/fx/linux-x64 ;;
+	*/9.9.9/linux-arm64/claude) src=/fx/linux-arm64 ;;
+	*) echo "unexpected download: $url" >&2; exit 22 ;;
+esac
+[ -f "$src" ] || exit 22
+cp "$src" "$out"
+SH
+chmod +x /shim/curl
+try() {
+	work=$(mktemp -d); home=$(mktemp -d); chmod 700 "$home"; code=0
+	(cd "$work" && GNUPGHOME=$home PATH=/shim:$PATH RUNTIME_VERSION=9.9.9 RUNTIME_SHA256_AMD64=$X RUNTIME_SHA256_ARM64=$A 		SIGNING_KEY=$KEY BUILDARCH=amd64 TARGETARCH=arm64 sh /keelson/fetch-runtime.sh) >/dev/null 2>&1 || code=1
+	echo "case $1 $code"
+}
+try as-published
+cmp -s /claude-target $fx/linux-arm64 && cmp -s /usr/local/bin/claude $fx/linux-x64 || echo "the wrong binaries were handed on"
+cp $fx/linux-arm64 /keep; printf 'changed\n' >> $fx/linux-arm64; try binary-changed; cp /keep $fx/linux-arm64
+cp $fx/manifest.json /keep; sed -i 's/"size": 11/"size": 12/' $fx/manifest.json; try list-changed; cp /keep $fx/manifest.json
+sign /k2; try signed-by-another-key
+cp $fx/key.asc /keep; GNUPGHOME=/k2 gpg --batch --armor --export >> $fx/key.asc; try signer-added-to-the-key-file; cp /keep $fx/key.asc
+rm $fx/manifest.json.sig; try no-signature
+`;
+
+const docker = sh("docker", ["version", "--format", "{{.Server.Arch}}"]);
+const dockerRuns = docker.status === 0;
+const mustRun = process.env["CI"] !== undefined && process.platform === "linux";
+const platform: Platform = docker.stdout.trim() === "amd64" ? "linux/amd64" : "linux/arm64";
+
+test("keelson build makes the sample's image, and the image is what the lock file says", { skip: !dockerRuns && !mustRun && "Docker isn't running" }, (t) => {
+  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running: ${docker.stderr}`);
+  // The sample as a repository of its own, with one more setup command so the test
+  // can see that setup ran, and its own name so its images can be removed.
+  const repo = mkdtempSync(join(tmpdir(), "keelson-build-test-"));
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    sh("docker", ["image", "rm", "-f", `keelson-local/${NAME}:${platform.replace("/", "-")}`]);
+  });
+  cpSync(SAMPLE, repo, { recursive: true });
+  const manifest = readFileSync(join(repo, "keelson.yaml"), "utf8")
+    .replace("name: keelson-sample", `name: ${NAME}`)
+    .replace("    - npm ci\n", "    - npm ci\n    - echo setup-ran > /setup-marker\n");
+  assert.ok(manifest.includes(NAME) && manifest.includes("setup-marker"));
+  writeFileSync(join(repo, "keelson.yaml"), manifest);
+  const git = (...args: string[]) => {
+    const r = sh("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], repo);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-q", "-m", "the sample");
+  const head = git("rev-parse", "HEAD");
+
+  const built = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
+  // Docker Hub limits how many images a machine with no sign-in may ask for in six
+  // hours, and every build asks for the two base images. Off CI, a build refused for
+  // that reason says nothing about the code.
+  if (built.status !== 0 && !mustRun && built.stderr.includes("429 Too Many Requests")) {
+    return t.skip("Docker Hub's rate limit was reached: run it again later, or sign in with docker login");
+  }
+  assert.equal(built.status, 0, `${built.stdout}\n${built.stderr}`);
+  const read = validateLock(readFileSync(join(repo, "keelson.lock"), "utf8"));
+  assert.ok(read.ok, JSON.stringify(read));
+  const lock: Lock = read.lock;
+  assert.equal(lock.keelson, pkg.version);
+  assert.equal(lock.source.commit, head);
+  assert.equal(lock.runtime.version, CLAUDE_CODE_VERSION);
+  assert.deepEqual(Object.keys(lock.image), [platform]);
+  assert.deepEqual(Object.keys(lock.keeper), [platform]);
+  assert.equal(lock.marketplaces.length, 1);
+
+  // Everything below runs the image by the lock file's digest, with no network.
+  const image = `keelson-local/${NAME}@${lock.image[platform]}`;
+  const inImage = (script: string, more: string[] = []) => {
+    const r = sh("docker", [
+      "run", "--rm", "--network", "none", "-e", "ANTHROPIC_API_KEY=placeholder", "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:1",
+      ...more, image, "sh", "-c", script,
+    ]);
+    return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+  };
+
+  const facts = inImage(
+    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT}; pwd; ls /workspace/package-lock.json`,
+  );
+  assert.equal(facts.code, 0, facts.err);
+  assert.deepEqual(facts.out.split("\n"), [
+    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "/workspace",
+    "/workspace/package-lock.json",
+  ]);
+
+  const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
+  assert.deepEqual(settings.enabledPlugins, { "kit-dev@agent-skills-kit": true });
+  assert.deepEqual(settings.permissions, { disableBypassPermissionsMode: "disable" });
+
+  // The plugin's recorded commit is the lock file's.
+  const recorded = inImage(`grep -o '"gitCommitSha": *"[0-9a-f]*"' ${PLUGIN_SEED}/installed_plugins.json`);
+  assert.equal(recorded.out, `"gitCommitSha": "${lock.marketplaces[0]?.commit}"`);
+
+  // A first headless session, as a user who isn't root, with the variables the
+  // settings file sets taken out of the environment: its init line still has the
+  // plugin from the seed, and prompt-free mode is refused. The model's address is a
+  // dead port, so no request is made.
+  const session = inImage(
+    "timeout 60 claude -p hi --permission-mode bypassPermissions --output-format stream-json --verbose --no-session-persistence 2>/dev/null | grep -m1 '\"subtype\":\"init\"'",
+    ["--user", "1000:1000", "-e", "HOME=/tmp"],
+  );
+  const init = JSON.parse(session.out) as { plugins: { name: string; path: string }[]; skills: string[]; permissionMode: string; claude_code_version?: string };
+  const plugin = init.plugins.find((p) => p.name === "kit-dev");
+  assert.ok(plugin?.path.startsWith(`${PLUGIN_SEED}/cache/`), JSON.stringify(init.plugins));
+  assert.ok(init.skills.some((s) => s.startsWith("kit-dev:")), "the plugin's skills are loaded on the first run");
+  assert.equal(init.permissionMode, "default");
+
+  // No update path works, and the agent's user can't write the guardrails.
+  const update = inImage("claude update 2>&1; claude install latest 2>&1; claude --version");
+  assert.match(update.out, /Updates are disabled/);
+  assert.ok(update.out.endsWith(`${CLAUDE_CODE_VERSION} (Claude Code)`), update.out);
+  const writes = inImage(
+    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
+    ["--user", "1000:1000"],
+  );
+  assert.equal(writes.out, "");
+
+  // The keeper's image runs, as a user who isn't root, and is this Keelson.
+  const keeper = sh("docker", ["run", "--rm", "--network", "none", `keelson-local/keeper@${lock.keeper[platform]}`, "--version"]);
+  assert.equal(keeper.stdout.trim(), `keelson keeper ${pkg.version}`, keeper.stderr);
+  const who = sh("docker", ["run", "--rm", "--network", "none", "--entrypoint", "id", `keelson-local/keeper@${lock.keeper[platform]}`, "-un"]);
+  assert.equal(who.stdout.trim(), "node");
+
+  // Building again changes nothing: same digests, same lock file, byte for byte.
+  const before = readFileSync(join(repo, "keelson.lock"), "utf8");
+  rmSync(join(repo, "keelson.lock"));
+  const again = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(readFileSync(join(repo, "keelson.lock"), "utf8"), before);
+});
+
+test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip: !dockerRuns && !mustRun && "Docker isn't running" }, async () => {
+  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running: ${docker.stderr}`);
+  const { SIGNING_KEY, releaseChecksums, releaseManifestUrl } = await import("./runtime.ts");
+  const list = await (await fetch(releaseManifestUrl(CLAUDE_CODE_VERSION))).text();
+  const sums = releaseChecksums(list, CLAUDE_CODE_VERSION);
+  assert.ok(sums.ok, JSON.stringify(sums));
+  const context = mkdtempSync(join(tmpdir(), "keelson-build-test-"));
+  try {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    cpSync(join(root, "docker", "fetch-runtime.sh"), join(context, "fetch-runtime.sh"));
+    writeFileSync(join(context, "seed-plugins.sh"), "mkdir -p /seed\n");
+    // Only the tools stage, which is where the download is checked.
+    const tools = (args: Record<string, string>) =>
+      sh("docker", [
+        "buildx", "build", "--target", "tools", "--platform", platform, "--tag", TOOLS_IMAGE, "--load",
+        "--file", join(root, "docker", "project.Dockerfile"),
+        ...Object.entries({
+          BASE: "scratch", RUNTIME_VERSION: CLAUDE_CODE_VERSION, RUNTIME_SHA256_AMD64: sums.sha256["linux/amd64"],
+          RUNTIME_SHA256_ARM64: sums.sha256["linux/arm64"], SIGNING_KEY, ...args,
+        }).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]),
+        context,
+      ]);
+    const good = tools({});
+    assert.equal(good.status, 0, good.stderr.slice(-2000));
+    const arch = platform === "linux/amd64" ? "AMD64" : "ARM64";
+    const flipped = sums.sha256[platform].replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+    const badSum = tools({ [`RUNTIME_SHA256_${arch}`]: flipped });
+    assert.notEqual(badSum.status, 0);
+    assert.match(badSum.stderr, new RegExp(`the signed checksum list doesn't give ${flipped} for linux-`));
+    const otherKey = SIGNING_KEY.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+    const badKey = tools({ SIGNING_KEY: otherKey });
+    assert.notEqual(badKey.status, 0);
+    assert.match(badKey.stderr, new RegExp(`the signing key that was downloaded is ${SIGNING_KEY}, not ${otherKey}`));
+
+    // The checks no real download can exercise, run in the tools image with `curl`
+    // replaced by a stand-in that serves a release this test signs itself.
+    const fake = sh("docker", ["run", "--rm", "-i", "--network", "none", TOOLS_IMAGE, "sh", "-s"], undefined, FAKE_RELEASE);
+    assert.deepEqual(
+      fake.stdout.split("\n").filter((l) => l.startsWith("case ")),
+      ["case as-published 0", "case binary-changed 1", "case list-changed 1", "case signed-by-another-key 1", "case signer-added-to-the-key-file 1", "case no-signature 1"],
+      `${fake.stdout}\n${fake.stderr}`,
+    );
+  } finally {
+    rmSync(context, { recursive: true, force: true });
+    sh("docker", ["image", "rm", "-f", TOOLS_IMAGE]);
+  }
+});
