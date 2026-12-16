@@ -148,6 +148,11 @@ Images are built for `linux/amd64` and `linux/arm64` unless `--platform` names o
 An image for the other kind of processor is built under emulation and is slower. The
 keeper's image is built alongside (`docs/architecture.md`).
 
+Each image is tagged `<platform>` (the newest build, such as `linux-arm64`) and
+`<platform>-<the digest's first 12 digits>`. The second tag never moves, so the image
+an earlier lock file names still runs after a rebuild, and it is the one `--push`
+pushes. Old images therefore stay until you remove them with `docker image rm`.
+
 A manifest that lists anything under `agent.mcp` can't be built until Keelson's
 integrations catalog exists (step 3.3): the build refuses it.
 

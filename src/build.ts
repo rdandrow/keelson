@@ -73,10 +73,18 @@ export function keeperName(manifest: Manifest): string {
   return manifest.image.registry === undefined ? "keelson-keeper" : `${manifest.image.registry}/keeper`;
 }
 
-// A tag is needed to push an image and to keep it from being pruned. Nothing runs
-// by it: `up` runs the lock file's digest.
+// The tag of the newest image built for a platform. The next build moves it. Nothing
+// runs by a tag: `up` runs the lock file's digest.
 export function platformTag(name: string, platform: Platform): string {
   return `${name}:${platform.replace("/", "-")}`;
+}
+
+// The tag an image keeps. Docker finds <name>@<digest> only while some tag of that
+// name is on the image, so with the moving tag alone each build would take away the
+// image an earlier lock file names (another branch's, or the keeper's for another
+// project). It is also the tag that is pushed, so a registry keeps the image too.
+export function digestTag(name: string, platform: Platform, digest: string): string {
+  return `${platformTag(name, platform)}-${digest.slice("sha256:".length, "sha256:".length + 12)}`;
 }
 
 export async function build(options: BuildOptions, tools: Tools): Promise<BuildResult> {
@@ -148,7 +156,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   const keeperDigests: Digests = {};
   for (const platform of platforms) {
     tools.log(`building ${name} for ${platform}`);
-    image[platform] = await buildImage(exec, context, platform, platformTag(name, platform), [
+    image[platform] = await buildImage(exec, context, platform, name, [
       "--file", join(options.keelsonRoot, "docker", "project.Dockerfile"),
       "--build-arg", `BASE=${base.ref}`,
       "--build-arg", `RUNTIME_VERSION=${CLAUDE_CODE_VERSION}`,
@@ -158,7 +166,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
       ...source.args,
     ]);
     tools.log(`building ${keeper} for ${platform}`);
-    keeperDigests[platform] = await buildImage(exec, context, platform, platformTag(keeper, platform), [
+    keeperDigests[platform] = await buildImage(exec, context, platform, keeper, [
       "--file", join(options.keelsonRoot, "docker", "keeper.Dockerfile"),
       "--build-context", `keelson=${options.keelsonRoot}`,
     ]);
@@ -207,7 +215,10 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   // Pushed last, so nothing reaches a registry from a build that didn't finish.
   if (options.push) {
     for (const platform of platforms) {
-      for (const tag of [platformTag(name, platform), platformTag(keeper, platform)]) {
+      for (const tag of [
+        digestTag(name, platform, image[platform] as string),
+        digestTag(keeper, platform, keeperDigests[platform] as string),
+      ]) {
         tools.log(`pushing ${tag}`);
         const r = await exec("docker", ["push", tag], { show: true });
         if (r.code !== 0) throw new BuildError(`docker push ${tag} failed (exit ${r.code})`);
@@ -336,7 +347,8 @@ async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
 // Builds one image for one platform into Docker's own image store and returns its
 // digest. Provenance and SBOM attestations are off so the digest is the image's own
 // and not a list's: it is what `docker run <name>@<digest>` takes.
-async function buildImage(exec: Exec, context: string, platform: Platform, tag: string, args: readonly string[]): Promise<string> {
+async function buildImage(exec: Exec, context: string, platform: Platform, name: string, args: readonly string[]): Promise<string> {
+  const tag = platformTag(name, platform);
   const metadata = join(context, `metadata-${platform.replace("/", "-")}.json`);
   rmSync(metadata, { force: true });
   const r = await exec(
@@ -355,6 +367,9 @@ async function buildImage(exec: Exec, context: string, platform: Platform, tag: 
     digest = undefined;
   }
   if (typeof digest !== "string" || !DIGEST.test(digest)) throw new BuildError(`Docker reported no digest for ${tag}`);
+  const kept = digestTag(name, platform, digest);
+  const tagged = await exec("docker", ["tag", `${name}@${digest}`, kept]);
+  if (tagged.code !== 0) throw new BuildError(`can't tag ${kept}: ${escapeText(firstLine(tagged.stderr))}`);
   return digest;
 }
 

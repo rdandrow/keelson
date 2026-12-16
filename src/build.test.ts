@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, imageName, keeperName, platformTag, type BuildOptions, type ExecOptions, type ExecResult, type Tools } from "./build.ts";
+import { build, digestTag, imageName, keeperName, platformTag, type BuildOptions, type ExecOptions, type ExecResult, type Tools } from "./build.ts";
 import { serializeLock, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, SIGNING_KEY } from "./runtime.ts";
@@ -327,18 +327,30 @@ test("images are named for the registry when there is one, and pushed only when 
   const r = await build(options({ manifest: m, push: true }), f.tools);
   assert.ok(r.ok);
   assert.deepEqual(f.calls.filter((c) => c.args[0] === "push").map((c) => c.args[1]), [
-    "ghcr.io/example/sample:linux-arm64",
-    "ghcr.io/example/sample/keeper:linux-arm64",
+    `ghcr.io/example/sample:linux-arm64-${hex("1", 12)}`,
+    `ghcr.io/example/sample/keeper:linux-arm64-${hex("2", 12)}`,
   ]);
   assert.deepEqual(await build(options({ push: true }), fake().tools), { ok: false, error: "--push needs image.registry in the manifest" });
   const refused = await build(options({ manifest: m, push: true }), fake((c) => (c.args[0] === "push" ? { code: 1 } : undefined)).tools);
-  assert.deepEqual(refused, { ok: false, error: "docker push ghcr.io/example/sample:linux-arm64 failed (exit 1)" });
+  assert.deepEqual(refused, { ok: false, error: `docker push ghcr.io/example/sample:linux-arm64-${hex("1", 12)} failed (exit 1)` });
   // Nothing is pushed from a build that doesn't end in a valid lock: here the
   // Keelson version isn't one the lock file takes.
   const invalid = fake();
   const unfinished = await build(options({ manifest: m, push: true, keelsonVersion: "0.2.0-rc.1" }), invalid.tools);
   assert.ok(!unfinished.ok && /^the build made a lock file that isn't valid: keelson: /.test(unfinished.error), JSON.stringify(unfinished));
   assert.ok(!invalid.calls.some((c) => c.args[0] === "push"));
+});
+
+test("every image built gets a tag of its own, so a later build doesn't take an earlier lock's image away", async () => {
+  assert.equal(digestTag("x/y", "linux/amd64", `sha256:${"0123456789abcdef".repeat(4)}`), "x/y:linux-amd64-0123456789ab");
+  const f = fake();
+  assert.ok((await build(options(), f.tools)).ok);
+  assert.deepEqual(f.calls.filter((c) => c.args[0] === "tag").map((c) => c.args), [
+    ["tag", `keelson-local/sample@sha256:${hex("1")}`, `keelson-local/sample:linux-arm64-${hex("1", 12)}`],
+    ["tag", `keelson-keeper@sha256:${hex("2")}`, `keelson-keeper:linux-arm64-${hex("2", 12)}`],
+  ]);
+  const refused = await build(options(), fake((c) => (c.args[0] === "tag" ? { code: 1, stderr: "no such image\n" } : undefined)).tools);
+  assert.deepEqual(refused, { ok: false, error: `can't tag keelson-local/sample:linux-arm64-${hex("1", 12)}: no such image` });
 });
 
 test("what can't be built is refused before Docker runs", async () => {
