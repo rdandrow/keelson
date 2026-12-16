@@ -52,6 +52,12 @@ runtime's binary, the setup script):
   creates its parent directory gives the directory that mode too, with no search
   permission, and only root can then read the file. Claude Code run by anyone else
   skips managed settings it can't read and carries on with none.
+- **Copy it in after `image.setup` has run**, into the directory the Dockerfile's last
+  stage cleans. Setup runs as root, and so does every install script of every
+  dependency: the first version put the guardrails in first, and a setup command that
+  deleted the managed settings gave an image that built without a word and allowed
+  prompt-free mode (audit of PR #10). The image test's setup tries to overwrite each
+  of them: add a new one to its list.
 - Put a Claude Code variable in the managed settings' `env`, not in the image's
   `ENV`: a shell can unset the second.
 
@@ -70,6 +76,10 @@ image by the lock file's digest with no network.
 - **A check the real download can't reach** (a changed binary, a list signed by
   another key) runs against a stand-in release the test signs itself: see
   `FAKE_RELEASE`.
+- **gpg's `VALIDSIG` and exit code don't mean the key is good**: a revoked or expired
+  key gives both. Look for `GOODSIG` beside it.
+- **What is built once per platform can differ per platform.** Read a fact the lock
+  file states from every image, not the first.
 - **Break it and watch the test fail** (`kit-testing:review-tests`): remove the
   Dockerfile line or the setting and run the Docker test. Each run takes a minute or
   two, so list the mutations and run them in one background batch, and don't edit
@@ -80,6 +90,8 @@ image by the lock file's digest with no network.
 - Build for both platforms once by hand before the PR
   (`keelson build ... --platform linux/amd64 --platform linux/arm64`): the test
   builds only the machine's own, and the other runs under emulation.
+- Docker finds `<name>@<digest>` only while a tag of that name is on the image. A tag
+  that moves takes the old digest with it, so each image keeps a tag of its own.
 - A change to naming, tags or pushing: try it against a registry on the loopback
   address (`docker run -d -p 127.0.0.1:<port>:5000 registry:2`), pull by the lock
   file's digest, and remove the registry afterwards.

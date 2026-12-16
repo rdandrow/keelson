@@ -58,7 +58,7 @@ steps (`docs/plans/keelson-v1.md`) that use the field.
 | `version` | all | The lock file schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | 7.4 | The Keelson version that built the image |
 | `source.repo` | 1.3 | The manifest's `project.repo` at the build |
-| `source.commit` | 1.3 | The commit of the app's code in the image. `up` compares the manifest's `image.setup_inputs` at this commit and at the base branch's head to decide whether setup runs again. With `--source` it is the commit that was checked out, which `project.repo` may not have yet |
+| `source.commit` | 1.3 | The commit of the app's code in the image. `up` compares the manifest's `image.setup_inputs` at this commit and at the base branch's head to decide whether setup runs again. With `--source` it is the commit that was checked out (the build stops if that changed between two platforms), which `project.repo` may not have yet |
 | `base.image` | 1.2 | The manifest's `image.base` at the build. A later build keeps `base.digest` while this still matches the manifest |
 | `base.digest` | 1.2 | What `base.image` resolved to: the digest of the image, or of its list of images when it has one for each platform |
 | `runtime.name` | 1.2 | The manifest's `runtime` |
@@ -77,7 +77,8 @@ digits. A checksum is 64.
 Every command that reads a lock file checks it first and refuses an invalid one:
 
 1. The file reads one way, by the rules the manifest is read by
-   (`docs/manifest.md`): no key appears twice, and there are no YAML tags or aliases.
+   (`docs/manifest.md`): no key appears twice, no tag is unknown, and no
+   alias is without its anchor.
 2. `version` is a lock file version this Keelson reads. If it isn't, nothing else is
    checked.
 3. Every field matches the schema.

@@ -165,6 +165,12 @@ containerd image store) and `git ls-remote`.
     for another route. Finding behind it: PR #9, `repository_id` "will be ignored"
     when it can't apply, a rate limit quoted from the OAuth apps page for a GitHub
     App, and "can't revoke" with `POST /credentials/revoke` available
+  - A build that runs more than once (per platform, or again later): change the input
+    between two runs, and use the earlier run's output after the later one. Findings
+    behind it: PR #10, one lock file naming one commit for images of two, and a
+    rebuild that left the earlier lock file's image impossible to run
+  - What runs as root after a guardrail is put in place: have it remove the guardrail.
+    Finding behind it: PR #10, `image.setup` could delete the managed settings
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints

@@ -227,7 +227,9 @@ question that blocks Phase 1.
     built. From 1.2: the lock file's `source.commit` is the commit the image was
     built at, and the setup commands are in the image as `/opt/keelson/setup.sh`.
     `up` refuses a lock file with no digest for the machine's platform, and says to
-    build for it. Either way the image holds one commit with `origin` set to
+    build for it. The setup commands need root, and root can change the guardrails
+    the build put in after them: settle here who re-runs them and how the guardrails
+    are kept. Either way the image holds one commit with `origin` set to
     `project.repo`: detached when cloned from it, on its branch when built with
     `--source`. `up` works from either.
   - `up` makes the instance as a group (0.6): two private networks, the keeper, then the

@@ -285,3 +285,14 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   run's skip (the variable the hook test already sets) from the start. Evidence:
   here the image build test would have run seven or more times in one check, racing
   under one image name; a review found it before CI did.
+- KC-35 [open] 2026-12-16 (kit-dev:audit-pr): For anything that writes a record of
+  what it built (a lock file, a digest, a manifest), add two probes to the lenses:
+  change the input while it runs, and use the older record after a newer run. Both
+  need the real tool, and neither shows in a diff. Evidence: the audit of PR #10 here
+  found a lock file naming one commit for two images of different commits, and a
+  rebuild that made the earlier lock's image impossible to run, after two reviews.
+- KC-36 [open] 2026-12-16 (kit-testing:review-tests): A test case that expects a
+  refusal can pass because something set up by an earlier case is refused first. Put
+  an accepted case right before it, so the refusal has one possible cause. Evidence:
+  here a new "revoked key" case passed on the unfixed script, because the file was
+  still signed by the previous case's wrong key.
