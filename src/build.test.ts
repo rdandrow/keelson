@@ -420,8 +420,19 @@ test("a tool that fails or answers with something else ends the build with the r
   });
 });
 
-test("text a tool or a manifest supplied is escaped in the build's error", async () => {
+test("text a tool or a manifest supplied is escaped in the build's progress and error", async () => {
   const esc = String.fromCodePoint(27);
+  const m = manifest("", `"https://github.com/e/s\\u202e"`);
+  m.image.base = `node:24${esc}[2J`;
+  m.image.registry = `ghcr.io/x${esc}[2J`;
+  m.project.base_branch = `main${esc}`;
+  for (const answer of [() => undefined, (c: Call) => (c.args[0] === "push" ? { code: 1 } : undefined), (c: Call) => (isBuild(c) ? { code: 1 } : undefined)]) {
+    const f = fake(answer);
+    const r = await build(options({ manifest: m, push: true }), f.tools);
+    const printed = [...f.logs, r.ok ? "" : r.error].join("");
+    assert.ok(f.logs.length > 2 && printed.includes("\\u001b"), printed);
+    assert.ok(!/[\u001b\u202e]/.test(printed), JSON.stringify(printed));
+  }
   const r = await build(options(), fake((c) => (c.args[1] === "imagetools" ? { code: 1, stderr: `bad${esc}[2J\n` } : undefined)).tools);
   assert.ok(!r.ok && !r.error.includes(esc) && r.error.includes("\\u001b"), JSON.stringify(r));
 });

@@ -9,7 +9,7 @@ import { managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts"
 import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type Platform } from "./lock.ts";
 import type { Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, releaseChecksums, releaseManifestUrl, SIGNING_KEY } from "./runtime.ts";
-import { escapeText } from "./schema.ts";
+import { escapeControls, escapeText } from "./schema.ts";
 
 export interface ExecResult {
   code: number;
@@ -87,12 +87,19 @@ export function digestTag(name: string, platform: Platform, digest: string): str
   return `${platformTag(name, platform)}-${digest.slice("sha256:".length, "sha256:".length + 12)}`;
 }
 
-export async function build(options: BuildOptions, tools: Tools): Promise<BuildResult> {
+export async function build(options: BuildOptions, given: Tools): Promise<BuildResult> {
+  // Progress and errors name images, branches and addresses from the manifest. Each is
+  // escaped here, where every line passes, so none can drive the user's terminal.
+  const tools: Tools = {
+    exec: (command, args, more) => given.exec(command, args, more),
+    fetchText: (url) => given.fetchText(url),
+    log: (line) => given.log(escapeControls(line)),
+  };
   const context = mkdtempSync(join(tmpdir(), "keelson-build-"));
   try {
     return { ok: true, lock: await run(options, tools, context) };
   } catch (e) {
-    if (e instanceof BuildError) return { ok: false, error: e.message };
+    if (e instanceof BuildError) return { ok: false, error: escapeControls(e.message) };
     throw e;
   } finally {
     rmSync(context, { recursive: true, force: true });
