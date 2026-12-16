@@ -36,7 +36,9 @@
         },
         "repo": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:[^/?#]*@)(?![Hh][Tt][Tt][Pp][Ss]?://[^/?#]*@)",
+          "description": "where the app's code is cloned from, with no user name, password or token in the URL"
         },
         "base_branch": {
           "type": "string",

@@ -272,6 +272,24 @@ test("each pattern in the schema holds at its edge", () => {
   assert.match(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(64)}`))[0] ?? "", /^project\.name: not valid/);
 });
 
+test("a project.repo that holds a credential is refused, and the error doesn't repeat it", () => {
+  const repo = (url: string) => errorsFor((t) => t.replace(/^ {2}repo: .*$/m, `  repo: ${JSON.stringify(url)}`));
+  for (const url of [
+    "https://user:s3cret@github.com/example/sample", "https://s3cret@github.com/example/sample",
+    "HTTPS://s3cret@github.com/example/sample", "http://:s3cret@example.com/x", "ssh://git:s3cret@example.com/x",
+  ]) {
+    const errors = repo(url);
+    assert.equal(errors.length, 1, `${url}: ${JSON.stringify(errors)}`);
+    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: .*no user name, password or token/);
+    assert.ok(!errors[0]?.includes("s3cret"), errors[0]);
+  }
+  // An @ that names no credential: after the host, or a user name SSH needs.
+  for (const url of [
+    "https://github.com/example/sample", "https://example.com/@scope/app", "git@github.com:example/sample.git",
+    "ssh://git@example.com:22/x", "ssh://example.com:22/a@b", "/a/path",
+  ]) assert.deepEqual(repo(url), [], url);
+});
+
 test("errors hold no control character from the file, for any caller", () => {
   const esc = String.fromCodePoint(0x1b);
   const r = validateManifest(MINIMAL + `x: !<a${esc}[31mred> 1\n`, "0.1.0");
