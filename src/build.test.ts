@@ -265,6 +265,29 @@ test("a slash at the end of project.repo doesn't change what is cloned", async (
   assert.equal(buildArgs(f.calls.find(isBuild) as Call)["ORIGIN"], "https://github.com/example/sample");
 });
 
+test("a --source build reads the commit from every platform's image, and refuses two that differ", async (t) => {
+  const dir = checkout(t);
+  const both: Partial<BuildOptions> = { sourceDir: dir, platforms: ["linux/amd64", "linux/arm64"] };
+  const f = fake();
+  const r = await build(options(both), f.tools);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.lock.source.commit, hex("3", 40));
+  const runs = f.calls.filter((c) => c.args[0] === "run");
+  assert.deepEqual(runs.map((c) => [c.args[c.args.indexOf("--platform") + 1], c.args.find((a) => a.includes("@sha256:"))]), [
+    ["linux/amd64", `keelson-local/sample@sha256:${hex("1")}`],
+    ["linux/arm64", `keelson-local/sample@sha256:${hex("3")}`],
+  ]);
+  // A commit made while the first platform was building: the second one cloned it.
+  const moved = fake((c) => (c.args[0] === "run" && c.args.includes("linux/arm64") ? { stdout: `${hex("4", 40)}\n` } : undefined));
+  const m = manifest(`${PLUGINS}`);
+  m.image.registry = "ghcr.io/example/sample";
+  assert.deepEqual(await build(options({ ...both, manifest: m, push: true }), moved.tools), {
+    ok: false,
+    error: `the checkout moved during the build: the linux/amd64 image holds commit ${hex("3", 40)} and the linux/arm64 image holds ${hex("4", 40)}. Build again`,
+  });
+  assert.ok(!moved.calls.some((c) => c.args[0] === "push"));
+});
+
 test("a source directory with no .git directory of its own is refused before Docker builds", async (t) => {
   const dir = checkout(t);
   rmSync(join(dir, ".git"), { recursive: true });

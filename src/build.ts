@@ -164,23 +164,31 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     ]);
   }
 
-  // A directory's commit is read from the image, in a container: Keelson doesn't run
+  // A directory's commit is read from the images, in a container: Keelson doesn't run
   // Git on a checkout on the host. Git is named as the entrypoint, so a base image's
-  // own entrypoint doesn't get the arguments.
+  // own entrypoint doesn't get the arguments. Each platform's build clones the checkout
+  // for itself, minutes apart, so each image is asked: the lock file names one commit.
   let commit = source.commit;
   if (commit === undefined) {
     const first = platforms[0] as Platform;
-    const git = (...args: string[]) =>
-      exec("docker", [
-        "run", "--rm", "--network", "none", "--platform", first, "--entrypoint", "git", `${name}@${image[first]}`,
-        "-C", WORKSPACE, ...args,
+    for (const platform of platforms) {
+      const r = await exec("docker", [
+        "run", "--rm", "--network", "none", "--platform", platform, "--entrypoint", "git", `${name}@${image[platform]}`,
+        "-C", WORKSPACE, "rev-parse", "HEAD",
       ]);
-    const r = await git("rev-parse", "HEAD");
-    commit = r.stdout.trim();
-    if (r.code !== 0 || !COMMIT.test(commit)) {
-      throw new BuildError(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+      const held = r.stdout.trim();
+      if (r.code !== 0 || !COMMIT.test(held)) {
+        throw new BuildError(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+      }
+      if (commit !== undefined && held !== commit) {
+        throw new BuildError(
+          `the checkout moved during the build: the ${first} image holds commit ${commit} and the ${platform} image holds ${held}. Build again`,
+        );
+      }
+      commit = held;
     }
   }
+  if (commit === undefined) throw new BuildError("no platform to build");
 
   const lock: Lock = {
     version: 0,
