@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:keelson:lock:v0",
+  "title": "Keelson lock file (keelson.lock), schema version 0",
+  "description": "Every field is documented in docs/lock.md. Unknown fields are refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "keelson", "source", "base", "runtime", "marketplaces", "image", "keeper"],
+  "properties": {
+    "version": {
+      "const": 0
+    },
+    "keelson": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "a version of three numbers, such as 0.1.0"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "commit"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[^\\s]+$",
+          "description": "the manifest's project.repo, with no spaces"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        }
+      }
+    },
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "digest"],
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^[^\\s]+$",
+          "description": "the manifest's image.base, with no spaces"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "sha256"],
+      "properties": {
+        "name": {
+          "enum": ["claude-code"]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "a version of three numbers, such as 2.1.332"
+        },
+        "sha256": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["linux/amd64", "linux/arm64"],
+          "properties": {
+            "linux/amd64": {
+              "$ref": "#/$defs/sha256"
+            },
+            "linux/arm64": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        }
+      }
+    },
+    "marketplaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["github", "commit"],
+        "properties": {
+          "github": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+            "description": "a GitHub repository as <owner>/<repo>"
+          },
+          "commit": {
+            "$ref": "#/$defs/commit"
+          }
+        }
+      }
+    },
+    "image": {
+      "$ref": "#/$defs/digests"
+    },
+    "keeper": {
+      "$ref": "#/$defs/digests"
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "a full commit ID: 40 lowercase hex digits"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "a SHA-256 checksum: 64 lowercase hex digits"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "an image digest: sha256: and 64 lowercase hex digits"
+    },
+    "digests": {
+      "description": "an image digest for each platform that was built, at least one",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "linux/amd64": {
+          "$ref": "#/$defs/digest"
+        },
+        "linux/arm64": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    }
+  }
+}

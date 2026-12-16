@@ -209,3 +209,90 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   asked once and answered in one reply, and two of the recommendations had changed
   while gathering facts (a fine-grained token can't read check results; a GitHub App
   key would be a secret on every machine).
+- KC-24 [open] 2026-12-15 (kit-dev:design-step, see KC-17): What an agent CLI loads at
+  startup can be tried with no model request and no cost: an empty config directory,
+  a placeholder key, a base URL on a dead loopback port, and the first lines of the
+  streamed output, stopped by a time limit. Try a fresh config directory and a second
+  run on it, since they can differ. Local copy: `design-step`, section 3b. Evidence:
+  step 1.2's plugin trials here found that a first headless run starts without a
+  pre-installed plugin unless one variable is set, and a second run has it; the docs
+  mention the variable on another page and not with the seed directory.
+- KC-25 [open] 2026-12-15 (kit-dev:work-step): The skill has no rule for an item whose
+  main tool isn't installed on the machine. Say: ask the user how the tool will be
+  got (they install it, the agent installs a named alternative, or CI only), then
+  build and commit the parts that can be checked without it, run the trials that
+  need only tools at hand, and hold the code that would be written against the
+  missing tool until it runs. Evidence: plan step 1.2 here builds container images
+  and no container tool was installed; the sample project and the plugin trials went
+  ahead, and the build waited.
+- KC-26 [open] 2026-12-15 (kit-dev:work-step): A shell fallback written as
+  `$(cmd-a || cmd-b)` keeps what `cmd-a` printed before it failed, so the value is
+  two lines. `git rev-parse HEAD~5` in a shallow clone prints `HEAD~5`, then fails.
+  Check a captured value's shape before using it in a trial. Evidence: a trial here
+  passed such a value to a pin and read the tool's refusal as the pin not working.
+- KC-27 [open] 2026-12-15 (kit-testing:review-tests): A check of a file's permissions
+  or of a guardrail run as root proves little: root reads and writes what the user
+  the software really runs as can't. Run such checks as the least-privileged user
+  the product uses, and say in the test which user that is. Evidence: plan step 1.2
+  here. A settings directory was created with no search permission; every check run
+  as root in the image passed, and the first session started as an ordinary user ran
+  with no managed settings at all, which the tool reports only as a warning.
+- KC-28 [open] 2026-12-15 (new: kit-dev:image-change): A procedure for changing what
+  goes into a container image a project builds: fixed Dockerfiles with values passed
+  as arguments or copied files, never pasted text; pins by digest or checksum; state
+  the owner and mode of every guardrail file and of the directory that holds it
+  (`COPY --chmod=0644` gives a parent directory it creates that same mode, so nobody
+  but root can look inside); test in the built image as the unprivileged user, read
+  what the program loaded and not which files exist, and try each thing the image
+  must refuse. Local skill: `.claude/skills/image-change/`. Evidence: plan step 1.2
+  here; the directory mode was found only by the test that started a session as an
+  ordinary user.
+- KC-29 [open] 2026-12-15 (kit-ci:ci-github-actions): A test that needs a daemon or a
+  heavy tool (a container engine, a browser) is often skipped when the tool is
+  missing, and then CI can pass by skipping it. Skip only off CI: where the runner is
+  known to have the tool (key on `CI` and the platform), a missing tool fails the
+  test. Evidence: the image build test here skips without Docker on a laptop and on
+  the macOS runner, and fails without it on the Linux runner.
+- KC-30 [open] 2026-12-15 (kit-testing:review-tests): A download check (a signature, a
+  checksum) can't be shown to fail with the real download, so its mutants survive
+  every test that only downloads the real thing. Give it a stand-in release the test
+  makes and signs itself, served by a stub in place of the download tool, and try
+  each way of tampering: a changed file, a changed list, a list signed by another
+  key, no signature. Evidence: here, removing the checksum comparison or the
+  signature check from the download script was caught only by that stand-in; the
+  full image build passed without either.
+- KC-31 [open] 2026-12-15 (kit-dev:run-locally): `zsh`, the default shell on macOS,
+  doesn't split an unquoted variable into words, so `docker run $OPTS image` passes
+  every flag as one argument and fails with "unknown flag". Run a command that
+  carries several flags in a variable through `bash`, or use an array. Evidence: two
+  trials here failed this way before any of them tested anything.
+- KC-32 [open] 2026-12-15 (kit-ci:ci-github-actions): The skill's pinning rules cover
+  `uses:` lines and service containers, and not a base image in a Dockerfile the
+  repo builds from: pin it by digest in the Dockerfile and add Dependabot's `docker`
+  ecosystem for that directory, so the pin doesn't go stale. Evidence: plan step 1.2
+  here added two Dockerfiles with digest pins and the Dependabot entry for them.
+- KC-33 [open] 2026-12-15 (kit-dev:work-step): When a second review of a fix finds
+  several more problems in the same feature, stop patching and ask whether the
+  feature's design is what attracts them. Evidence: here a build option copied a
+  developer's directory into an image "as it is". The first review found one
+  problem with it and the fix added a warning; the second found six more (ignored
+  secrets copied, another tool's ignore file applying, false warnings three ways).
+  Cloning the checked-out commit inside the build removed all seven and the warning.
+- KC-34 [open] 2026-12-15 (kit-testing:review-tests): Tests that run a whole check
+  script inside themselves (a hook test that runs the repo's checks in a throwaway
+  clone) multiply every slow test added later, and the copies run at once under the
+  same names. A slow or resource-naming test added to such a repo needs the nested
+  run's skip (the variable the hook test already sets) from the start. Evidence:
+  here the image build test would have run seven or more times in one check, racing
+  under one image name; a review found it before CI did.
+- KC-35 [open] 2026-12-16 (kit-dev:audit-pr): For anything that writes a record of
+  what it built (a lock file, a digest, a manifest), add two probes to the lenses:
+  change the input while it runs, and use the older record after a newer run. Both
+  need the real tool, and neither shows in a diff. Evidence: the audit of PR #10 here
+  found a lock file naming one commit for two images of different commits, and a
+  rebuild that made the earlier lock's image impossible to run, after two reviews.
+- KC-36 [open] 2026-12-16 (kit-testing:review-tests): A test case that expects a
+  refusal can pass because something set up by an earlier case is refused first. Put
+  an accepted case right before it, so the refusal has one possible cause. Evidence:
+  here a new "revoked key" case passed on the unfixed script, because the file was
+  still signed by the previous case's wrong key.

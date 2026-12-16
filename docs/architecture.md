@@ -6,8 +6,10 @@ instances identical, and the long-running process beside each instance. This is 
 step 0.6, written on 2026-12-14. Step numbers are the plan's
 (`docs/plans/keelson-v1.md`).
 
-**Nothing here has been run.** Docker isn't installed where this was written, so every
-statement about Docker rests on its documentation and is marked **docs**. Step 1.3
+**Nothing here had been run when it was written.** Docker wasn't installed then, so
+every statement about Docker rests on its documentation and is marked **docs**. Step
+1.2 has since built both images and run them by digest; nothing below is changed by
+it. Step 1.3
 builds the design and tests it, and 1.11 tests it on a cloud host. **Still
 unverified** lists what those steps must show. Design choices are Keelson's own and
 carry no label.

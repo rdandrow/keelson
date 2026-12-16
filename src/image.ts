@@ -1,0 +1,89 @@
+// The files `keelson build` writes into a project image's build context (plan step
+// 1.2). docker/project.Dockerfile copies them in; nothing from a manifest is pasted
+// into a Dockerfile.
+import type { Manifest } from "./manifest.ts";
+
+// Where things are in a project's image.
+export const WORKSPACE = "/workspace";
+export const PLUGIN_SEED = "/opt/keelson/plugins";
+export const SETUP_SCRIPT = "/opt/keelson/setup.sh";
+export const MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json";
+
+// Variables for every Claude Code process in the image: no update path, no traffic
+// to its publisher beyond model requests, and plugins from the seed only
+// (docs/runtime-claude-code.md, sections 3 and 9).
+const RUNTIME_ENV = {
+  DISABLE_UPDATES: "1",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
+};
+
+// Claude Code's managed settings file for the image: the one settings file nothing
+// else overrides. They are set here and not as the image's environment, so a shell
+// that unsets a variable doesn't change what Claude Code does.
+export function managedSettings(manifest: Manifest): string {
+  const settings = {
+    env: {
+      ...RUNTIME_ENV,
+      CLAUDE_CODE_PLUGIN_SEED_DIR: PLUGIN_SEED,
+      // Without it a new instance's first headless run starts before its plugins load.
+      CLAUDE_CODE_SYNC_PLUGIN_INSTALL: "1",
+    },
+    // Prompt-free mode stays off until plan step 3.7's conditions hold.
+    permissions: { disableBypassPermissionsMode: "disable" },
+    enabledPlugins: Object.fromEntries(manifest.agent.plugins.enabled.map((plugin) => [plugin, true])),
+  };
+  return `${JSON.stringify(settings, null, 2)}\n`;
+}
+
+// A shell word that is exactly `text`.
+function quote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+// The script that fills the plugin seed, run in the build's tools stage. Each
+// marketplace is added at its commit and each enabled plugin installed from them.
+// It then checks what Claude Code recorded: one commit for every plugin, each of
+// them a pinned one. A plugin kept outside its marketplace's repository has another
+// commit, which no lock file field pins yet, so it is refused.
+export function seedScript(marketplaces: readonly { github: string; commit: string }[], enabled: readonly string[]): string {
+  const lines = [
+    "#!/bin/sh",
+    "# Written by keelson build. Installs the manifest's plugins into /seed.",
+    "set -eu",
+    "export CLAUDE_CONFIG_DIR=/tmp/keelson-seed-config CLAUDE_CODE_PLUGIN_CACHE_DIR=/seed",
+    `export ${Object.entries(RUNTIME_ENV).map(([name, value]) => `${name}=${value}`).join(" ")}`,
+    "mkdir -p /seed",
+  ];
+  for (const m of marketplaces) lines.push(`claude plugin marketplace add ${quote(`${m.github}#${m.commit}`)} --json`);
+  for (const plugin of enabled) lines.push(`claude plugin install ${quote(plugin)} --json`);
+  if (enabled.length > 0) {
+    lines.push(
+      `pinned=${quote(marketplaces.map((m) => m.commit).join(" "))}`,
+      `recorded=$(grep -o '"gitCommitSha": *"[^"]*"' /seed/installed_plugins.json | grep -o '[0-9a-f]\\{40\\}' || true)`,
+      `if [ "$(printf '%s\\n' "$recorded" | grep -c .)" -ne ${enabled.length} ]; then`,
+      `	echo "keelson: expected ${enabled.length} installed plugin(s) with a commit recorded" >&2`,
+      "	exit 1",
+      "fi",
+      "for commit in $recorded; do",
+      '	case " $pinned " in',
+      '		*" $commit "*) ;;',
+      "		*)",
+      '			echo "keelson: a plugin was installed at $commit, which isn\'t a marketplace commit from the lock file. A plugin kept outside its marketplace\'s repository isn\'t supported yet" >&2',
+      "			exit 1",
+      "			;;",
+      "	esac",
+      "done",
+    );
+  }
+  lines.push('rm -rf "$CLAUDE_CONFIG_DIR"');
+  return `${lines.join("\n")}\n`;
+}
+
+// The manifest's image.setup commands as one script, run in the checkout at build
+// and kept in the image. Each command is the project's own shell, written as given.
+export function setupScript(setup: readonly string[]): string {
+  return ["#!/bin/sh", "# Written by keelson build from the manifest's image.setup.", "set -eu", `cd ${WORKSPACE}`, ...setup, ""].join(
+    "\n",
+  );
+}

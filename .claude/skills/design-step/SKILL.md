@@ -77,6 +77,26 @@ Rules that came from doing it:
   under `~/.claude/projects/` (preview with `--dry-run`). Only ever purge a
   directory the trial created.
 
+## 3b. A trial that makes no model request
+
+What Claude Code loads at startup (plugins, skills, MCP servers, settings) can be
+read without spending anything, so it needs no question to the owner. Step 1.2's
+plugin trials ran this way.
+
+- Give each run an empty `CLAUDE_CONFIG_DIR` in the scratchpad, a placeholder
+  `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` on a loopback port with nothing
+  listening. Nothing leaves the machine, and your own settings, plugins and sign-in
+  aren't read.
+- Run `claude -p hi --output-format stream-json --verbose --no-session-persistence`
+  and read the `system/init` line: it names the plugins (with their paths), skills,
+  tools and MCP servers. Lines before it matter too (`plugin_install`).
+- The run then retries the dead port for minutes. Stop it with a time limit (macOS
+  has no `timeout`: `perl -e 'alarm 25; exec @ARGV' claude ...`).
+- `claude plugin ...` commands make no model request either, but write to the config
+  directory: isolate it the same way.
+- A fresh config directory behaves like a new instance's first run, which can differ
+  from a second run on the same directory. Try both.
+
 ## 3a. A trial of something that needs a credential
 
 Step 0.7's trials used no real credential, and still settled how three tools reach

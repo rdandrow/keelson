@@ -1,6 +1,6 @@
 # Plan: Keelson v1
 
-Status: **Phase 0's steps done; Phase 1 next.** Phase 0's exit check isn't met yet:
+Status: **Phase 1 under way (1.1 and 1.2 done).** Phase 0's exit check isn't met yet:
 two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
 terms question), though not 1.1 to 1.4. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
@@ -179,9 +179,13 @@ question that blocks Phase 1.
 
 ### Phase 1: A preloaded instance on Docker
 
-- [ ] **1.1 Public sample project.** A small public app with a manifest. Every later
+- [x] **1.1 Public sample project.** A small public app with a manifest. Every later
   step is built and tested against it, and the quickstart uses it.
-- [ ] **1.2 Image build and lock file.** `keelson build` makes the image from the
+  Done in `examples/sample/`: a to-do API with no dependencies, its tests and its
+  manifest. It lives in this repository, so the tests run without a network, and a
+  test that needs it as a repository makes a throwaway one from the directory. Step
+  1.10 publishes it as the repository its manifest names, with the owner's approval.
+- [x] **1.2 Image build and lock file.** `keelson build` makes the image from the
   manifest: the app checkout, dependencies, Claude Code, and the manifest's plugins,
   settings, hooks and MCP configs. It writes `keelson.lock` with everything that was
   resolved: base image digest, Claude Code version (self-update off), each plugin's
@@ -196,16 +200,38 @@ question that blocks Phase 1.
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
+  Plugins go into a seed directory at build (`docs/runtime-claude-code.md`, section 9):
+  each marketplace is added at a full commit, which the lock file records, the plugins
+  are enabled in managed settings, and the agent's user can't write the seed. The
+  first build resolves each marketplace's branch to a commit; a later build uses the
+  lock file's commit until the owner asks for newer ones. A test in the built image
+  reads a session's `init` line and finds each plugin under the seed.
   From 0.6 and 0.7: the keeper's image is built here too, and its digest goes in
   `keelson.lock`. Pushing and pulling use the host's own registry sign-in. Keelson
   takes no registry credential.
+  Done: `keelson build`, `docs/lock.md` and `docker/`. The lock file also records the
+  commit of the app's code in the image and the Claude Code binary's checksums.
+  Claude Code's version is a constant in Keelson (`src/runtime.ts`), not a manifest
+  field (D22). The build clones `project.repo` with no credential, or with `--source`
+  the commit checked out in a checkout on the machine (D21). The keeper's image is
+  named as D23 says, and the build needs Docker's containerd image store (D24). The
+  keeper's image holds a process that only waits; 1.3 to 3.4 give it work. Not built here, because the manifest has no field for them yet:
+  project settings, hooks and MCP configs beyond the plugins (a manifest that lists
+  `agent.mcp` is refused until 3.3's catalog).
 - [ ] **1.3 CLI lifecycle.** `keelson up <manifest>`, `list`, `attach`, `down`, all
   through the backend interface.
   - Every instance has an owner, and `list` shows owner, age and status, read from
     the backend, so it's right even after a crash.
   - `up` fetches the base branch, creates a work branch, and re-runs setup when a
     file the manifest lists in `image.setup_inputs` changed since the image was
-    built.
+    built. From 1.2: the lock file's `source.commit` is the commit the image was
+    built at, and the setup commands are in the image as `/opt/keelson/setup.sh`.
+    `up` refuses a lock file with no digest for the machine's platform, and says to
+    build for it. The setup commands need root, and root can change the guardrails
+    the build put in after them: settle here who re-runs them and how the guardrails
+    are kept. Either way the image holds one commit with `origin` set to
+    `project.repo`: detached when cloned from it, on its branch when built with
+    `--source`. `up` works from either.
   - `up` makes the instance as a group (0.6): two private networks, the keeper, then the
     agent's container. A test kills the keeper and shows it comes back `locked`, with
     the broker refusing, until the owner's next command hands its credentials back.
@@ -249,6 +275,9 @@ question that blocks Phase 1.
     and includes some web fetches.
   - Every launch passes its flags again, because a resumed session doesn't keep them.
     One process writes to a session at a time.
+  - A first headless run in a new instance starts without the manifest's plugins unless
+    `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` is set (1.2 sets it in the image). A test runs
+    one and finds them.
   - Session history holds everything the agent read, unredacted. It is stored for the
     owner only. A test copies a session into a new instance and resumes it.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
@@ -282,6 +311,10 @@ question that blocks Phase 1.
     refuses a renewed token that doesn't.
   - `project.repo` is narrowed to an `https://github.com/<owner>/<repo>` URL, through
     the `contract-change` skill.
+  - From 1.2: `keelson build` clones the project's repository with no credential, so
+    a private one can only be built from a checkout (`--source`). This step gives the
+    build the owner's token for the clone, as a build secret that stays out of the
+    image.
   - Needed first from the owner: who registers the GitHub App, and D18's terms
     question.
 - [ ] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
@@ -319,6 +352,8 @@ question that blocks Phase 1.
   registry and credentials, and says how to fix what's wrong. The README quickstart
   takes a new user from clone to an attached instance of the sample project, building
   the image on their own machine (D19) and running it from the local lock file (1.2).
+  This step publishes `examples/sample/` as the public repository its manifest names
+  (1.1), and adds the script that keeps the two the same.
 - [ ] **1.11 AWS spike.** Limited to three working days. Run one instance of the
   sample project on a cloud host: a manually prepared account, a host that pulls the
   image by digest, and `up`, `attach` and `down` through the backend interface.
@@ -385,6 +420,13 @@ owner opens the preview URL.
 - [ ] **3.2 The agent can't change its own guardrails.** Settings, hooks, the policy
   and the event log are outside what the agent's user can write. Tests try to edit
   each one from inside the instance and fail.
+  From 1.2: Claude Code runs without a managed settings file it can't read, with only
+  a warning (`docs/runtime-claude-code.md`, section 2). So a test shows the agent's
+  user can't make the file or its directory unreadable, and the supervisor checks, as
+  the agent's user, that the file can be read before it starts a session. Setup runs as
+  root in the image build, so the supervisor also compares what is there with what the
+  build put in: the settings file's contents, no drop-in file beside it, and the Claude
+  Code binary's checksum. A test changes each one and no session starts.
   Claude Code re-reads project and user settings while a session runs, and in a trial
   one edit removed a hook set there (0.8). So the gate hook and the deny rules live in
   Claude Code's managed settings file, owned by root, with only managed hooks allowed.
@@ -571,6 +613,9 @@ why.
   pulled by digest by every member. Nobody's instance runs an image built on their own
   machine. In the shared store, a member's session history, saved work and memory are
   readable by that member only, and a test tries to read another member's.
+  From 1.2: the keeper's image is pushed beside the project's, as
+  `<image.registry>/keeper`. A test pushes both to the hosted registry this step
+  chooses, which may need the second name set up first.
 - [ ] **7.3 Layering with a floor.** Team baseline, then user, then project, then
   instance. Later layers can make rules stricter but can never loosen a team
   guardrail. Tests prove this.
@@ -716,6 +761,10 @@ step, check that real use still calls for it.
 | D18 | Which model credentials does V1 accept? | API keys only, each billed to its owner. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) let users configure their own API keys, but say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. Keeping the login inside the instance instead would break D13. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance, so Keelson's own testing is billed too. **Unverified:** the same page says a product that preinstalls Claude Code "may not remove, disable, or restrict any authentication method built into it". Keelson leaves the binary unmodified, but its network rules would block a subscription sign-in. Ask Anthropic whether that counts, and whether the condition covers a tool people run themselves. If it does, the fallback is letting an owner sign in inside their own instance, with prompt-free mode off | **API keys only in V1** (2026-12-10); terms question open (before 1.5) |
 | D19 | May an image that contains Claude Code be published? | Don't publish one. V1 doesn't need to: each user builds the public sample, and teams use a private registry. Claude Code's [license](https://github.com/anthropics/claude-code/blob/main/LICENSE.md) is "All rights reserved", and whether a public image is allowed is unverified. Cost: the quickstart includes a build. If that puts people off, ask Anthropic | **Private registries only in V1** (2026-12-10) |
 | D20 | What is the host process? | One keeper container per instance, from Keelson's own image, holding the broker, the egress proxy, the log writer and the timers. The instance's only route out is its keeper, so a dead keeper fails closed, and it is the same on every backend. The alternative, one background process per host, needs supervising on each operating system and makes containers reach the host. Cost: a second image to release, and nothing sees every instance at once | **One keeper per instance** (2026-12-14) |
+| D21 | Where does an image's app code come from? | Cloned inside the build from `project.repo` at the base branch's head. `keelson build --source <dir>` builds the commit checked out in a local checkout instead, cloned in the build from its `.git`, so nothing uncommitted, untracked or ignored reaches an image and the lock file's commit describes the image exactly. The alternative, copying a directory as it is, let ignored secrets and the project's `.dockerignore` into the image (two reviews, PR #10). Cost: an uncommitted change must be committed, locally at least, before it can be tried in an image | **As recommended** (2026-12-16) |
+| D22 | Who chooses the Claude Code version in an image? | Keelson: one exact version (`src/runtime.ts`), recorded with its checksums in `keelson.lock`, because the guardrails are checked against one version (`docs/runtime-claude-code.md`). A change of version follows the `runtime-pin` skill. Cost: a project that wants a newer Claude Code waits for a Keelson release | **Keelson pins it** (2026-12-16) |
+| D23 | What is the keeper's image called? | Beside the project's image, as `<image.registry>/keeper`, so whoever can pull one can pull the other; `keelson-keeper` on a machine with no registry, a name no project can take. Cost: each project holds its own copy, and a registry that needs each repository created first (Amazon's) needs the second one set up (7.2 tests it) | **As recommended** (2026-12-16) |
+| D24 | May `keelson build` run on Docker's older image store? | No. Only with the containerd image store does a locally built image have the digest `docker run` and a registry agree on, which is what the lock file records. The build checks first and says how to turn the store on. Cost: a Linux host on Docker Engine's default changes one daemon setting | **Containerd store required** (2026-12-16) |
 
 ## 7. Progress log
 
@@ -729,6 +778,8 @@ step, check that real use still calls for it.
 | 0.4 | #6 | 2026-12-14 | `docs/event-log.md` and `schemas/event.v0.schema.json`, with a checker for lines. Beyond the fields this plan lists: `v`, `seq`, `session`, `redactions`, and a `log_error` type for an event that couldn't be written as itself. Logs are kept until someone deletes them. The writer and the redaction code are 1.6 |
 | 0.6 | #9 | 2026-12-14 | `docs/architecture.md`: the backend and state store interfaces, identity from the GitHub login (D14), `list` reads the backend's labels, the fingerprint for 7.4, and one keeper per instance (D20). Nothing run: Docker isn't installed here, so its behavior is from docs and 1.3 tests it. Steps 1.2, 1.3, 1.5, 1.6, 1.9, 2.1, 2.2, 2.4, 3.4, 3.6, 3.7, 6.2 and 9.2 changed, and §3's rule on host mounts |
 | 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.3, 1.5, 3.1, 3.3, 3.7, 3.8, 7.5, 8.2 and 8.5 changed |
+| 1.2 | #10 | 2026-12-15 | `keelson build`, `keelson.lock` (`docs/lock.md`, `schemas/lock.v0.schema.json`) and `docker/`. Built and run for amd64 and arm64 on Docker Desktop; pushed to and pulled from a local registry by digest. Claude Code 2.1.332 is verified against its signed checksum list in the build. Plugins are installed at a pinned commit into a root-owned seed. Found on the way: Claude Code runs without a managed settings file it can't read, and a first headless run starts without plugins unless told to wait. Steps 1.3, 1.4, 1.5, 3.2 and 7.2 changed |
+| 1.1 | #10 | 2026-12-15 | `examples/sample/`: a to-do API on Node's standard library with nine tests, a manifest (a base image, `npm ci`, one plugin) and the kit's profile. Keelson's tests validate the manifest and run the sample's tests. In this repository for now; 1.10 publishes it |
 
 ## 8. Revision notes
 

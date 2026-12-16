@@ -12,16 +12,18 @@ current source of work.
 - `docs/plans/`: multi-PR plans, each with phases, decisions and a progress log.
 - `docs/manifest.md`: the per-project manifest (`keelson.yaml`). **Its fields are the
   contract** between Keelson and every project it runs.
+- `docs/lock.md`: the lock file (`keelson.lock`) that `keelson build` writes: what a
+  manifest resolved to, by digest and commit. A contract like the manifest.
 - `docs/event-log.md`: the event log's line format, what is redacted before a line is
   written, and how long logs are kept.
-- `schemas/`: the JSON Schemas those two pages describe, one file per schema version.
+- `schemas/`: the JSON Schemas those three pages describe, one file per schema version.
   A field changes in the schema and its page in the same commit; tests in `src/` fail
   when they disagree.
 - `docs/threat-model.md`: what the trust layer defends against, and which plan step
   delivers each defence.
 - `docs/architecture.md`: the backend and state store interfaces, where identity
   comes from, and the keeper (the container beside each instance that holds the
-  broker, proxy and log writer). Nothing in it has been run yet.
+  broker, proxy and log writer). Only the image builds have been run so far.
 - `docs/credentials.md`: how each credential is issued, limited, kept and ended, the
   named GitHub actions the broker offers, and what was tested against a local broker.
 - `docs/runtime-claude-code.md`: what Claude Code was checked to do (hooks, settings,
@@ -31,18 +33,36 @@ current source of work.
   `tsc` only type-checks (`noEmit`), so code may use only syntax that can be erased:
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
+- `docker/`: the two Dockerfiles `keelson build` runs (a project's image, and the
+  keeper's) and the script that downloads Claude Code and checks it against its
+  signed checksum list. They are fixed files: what a manifest supplies reaches a build
+  as arguments and as files `src/image.ts` writes, never as Dockerfile text. Their
+  base images are pinned by digest, which Dependabot bumps.
+- `src/runtime.ts`: the one Claude Code version images carry. Changing it means
+  re-running the trials in `docs/runtime-claude-code.md` (a test ties the two).
+- `src/build.docker.test.ts`: builds the sample's image with a real Docker and looks
+  inside it. The checks the hook's tests start in throwaway clones skip it. It is skipped where Docker isn't running, except on CI's Linux runner,
+  where that fails it. It needs a network and takes a minute or two.
+- `examples/sample/`: the sample project (plan step 1.1), a small to-do API with its
+  own `keelson.yaml`. Later steps are built and tested against it, and
+  `src/sample.test.ts` validates its manifest and runs its tests. It is written as a
+  repository of its own (step 1.10 publishes it), so nothing in it imports from
+  Keelson.
 - `.claude/settings.json`: enables agent-skills-kit's `kit-dev`, `kit-ci` and
   `kit-testing`, and makes Claude Code ask before the usual commands that push, change
   a PR or run a workflow.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
-  to a published format, and `design-step` a step whose output is a design page. The
-  plan names the next ones at the steps that add them.
+  to a published format, `design-step` a step whose output is a design page,
+  `image-change` a change to what goes into an image or how it is built, and
+  `runtime-pin` a change of the Claude Code version. The plan names the next ones at
+  the steps that add them.
 - `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
   kit's skills. Update it in the PR that changes one of them.
 - `scripts/check.sh`: run it before every commit. It checks for machine paths, scans
   for private names, runs ShellCheck, `actionlint` on the workflows, the type check
-  and the tests. A missing tool is a warning locally and an error in CI.
+  and the tests. A missing tool is a warning locally and an error in CI. With Docker
+  running, the tests include a real image build.
 - `scripts/scan-terms.sh`: the private-name scan, reading the gitignored
   `.forbidden-terms`. It fails closed. Its cases are in `scripts/scan-terms.test.ts`.
 - `scripts/doc-steps.test.ts`: fails when a design page names a plan step the plan
@@ -52,7 +72,8 @@ current source of work.
   lines), then runs `check.sh` on each pushed tip. `scripts/pre-push.test.ts` tests
   the hook and `check.sh` end to end, in a throwaway clone with local remote repos.
 - `.github/workflows/ci.yml`: **`Keelson checks`** (required) runs `check.sh` on
-  Ubuntu, with `actionlint` pinned by version and checksum; Dependabot doesn't bump
+  Ubuntu, after turning on Docker's containerd image store for the image build test,
+  with `actionlint` pinned by version and checksum; Dependabot doesn't bump
   that pin, so change both by hand. **`Tests (macOS)`** runs the tests where the
   scripts are mostly used, and isn't a required check.
 - Keep dependencies few. Each new one needs a reason in its PR.
