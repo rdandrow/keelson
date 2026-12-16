@@ -18,8 +18,11 @@ const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../examples/sample/", import.meta.url));
 const NAME = "keelson-build-test";
 
-const sh = (command: string, args: string[], cwd?: string, input?: string) =>
-  spawnSync(command, args, { encoding: "utf8", cwd, input, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
+// A program that isn't installed gives no output at all, not empty text.
+const sh = (command: string, args: string[], cwd?: string, input?: string) => {
+  const r = spawnSync(command, args, { encoding: "utf8", cwd, input, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
 
 const TOOLS_IMAGE = `keelson-local/${NAME}-tools`;
 

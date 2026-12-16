@@ -59,7 +59,11 @@ jobs:
           if [ -f "$config" ]; then current=$(sudo cat "$config"); else current='{}'; fi
           printf '%s' "$current" | jq '.features["containerd-snapshotter"] = true' | sudo tee "$config" > /dev/null
           sudo systemctl restart docker
-          docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter
+          status=$(docker info --format '{{json .DriverStatus}}')
+          case "$status" in
+            *io.containerd.snapshotter*) ;;
+            *) echo "Docker isn't using the containerd image store: $status" >&2; exit 1 ;;
+          esac
 
       - name: Keelson checks
         # The same script contributors run locally. ShellCheck is preinstalled on

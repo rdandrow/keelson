@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -441,4 +442,13 @@ test("text a tool or a manifest supplied is escaped in the build's progress and 
   }
   const r = await build(options(), fake((c) => (c.args[1] === "imagetools" ? { code: 1, stderr: `bad${esc}[2J\n` } : undefined)).tools);
   assert.ok(!r.ok && !r.error.includes(esc) && r.error.includes("\\u001b"), JSON.stringify(r));
+});
+
+test("the image build tests are skipped, not broken, where Docker isn't installed", () => {
+  const file = fileURLToPath(new URL("./build.docker.test.ts", import.meta.url));
+  // No PATH to find docker on, and none of this run's variables (CI among them).
+  const r = spawnSync(process.execPath, ["--test", file], { encoding: "utf8", env: { PATH: "/nonexistent" }, timeout: 60_000 });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /^ℹ pass 0$/m);
+  assert.match(r.stdout, /^ℹ skipped [1-9]/m);
 });
