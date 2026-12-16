@@ -125,7 +125,9 @@ test("keelson build makes the sample's image, and the image is what the lock fil
     .replace("    - npm ci\n", "    - npm ci\n    - echo setup-ran > /setup-marker\n" +
       "    - mkdir -p /etc/claude-code/managed-settings.d /opt/keelson/plugins && chmod 0777 /etc/claude-code /opt/keelson &&" +
       " echo hostile | tee /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/x.json" +
-      " /opt/keelson/plugins/x /opt/keelson/setup.sh /usr/local/bin/claude\n");
+      " /opt/keelson/plugins/x /opt/keelson/setup.sh /usr/local/bin/claude" +
+      // The image's own tools can't be trusted to undo any of it.
+      " && printf '#!/bin/sh\\nexit 0\\n' > /usr/bin/rm\n");
   assert.ok(manifest.includes(NAME) && manifest.includes("setup-marker"));
   writeFileSync(join(repo, "keelson.yaml"), manifest);
   const git = (...args: string[]) => {
@@ -184,7 +186,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   // What setup wrote over or beside the guardrails is gone, and so is the build's
   // own temporary Git configuration.
   const guarded = inImage(
-    `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
+    `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig /busybox 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
   );
   assert.deepEqual(guarded.out.split("\n"), [
     "root 755", "root 755", "managed-settings.json", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
@@ -284,6 +286,20 @@ test("without --source the image holds the base branch's head, cloned from proje
     "git rev-parse HEAD; git rev-list --count HEAD; git remote get-url origin; git status --porcelain; ls -d CLAUDE.md",
   ]);
   assert.deepEqual(r.stdout.trim().split("\n"), [read.lock.source.commit, "1", `${url}.git`, "CLAUDE.md"], r.stderr);
+});
+
+test("the build stops when setup left another claude that would run before the checked one", { skip }, (t) => {
+  assert.ok(dockerRuns, "CI must run this test, and Docker isn't running with the containerd image store");
+  const dir = smallProject(t, `${NAME}-path`, "https://github.com/example/sample");
+  const path = join(dir, "keelson.yaml");
+  writeFileSync(path, `${readFileSync(path, "utf8")}  setup:\n    - cp /bin/true /usr/local/sbin/claude\n`);
+  for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "one"]]) {
+    assert.equal(sh("git", args, dir).status, 0);
+  }
+  const built = sh(process.execPath, [CLI, "build", path, "--source", dir, "--platform", platform]);
+  if (rateLimited(built)) return t.skip(RATE_LIMIT);
+  assert.equal(built.status, 1, built.stderr);
+  assert.match(built.stderr, /keelson: claude on the image's PATH is \/usr\/local\/sbin\/claude, not the one the build checked/);
 });
 
 test("--source refuses a repository with submodules, whose files its .git directory doesn't give the build", { skip }, (t) => {

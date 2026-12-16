@@ -137,8 +137,9 @@ would. The image holds:
   no submodules (the build refuses them; a build from `project.repo` fetches them)
 - what `image.setup` installed, each command run in order in `/workspace`. The
   commands stay in the image as `/opt/keelson/setup.sh`. They run as root, before the
-  two items below go in, so they can't use Claude Code and can't change it, its
-  settings or the plugins
+  two items below go in, so they can't use Claude Code, and what they write
+  where it, its settings or the plugins go is removed. Root can still change the rest
+  of the image, so list only commands you trust (`docs/threat-model.md`)
 - Claude Code at the one version this Keelson is checked against, verified against
   its publisher's signed checksum list, with every update path off and prompt-free
   mode disabled (`/etc/claude-code/managed-settings.json`)
@@ -170,7 +171,7 @@ with no default and "no" under Required is simply absent when left out.
 | `version` | yes | | all | The manifest schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | yes | | all | The Keelson versions this manifest works with, as a range (see **Value formats**). Keelson refuses to run when its own version is outside it, whether too old or too new |
 | `project.name` | yes | | 1.2, 1.3 | Names the project's images and instances. Lowercase letters, digits and hyphens, at most 63 characters |
-| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. A URL with a credential in it (`https://<token>@...`) is refused: it would be copied into the lock file and the image. In V1 the broker supports `https://github.com/<owner>/<repo>` only, and step 1.5 narrows the schema to it (`docs/credentials.md`) |
+| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. A URL with a credential in it (`https://<token>@...`), or with a space, `?` or `#`, is refused: it is copied into the lock file and the image. In V1 the broker supports `https://github.com/<owner>/<repo>` only, and step 1.5 narrows the schema to it (`docs/credentials.md`) |
 | `project.base_branch` | no | `main` | 1.2, 1.3 | `keelson build` clones its head, unless given `--source`. `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
 | `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
 | `image.base` | yes | | 1.2 | The base image, with Git, a shell and glibc. Resolved to a digest in `keelson.lock`, and kept at that digest until `keelson build --update` |

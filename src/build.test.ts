@@ -354,13 +354,19 @@ test("every image built gets a tag of its own, so a later build doesn't take an 
 });
 
 test("what can't be built is refused before Docker runs", async () => {
+  // The manifest's own check refuses these two first. The build doesn't rely on it.
+  const withRepo = (repo: string) => {
+    const m = manifest();
+    m.project.repo = repo;
+    return m;
+  };
   const cases: [Partial<BuildOptions>, RegExp][] = [
     [{ manifest: manifest("agent:\n  mcp:\n    - github\n") }, /^agent\.mcp lists github, and Keelson's integrations catalog is empty/],
     [{ manifest: manifest("", "git@github.com:example/sample.git") }, /^project\.repo must be an https:\/\/ URL to build from .* pass --source <directory>$/],
-    [{ manifest: manifest("", "https://github.com/example/sample#main") }, /^project\.repo must be an https:\/\/ URL/],
+    [{ manifest: withRepo("https://github.com/example/sample#main") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("", "--upload-pack=touch") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("  registry: --output=x\n") }, /^image\.registry isn't an image name/],
-    [{ manifest: manifest("", '"/my projects/app"'), sourceDir: ROOT }, /^project\.repo can't hold a space: \/my projects\/app$/],
+    [{ manifest: withRepo("/my projects/app"), sourceDir: ROOT }, /^project\.repo can't hold a space: \/my projects\/app$/],
     [{ platforms: [] }, /^no platform to build$/],
   ];
   for (const [more, expected] of cases) {

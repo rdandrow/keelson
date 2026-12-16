@@ -423,7 +423,10 @@ owner opens the preview URL.
   From 1.2: Claude Code runs without a managed settings file it can't read, with only
   a warning (`docs/runtime-claude-code.md`, section 2). So a test shows the agent's
   user can't make the file or its directory unreadable, and the supervisor checks, as
-  the agent's user, that the file can be read before it starts a session.
+  the agent's user, that the file can be read before it starts a session. Setup runs as
+  root in the image build, so the supervisor also compares what is there with what the
+  build put in: the settings file's contents, no drop-in file beside it, and the Claude
+  Code binary's checksum. A test changes each one and no session starts.
   Claude Code re-reads project and user settings while a session runs, and in a trial
   one edit removed a hook set there (0.8). So the gate hook and the deny rules live in
   Claude Code's managed settings file, owned by root, with only managed hooks allowed.

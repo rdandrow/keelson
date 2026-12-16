@@ -17,7 +17,7 @@ ARG SOURCE_KIND=git
 # which Claude Code binary is handed on.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends ca-certificates curl git gnupg \
+	&& apt-get install -y --no-install-recommends busybox-static ca-certificates curl git gnupg \
 	&& rm -rf /var/lib/apt/lists/*
 ARG BUILDARCH
 ARG TARGETARCH
@@ -77,13 +77,16 @@ RUN /opt/keelson/setup.sh
 # The directories are made first, with their mode stated: a COPY that makes one gives
 # it the file's mode, which no user but root can then look inside, and Claude Code
 # carries on without managed settings it can't read (docs/runtime-claude-code.md,
-# section 2).
-RUN rm -rf /etc/claude-code /opt/keelson /usr/local/bin/claude \
-	&& mkdir -p /etc/claude-code /opt/keelson \
-	&& chmod 0755 /etc/claude-code /opt/keelson
+# section 2). The tools come from the tools stage, static and named by path: setup
+# could have replaced the image's own rm, or its shell.
+RUN --mount=type=bind,from=tools,source=/bin/busybox,target=/busybox \
+	["/busybox", "sh", "-euc", "b=/busybox; d='/etc/claude-code /opt/keelson'; $b rm -rf $d /usr/local/bin/claude; $b mkdir -p $d; $b chmod 0755 $d"]
 COPY --from=tools --chown=0:0 /claude-target /usr/local/bin/claude
 COPY --from=tools --chown=0:0 /seed /opt/keelson/plugins
 COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
 # The setup commands stay in the image so `up` can run them again when one of
 # image.setup_inputs changed (plan step 1.3).
 COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh
+# A claude left earlier on the PATH would run in place of the one checked above.
+RUN --mount=type=bind,from=tools,source=/bin/busybox,target=/busybox \
+	["/busybox", "sh", "-euc", "c=$(command -v claude); if [ \"$c\" != /usr/local/bin/claude ]; then echo \"keelson: claude on the image's PATH is $c, not the one the build checked\" >&2; exit 1; fi"]

@@ -277,10 +277,12 @@ test("a project.repo that holds a credential is refused, and the error doesn't r
   for (const url of [
     "https://user:s3cret@github.com/example/sample", "https://s3cret@github.com/example/sample",
     "HTTPS://s3cret@github.com/example/sample", "http://:s3cret@example.com/x", "ssh://git:s3cret@example.com/x",
+    "https://example.com/x.git?private_token=s3cret", "https://example.com/x#s3cret", " https://user:s3cret@example.com/x",
+    "https://example.com/x s3cret",
   ]) {
     const errors = repo(url);
     assert.equal(errors.length, 1, `${url}: ${JSON.stringify(errors)}`);
-    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: .*no user name, password or token/);
+    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: an address with no user name, password or token/);
     assert.ok(!errors[0]?.includes("s3cret"), errors[0]);
   }
   // An @ that names no credential: after the host, or a user name SSH needs.
