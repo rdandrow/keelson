@@ -2,9 +2,10 @@
 // build.test.ts, and against a real Docker in build.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { main, type BuildIo } from "./cli.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { createTools, main, type BuildIo } from "./cli.ts";
 import { serializeLock, validateLock } from "./lock.ts";
 
 const MANIFEST = `version: 0
@@ -66,19 +67,25 @@ test("build writes keelson.lock next to the manifest and prints each platform's 
   assert.deepEqual(platformsOf(f.builds), ["linux/amd64", "linux/arm64"]);
 });
 
-test("build reads ./keelson.yaml by default and takes its options in any order", async () => {
+test("build reads ./keelson.yaml by default and takes its options in any order", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keelson-cli-build-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
   const f = io({ "keelson.yaml": MANIFEST });
-  const r = await main(["build", "--platform", "linux/arm64", "--source", "/a/checkout", "--platform", "linux/arm64"], f.io);
+  const r = await main(["build", "--platform", "linux/arm64", "--source", dir, "--platform", "linux/arm64"], f.io);
   assert.equal(r.code, 0, r.stderr);
   assert.ok(f.files["keelson.lock"]);
   assert.deepEqual(platformsOf(f.builds), ["linux/arm64"]);
   // A platform named twice is built once: the project's image and the keeper's.
   assert.equal(f.builds.length, 2);
-  assert.ok(f.builds[0]?.includes("app=/a/checkout"));
+  assert.ok(f.builds[0]?.includes(`app=${join(dir, ".git")}`));
   // Docker runs elsewhere, so a relative directory is made absolute first.
-  const relative = io({ "keelson.yaml": MANIFEST });
-  assert.equal((await main(["build", "--source", "."], relative.io)).code, 0);
-  assert.ok(relative.builds[0]?.includes(`app=${resolve(".")}`), relative.builds[0]?.join(" "));
+  const rel = io({ "keelson.yaml": MANIFEST });
+  const given = relative(process.cwd(), dir);
+  assert.notEqual(given, dir);
+  assert.equal((await main(["build", "--source", given], rel.io)).code, 0);
+  assert.ok(rel.builds[0]?.includes(`app=${join(resolve(given), ".git")}`), rel.builds[0]?.join(" "));
   assert.equal(r.stdout.split("\n").length, 3);
 });
 
@@ -133,6 +140,9 @@ test("build's usage errors exit 2 and build nothing", async () => {
   const cases: [string[], RegExp][] = [
     [["--platform"], /--platform needs a value/],
     [["--source"], /--source needs a value/],
+    // An empty value would otherwise mean the current directory.
+    [["--source", ""], /--source needs a value/],
+    [["--platform", ""], /--platform needs a value/],
     [["--platform", "linux/riscv64"], /unknown platform: linux\/riscv64 \(use linux\/amd64 or linux\/arm64\)/],
     [["--source", "a", "--source", "b"], /--source was given twice/],
     [["--no-cache"], /unknown option: --no-cache/],
@@ -156,4 +166,22 @@ test("every other command still goes through main", async () => {
   await main(["build"], f.io);
   const lock = validateLock(f.files["keelson.lock"] ?? "");
   assert.ok(lock.ok && serializeLock(lock.lock) === f.files["keelson.lock"]);
+});
+
+test("a shown command's standard output reaches the user's progress and is still returned", async () => {
+  const shown: string[] = [];
+  const tools = createTools({ write: (chunk) => shown.push(chunk.toString()) });
+  const script = 'process.stdout.write("pushed layer\\n")';
+  const loud = await tools.exec(process.execPath, ["-e", script], { show: true });
+  assert.deepEqual(loud, { code: 0, stdout: "pushed layer\n", stderr: "" });
+  assert.deepEqual(shown, ["pushed layer\n"]);
+  const quiet = await tools.exec(process.execPath, ["-e", `${script}; process.stderr.write("oops"); process.exitCode = 3`]);
+  assert.deepEqual(quiet, { code: 3, stdout: "pushed layer\n", stderr: "oops" });
+  assert.equal(shown.length, 1);
+  tools.log("a line");
+  assert.equal(shown[1], "keelson: a line\n");
+  await assert.rejects(tools.exec("keelson-no-such-program", []));
+  // Options reach the child: its directory, and variables added to the environment.
+  const where = await tools.exec(process.execPath, ["-e", "console.log(process.cwd() + ' ' + process.env.KEELSON_TEST_VAR)"], { cwd: tmpdir(), env: { KEELSON_TEST_VAR: "set" } });
+  assert.equal(where.stdout, `${realpathSync(tmpdir())} set\n`);
 });

@@ -271,3 +271,17 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   repo builds from: pin it by digest in the Dockerfile and add Dependabot's `docker`
   ecosystem for that directory, so the pin doesn't go stale. Evidence: plan step 1.2
   here added two Dockerfiles with digest pins and the Dependabot entry for them.
+- KC-33 [open] 2026-12-15 (kit-dev:work-step): When a second review of a fix finds
+  several more problems in the same feature, stop patching and ask whether the
+  feature's design is what attracts them. Evidence: here a build option copied a
+  developer's directory into an image "as it is". The first review found one
+  problem with it and the fix added a warning; the second found six more (ignored
+  secrets copied, another tool's ignore file applying, false warnings three ways).
+  Cloning the checked-out commit inside the build removed all seven and the warning.
+- KC-34 [open] 2026-12-15 (kit-testing:review-tests): Tests that run a whole check
+  script inside themselves (a hook test that runs the repo's checks in a throwaway
+  clone) multiply every slow test added later, and the copies run at once under the
+  same names. A slow or resource-naming test added to such a repo needs the nested
+  run's skip (the variable the hook test already sets) from the start. Evidence:
+  here the image build test would have run seven or more times in one check, racing
+  under one image name; a review found it before CI did.

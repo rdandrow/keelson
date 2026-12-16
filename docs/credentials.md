@@ -332,7 +332,7 @@ The keeper's image is pushed beside the project's, as `<image.registry>/keeper`.
 for it (Amazon's needs each repository created first); 7.2 tests it.
 
 **The build clones the project's repository with no credential**, so until 1.5 a
-private repository is built from a checkout on the builder's machine
+private repository is built from the commit checked out on the builder's machine
 (`keelson build --source`).
 
 ## What this changes

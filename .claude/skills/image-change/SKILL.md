@@ -28,9 +28,12 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 - **No secret in an image**, in a layer, an argument, a label or a build's metadata
   (rule 4). A credential a build needs is a build secret, and step 1.5 adds the
   first.
-- **A file the build writes can't be among the files it copies.** `keelson.lock`
-  names the image's digest, so an image that held it changed with every build of an
-  unchanged directory. It is left out of the copy (`COPY --exclude`).
+- **Nothing reaches an image from a developer's directory except a commit.**
+  `--source` first copied the directory as it was, and a review found what came with
+  it: ignored files holding secrets, the project's own `.dockerignore` deciding what
+  was copied, a lock file whose presence changed the digest it records, and a commit
+  in the lock file that didn't describe the image. The build now clones the checked-out
+  commit from the directory's `.git`, which is the only part Docker is given.
 - **A command run in a project's image names its entrypoint** (`docker run
   --entrypoint git ...`). A base image's own entrypoint would otherwise get the
   words as its arguments.

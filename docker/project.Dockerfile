@@ -8,7 +8,8 @@
 # The project's base image, by digest. keelson build always names one.
 ARG BASE=scratch
 # Where the app's code comes from: "git" (cloned at SOURCE, a URL ending in
-# #<commit>) or "directory" (the build context named "app").
+# #<commit>) or "directory" (the commit checked out in a checkout on the builder's
+# machine, whose .git directory is the build context named "app").
 ARG SOURCE_KIND=git
 
 # Runs on the machine's own platform whatever platform is being built, so nothing
@@ -48,10 +49,18 @@ FROM runtime AS source-git
 ARG SOURCE
 ADD --keep-git-dir=true ${SOURCE} /workspace
 
-# keelson.lock is left out: it names this image's digest, so an image that held it
-# would change with every build of an unchanged directory.
+# A clone of the checkout's own repository, so the image holds the commit that is
+# checked out and nothing else from the directory: no untracked or ignored file, and
+# no change that isn't committed. Git won't read a repository another user owns
+# unless a global setting allows it, so one is given for this command only. The
+# clone's origin is then the project's repository, as in the other stage.
 FROM runtime AS source-directory
-COPY --from=app --exclude=**/keelson.lock / /workspace
+ARG ORIGIN
+RUN --mount=type=bind,from=app,target=/keelson-source.git \
+	printf '[safe]\n\tdirectory = *\n' > /tmp/keelson-gitconfig \
+	&& GIT_CONFIG_GLOBAL=/tmp/keelson-gitconfig git clone --quiet --depth 1 file:///keelson-source.git /workspace \
+	&& rm /tmp/keelson-gitconfig \
+	&& git -C /workspace remote set-url origin "${ORIGIN}"
 
 FROM source-${SOURCE_KIND}
 WORKDIR /workspace

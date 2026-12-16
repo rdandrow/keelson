@@ -212,8 +212,8 @@ question that blocks Phase 1.
   Done: `keelson build`, `docs/lock.md` and `docker/`. The lock file also records the
   commit of the app's code in the image and the Claude Code binary's checksums.
   Claude Code's version is a constant in Keelson (`src/runtime.ts`), not a manifest
-  field. The build clones `project.repo` with no credential, or copies a checkout
-  with `--source`. The keeper's image holds a process that only waits; 1.3 to 3.4
+  field. The build clones `project.repo` with no credential, or with `--source`
+  the commit checked out in a checkout on the machine. The keeper's image holds a process that only waits; 1.3 to 3.4
   give it work. Not built here, because the manifest has no field for them yet:
   project settings, hooks and MCP configs beyond the plugins (a manifest that lists
   `agent.mcp` is refused until 3.3's catalog).
@@ -226,9 +226,9 @@ question that blocks Phase 1.
     built. From 1.2: the lock file's `source.commit` is the commit the image was
     built at, and the setup commands are in the image as `/opt/keelson/setup.sh`.
     `up` refuses a lock file with no digest for the machine's platform, and says to
-    build for it. An image cloned from `project.repo` holds one commit and no local
-    branch, and one built with `--source` holds the directory's whole history, so
-    `up` works from either.
+    build for it. Either way the image holds one commit with `origin` set to
+    `project.repo`: detached when cloned from it, on its branch when built with
+    `--source`. `up` works from either.
   - `up` makes the instance as a group (0.6): two private networks, the keeper, then the
     agent's container. A test kills the keeper and shows it comes back `locked`, with
     the broker refusing, until the owner's next command hands its credentials back.

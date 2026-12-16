@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, imageName, keeperName, platformTag, type BuildOptions, type ExecOptions, type ExecResult, type Tools } from "./build.ts";
 import { serializeLock, validateLock, type Lock } from "./lock.ts";
@@ -79,6 +81,15 @@ function fake(answer: (call: Call) => Partial<ExecResult> | undefined = () => un
     log: (line) => void logs.push(line),
   };
   return { tools, calls, logs, fetched, contexts };
+}
+
+// A directory that looks like a Git checkout to the build: it has a .git/HEAD.
+function checkout(t: { after(fn: () => void): void }): string {
+  const dir = mkdtempSync(join(tmpdir(), "keelson-build-unit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+  return dir;
 }
 
 function options(more: Partial<BuildOptions> = {}): BuildOptions {
@@ -213,40 +224,45 @@ test("a base image named by digest is used as it is", async () => {
   assert.ok(!f.calls.some((c) => c.args[1] === "imagetools"));
 });
 
-test("a source directory is copied in as it is, and its commit is read inside the image", async () => {
+test("a source directory gives the build its .git only, and its commit is read inside the image", async (t) => {
+  const dir = checkout(t);
   const f = fake();
-  const r = await build(options({ sourceDir: "/some/checkout" }), f.tools);
-  assert.ok(r.ok);
+  const r = await build(options({ sourceDir: dir }), f.tools);
+  assert.ok(r.ok, JSON.stringify(r));
   const project = f.calls.find(isBuild) as Call;
   assert.equal(buildArgs(project)["SOURCE_KIND"], "directory");
   assert.equal(buildArgs(project)["SOURCE"], undefined);
-  assert.equal(project.args[project.args.indexOf("--build-context") + 1], "app=/some/checkout");
+  // The clone in the image points back at the project's repository.
+  assert.equal(buildArgs(project)["ORIGIN"], "https://github.com/example/sample");
+  // Docker is given the .git directory and nothing else of the checkout.
+  assert.equal(project.args[project.args.indexOf("--build-context") + 1], `app=${join(dir, ".git")}`);
   // No Git on the host for a checkout: the only Git call reads the marketplace.
   assert.deepEqual(f.calls.filter((c) => c.command === "git").map((c) => c.args.at(-1)), ["HEAD"]);
   const runs = f.calls.filter((c) => c.args[0] === "run");
   // Git is the entrypoint, whatever the base image's own is, and has no network.
-  const inImage = ["run", "--rm", "--network", "none", "--platform", "linux/arm64", "--entrypoint", "git", `keelson-local/sample@sha256:${hex("1")}`, "-C", "/workspace"];
-  assert.deepEqual(runs.map((c) => c.args), [[...inImage, "rev-parse", "HEAD"], [...inImage, "status", "--porcelain"]]);
+  assert.deepEqual(runs.map((c) => c.args), [[
+    "run", "--rm", "--network", "none", "--platform", "linux/arm64", "--entrypoint", "git", `keelson-local/sample@sha256:${hex("1")}`,
+    "-C", "/workspace", "rev-parse", "HEAD",
+  ]]);
   assert.equal(r.lock.source.commit, hex("3", 40));
-  assert.ok(!f.logs.some((l) => l.startsWith("warning:")), f.logs.join("\n"));
-  const notGit = await build(options({ sourceDir: "/some/dir" }), fake((c) => (c.args[0] === "run" ? { code: 128, stdout: "", stderr: "fatal: not a git repository\n" } : undefined)).tools);
-  assert.deepEqual(notGit, { ok: false, error: "the source directory isn't a Git checkout with a commit: fatal: not a git repository" });
+  assert.ok(f.logs.some((l) => l.includes("changes that aren't committed are left out")), f.logs.join("\n"));
+  const noCommit = await build(options({ sourceDir: dir }), fake((c) => (c.args[0] === "run" ? { code: 128, stdout: "", stderr: "fatal: bad revision\n" } : undefined)).tools);
+  assert.deepEqual(noCommit, { ok: false, error: "the source directory isn't a Git checkout with a commit: fatal: bad revision" });
 });
 
-test("a source directory with changes that aren't committed builds, with a warning", async () => {
-  const status = (stdout: string, code = 0) => fake((c) => (c.args.includes("status") ? { stdout, code } : undefined));
-  const warned = async (f: ReturnType<typeof fake>) => {
-    const r = await build(options({ sourceDir: "/some/checkout" }), f.tools);
-    assert.ok(r.ok, JSON.stringify(r));
-    return f.logs.filter((l) => l.startsWith("warning: the source directory has changes that aren't committed"));
-  };
-  assert.equal((await warned(status(" M package.json\n"))).length, 1);
-  assert.equal((await warned(status("?? notes.txt\n"))).length, 1);
-  assert.equal((await warned(status("", 128))).length, 1);
-  // The lock file is left out of the copy, wherever the manifest sits.
-  assert.equal((await warned(status(" D keelson.lock\n D app/keelson.lock\n"))).length, 0);
-  assert.equal((await warned(status(" D keelson.lock\n M not-keelson.lock\n"))).length, 1);
-  assert.equal((await warned(status(""))).length, 0);
+test("a source directory with no .git directory of its own is refused before Docker builds", async (t) => {
+  const dir = checkout(t);
+  rmSync(join(dir, ".git"), { recursive: true });
+  // A linked worktree and a submodule have a .git file.
+  for (const make of [() => {}, () => writeFileSync(join(dir, ".git"), "gitdir: /elsewhere\n")]) {
+    make();
+    const f = fake();
+    assert.deepEqual(await build(options({ sourceDir: dir }), f.tools), {
+      ok: false,
+      error: `--source must be a Git checkout with its own .git directory: ${dir}`,
+    });
+    assert.ok(!f.calls.some(isBuild));
+  }
 });
 
 test("a program that can't be started ends the build with a line, not a crash", async () => {
@@ -279,6 +295,12 @@ test("images are named for the registry when there is one, and pushed only when 
   assert.deepEqual(await build(options({ push: true }), fake().tools), { ok: false, error: "--push needs image.registry in the manifest" });
   const refused = await build(options({ manifest: m, push: true }), fake((c) => (c.args[0] === "push" ? { code: 1 } : undefined)).tools);
   assert.deepEqual(refused, { ok: false, error: "docker push ghcr.io/example/sample:linux-arm64 failed (exit 1)" });
+  // Nothing is pushed from a build that doesn't end in a valid lock: here the
+  // Keelson version isn't one the lock file takes.
+  const invalid = fake();
+  const unfinished = await build(options({ manifest: m, push: true, keelsonVersion: "0.2.0-rc.1" }), invalid.tools);
+  assert.ok(!unfinished.ok && /^the build made a lock file that isn't valid: keelson: /.test(unfinished.error), JSON.stringify(unfinished));
+  assert.ok(!invalid.calls.some((c) => c.args[0] === "push"));
 });
 
 test("what can't be built is refused before Docker runs", async () => {
@@ -288,7 +310,7 @@ test("what can't be built is refused before Docker runs", async () => {
     [{ manifest: manifest("", "https://github.com/example/sample#main") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("", "--upload-pack=touch") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("  registry: --output=x\n") }, /^image\.registry isn't an image name/],
-    [{ manifest: manifest("", '"/my projects/app"'), sourceDir: "/my projects/app" }, /^project\.repo can't hold a space: \/my projects\/app$/],
+    [{ manifest: manifest("", '"/my projects/app"'), sourceDir: ROOT }, /^project\.repo can't hold a space: \/my projects\/app$/],
     [{ platforms: [] }, /^no platform to build$/],
   ];
   for (const [more, expected] of cases) {

@@ -2,7 +2,7 @@
 // project's image and the keeper's for each platform, and returns the lock that
 // records it. Everything outside this process goes through `Tools`, so tests can
 // stand in for Docker, Git and the network.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
@@ -45,8 +45,8 @@ export interface BuildOptions {
   update: boolean;
   // Push each image to the manifest's image.registry after building it.
   push: boolean;
-  // Build the app's code from this directory (a Git checkout, copied as it is)
-  // instead of cloning project.repo.
+  // Build the app's code from the commit checked out in this directory (an absolute
+  // path to a Git checkout) instead of cloning project.repo.
   sourceDir?: string;
   // Keelson's own directory (the one holding docker/ and src/), and its version.
   keelsonRoot: string;
@@ -180,25 +180,6 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     if (r.code !== 0 || !COMMIT.test(commit)) {
       throw new BuildError(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
     }
-    // The directory was copied as it is, so the image can hold more than the commit.
-    // keelson.lock is left out of the copy, which shows here as a deleted file.
-    const status = await git("status", "--porcelain");
-    const changed = status.stdout.split("\n").filter((line) => line !== "" && !/(^|\/)keelson\.lock$/.test(line.slice(3)));
-    if (status.code !== 0 || changed.length > 0) {
-      tools.log(
-        `warning: the source directory has changes that aren't committed, so the image holds more than commit ${commit}. Commit them and build again before sharing this lock file`,
-      );
-    }
-  }
-
-  if (options.push) {
-    for (const platform of platforms) {
-      for (const tag of [platformTag(name, platform), platformTag(keeper, platform)]) {
-        tools.log(`pushing ${tag}`);
-        const r = await exec("docker", ["push", tag], { show: true });
-        if (r.code !== 0) throw new BuildError(`docker push ${tag} failed (exit ${r.code})`);
-      }
-    }
   }
 
   const lock: Lock = {
@@ -214,6 +195,17 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   // Never hand back a lock the next command would refuse.
   const check = validateLock(serializeLock(lock));
   if (!check.ok) throw new BuildError(`the build made a lock file that isn't valid: ${check.errors.join("; ")}`);
+
+  // Pushed last, so nothing reaches a registry from a build that didn't finish.
+  if (options.push) {
+    for (const platform of platforms) {
+      for (const tag of [platformTag(name, platform), platformTag(keeper, platform)]) {
+        tools.log(`pushing ${tag}`);
+        const r = await exec("docker", ["push", tag], { show: true });
+        if (r.code !== 0) throw new BuildError(`docker push ${tag} failed (exit ${r.code})`);
+      }
+    }
+  }
   return lock;
 }
 
@@ -292,8 +284,18 @@ async function resolveRuntime(options: BuildOptions, tools: Tools): Promise<Reco
 // known before the build.
 async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
   if (options.sourceDir !== undefined) {
-    tools.log(`source: the directory ${escapeText(options.sourceDir)}, as it is`);
-    return { args: ["--build-arg", "SOURCE_KIND=directory", "--build-context", `app=${options.sourceDir}`] };
+    // The build clones from the checkout's .git directory, which is all of the
+    // directory Docker is given: the project's own .dockerignore doesn't apply, and
+    // no file outside a commit can reach the image. A linked worktree or a submodule
+    // has a .git file instead, and can't be used.
+    const gitDir = join(options.sourceDir, ".git");
+    if (!existsSync(join(gitDir, "HEAD"))) {
+      throw new BuildError(`--source must be a Git checkout with its own .git directory: ${escapeText(options.sourceDir)}`);
+    }
+    tools.log(`source: the commit checked out in ${escapeText(options.sourceDir)} (changes that aren't committed are left out)`);
+    return {
+      args: ["--build-arg", "SOURCE_KIND=directory", "--build-arg", `ORIGIN=${options.manifest.project.repo}`, "--build-context", `app=${gitDir}`],
+    };
   }
   const { repo, base_branch } = options.manifest.project;
   // The build clones over HTTPS with no credential (plan step 1.5 adds one). A URL

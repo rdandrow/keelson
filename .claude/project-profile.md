@@ -21,7 +21,8 @@ containerd image store) and `git ls-remote`.
 - **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
   `npm run -s keelson -- validate <manifest>` checks a manifest; `npm run -s keelson --
   build <manifest> --source <checkout> --platform linux/arm64` builds an image (the
-  sample: copy `examples/sample/` to a scratch directory and `git init` it first)
+  sample: copy `examples/sample/` to a scratch directory, then `git init` and commit
+  it first; `--source` builds what is committed)
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** n/a (nothing stays running)

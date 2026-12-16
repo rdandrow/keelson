@@ -26,8 +26,8 @@ Usage:
   keelson build [<manifest>]      Build the manifest's image and write keelson.lock
       --platform <platform>       Build for linux/amd64 or linux/arm64 only (default:
                                   both; repeat it to name each)
-      --source <directory>        Use this checkout as the app's code, as it is,
-                                  instead of cloning project.repo
+      --source <directory>        Use the commit checked out in this directory as the
+                                  app's code, instead of cloning project.repo
       --update                    Resolve the base image and plugins again
       --push                      Push the images to the manifest's image.registry
   keelson --version               Print the version
@@ -51,7 +51,9 @@ export interface BuildIo extends Io {
   tools: Tools;
 }
 
-const realTools: Tools = {
+// `progress` is where a shown command's output goes: the user's standard error.
+export function createTools(progress: { write(chunk: Buffer | string): unknown }): Tools {
+  return {
   exec(command, args, options = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, {
@@ -67,7 +69,7 @@ const realTools: Tools = {
         stdout += chunk.toString("utf8");
         // docker push reports its progress on standard output. Keelson's own
         // standard output is kept for its result, so the user sees it on the other.
-        if (options.show) process.stderr.write(chunk);
+        if (options.show) progress.write(chunk);
       });
       child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
       child.on("error", reject);
@@ -79,8 +81,11 @@ const realTools: Tools = {
     if (!response.ok) throw new Error(`${url} answered ${response.status}`);
     return response.text();
   },
-  log: (line) => void process.stderr.write(`keelson: ${line}\n`),
-};
+  log: (line) => void progress.write(`keelson: ${line}\n`),
+  };
+}
+
+const realTools = createTools(process.stderr);
 
 const realBuildIo: BuildIo = {
   ...realIo,
@@ -170,7 +175,7 @@ async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunRe
     else if (arg === "--push") push = true;
     else if (arg === "--platform" || arg === "--source") {
       const value = args[++i];
-      if (value === undefined) return usageError(`${arg} needs a value`);
+      if (value === undefined || value === "") return usageError(`${arg} needs a value`);
       if (arg === "--source") {
         if (sourceDir !== undefined) return usageError("--source was given twice");
         // Docker runs in another directory, so a relative path is settled here.

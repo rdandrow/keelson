@@ -114,7 +114,7 @@ one. Validation doesn't check that the files a manifest names exist (`policy`,
 ```sh
 keelson build                 # builds from ./keelson.yaml, writes ./keelson.lock
 keelson build <manifest> --platform linux/arm64   # one platform only
-keelson build --source .      # the app's code from this checkout, not from project.repo
+keelson build --source .      # the commit checked out here, not project.repo's
 keelson build --update        # resolve the base image and the plugins again
 keelson build --push          # push the images to image.registry
 ```
@@ -126,13 +126,13 @@ would. The image holds:
 
 - the app's code at `/workspace`, cloned from `project.repo` at the head of
   `project.base_branch`: a Git checkout of that one commit, with `origin` set and no
-  earlier history or local branch (`up` fetches what it needs, step 1.3). The clone
-  uses no credential, so `project.repo` must be a public `https://` URL until step
-  1.5. `--source <directory>` copies a checkout from the machine instead, exactly as
-  it is, with its whole `.git` and its untracked files: don't use it on a checkout
-  that holds secrets. Only `keelson.lock` is left out of the copy. The build warns
-  when the directory has changes that aren't committed, because the lock file can
-  only name the commit
+  earlier history (`up` fetches what it needs, step 1.3). The clone uses no
+  credential, so `project.repo` must be a public `https://` URL until step 1.5.
+  `--source <directory>` takes the commit that is checked out in a checkout on the
+  machine instead, cloned inside the build from its `.git` directory. Only what is
+  committed reaches the image: not a change that isn't committed, an untracked file
+  or an ignored one. The directory must have a `.git` directory of its own, which a
+  linked worktree and a submodule don't
 - what `image.setup` installed, each command run in order in `/workspace`. The
   commands stay in the image as `/opt/keelson/setup.sh`
 - Claude Code at the one version this Keelson is checked against, verified against

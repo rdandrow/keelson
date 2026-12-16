@@ -114,6 +114,13 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   git("add", "-A");
   git("commit", "-q", "-m", "the sample");
   const head = git("rev-parse", "HEAD");
+  // What a real checkout also holds, none of which is in the commit: a change that
+  // isn't committed, an ignored file with a secret in it, an untracked file, and a
+  // .dockerignore that would hide the repository from an ordinary Docker build.
+  writeFileSync(join(repo, "README.md"), "not committed\n");
+  writeFileSync(join(repo, ".env"), "TOKEN=not-for-the-image\n");
+  writeFileSync(join(repo, "notes.txt"), "untracked\n");
+  writeFileSync(join(repo, ".dockerignore"), ".git\n");
 
   const built = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
   // Docker Hub limits how many images a machine with no sign-in may ask for in six
@@ -190,23 +197,19 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   const who = sh("docker", ["run", "--rm", "--network", "none", "--entrypoint", "id", `keelson-keeper@${lock.keeper[platform]}`, "-un"]);
   assert.equal(who.stdout.trim(), "node");
 
-  // The lock file isn't copied into the image, and a clean checkout gets no warning.
-  assert.ok(!built.stderr.includes("warning:"), built.stderr);
+  // The image holds the commit and nothing else from the directory, as a clean
+  // checkout whose origin is the project's repository.
+  const checkout = inImage(
+    "cd /workspace; git status --porcelain; git remote get-url origin; git rev-list --count HEAD; ls -a | grep -c -x -e .env -e notes.txt -e .dockerignore -e keelson.lock; head -1 README.md",
+  );
+  assert.deepEqual(checkout.out.split("\n"), ["https://github.com/rdandrow/keelson-sample", "1", "0", "# keelson-sample"], checkout.err);
 
   // Building again changes nothing, with the first build's lock file now in the
-  // directory that is copied: same digests, same lock file, byte for byte.
+  // directory: same digests, same lock file, byte for byte.
   const before = readFileSync(join(repo, "keelson.lock"), "utf8");
   const again = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readFileSync(join(repo, "keelson.lock"), "utf8"), before);
-  assert.equal(inImage("test -e /workspace/keelson.lock; echo $?; test -e /workspace/keelson.yaml; echo $?").out, "1\n0");
-  assert.ok(!again.stderr.includes("warning:"), again.stderr);
-
-  // A change that isn't committed is in the image, and the build says so.
-  writeFileSync(join(repo, "README.md"), "changed\n");
-  const dirty = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
-  assert.equal(dirty.status, 0, dirty.stderr);
-  assert.match(dirty.stderr, /warning: the source directory has changes that aren't committed/);
 });
 
 test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip }, async () => {

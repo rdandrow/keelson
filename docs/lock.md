@@ -58,7 +58,7 @@ steps (`docs/plans/keelson-v1.md`) that use the field.
 | `version` | all | The lock file schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | 7.4 | The Keelson version that built the image |
 | `source.repo` | 1.3 | The manifest's `project.repo` at the build |
-| `source.commit` | 1.3 | The commit of the app's code in the image. `up` compares the manifest's `image.setup_inputs` at this commit and at the base branch's head to decide whether setup runs again. An image built with `--source` from a directory with uncommitted changes holds more than this commit, and the build warns: don't share such a lock file |
+| `source.commit` | 1.3 | The commit of the app's code in the image. `up` compares the manifest's `image.setup_inputs` at this commit and at the base branch's head to decide whether setup runs again. With `--source` it is the commit that was checked out, which `project.repo` may not have yet |
 | `base.image` | 1.2 | The manifest's `image.base` at the build. A later build keeps `base.digest` while this still matches the manifest |
 | `base.digest` | 1.2 | What `base.image` resolved to: the digest of the image, or of its list of images when it has one for each platform |
 | `runtime.name` | 1.2 | The manifest's `runtime` |
@@ -106,6 +106,4 @@ place, and the answer to a lock file that no longer validates is a rebuild.
 - Secrets, and anything about who built the image or where.
 - The image's name. It comes from the manifest: `image.registry`, or a local name
   made from `project.name` when there is no registry.
-- Itself: a build that copies a directory (`--source`) leaves `keelson.lock` out of
-  the image, or the image's digest would depend on the file that records it.
 - The cloud host image, until Phase 8 adds it.

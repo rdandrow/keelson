@@ -41,7 +41,7 @@ current source of work.
 - `src/runtime.ts`: the one Claude Code version images carry. Changing it means
   re-running the trials in `docs/runtime-claude-code.md` (a test ties the two).
 - `src/build.docker.test.ts`: builds the sample's image with a real Docker and looks
-  inside it. It is skipped where Docker isn't running, except on CI's Linux runner,
+  inside it. The checks the hook's tests start in throwaway clones skip it. It is skipped where Docker isn't running, except on CI's Linux runner,
   where that fails it. It needs a network and takes a minute or two.
 - `examples/sample/`: the sample project (plan step 1.1), a small to-do API with its
   own `keelson.yaml`. Later steps are built and tested against it, and
