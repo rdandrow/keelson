@@ -9,7 +9,7 @@
 #   BUILDARCH, TARGETARCH amd64 or arm64
 #
 # Two checks, and both must hold: the release's checksum list is signed by the key
-# with that fingerprint, and it lists the checksums the lock file records. So a
+# with that fingerprint, not revoked or expired, and it lists the checksums the lock file records. So a
 # changed binary, a changed list and a lock file edited to match a changed binary
 # each stop the build.
 set -eu
@@ -26,9 +26,18 @@ fi
 
 curl -fsSL "$releases/manifest.json" -o manifest.json
 curl -fsSL "$releases/manifest.json.sig" -o manifest.json.sig
+# gpg prints VALIDSIG, and exits 0, for a revoked or expired key's signature too. What
+# tells them apart is the line before it: GOODSIG, or REVKEYSIG, EXPKEYSIG or EXPSIG.
+# Both lines must hold for the same signature, since a file can carry several.
 if ! gpg --batch --status-fd 1 --verify manifest.json.sig manifest.json 2>/dev/null |
-	grep -q "^\[GNUPG:\] VALIDSIG ${SIGNER_FINGERPRINT} "; then
-	echo "keelson: the checksum list for Claude Code ${RUNTIME_VERSION} isn't signed by ${SIGNER_FINGERPRINT}" >&2
+	awk -v signer="$SIGNER_FINGERPRINT" '
+		$1 != "[GNUPG:]" { next }
+		$2 == "NEWSIG" || $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { good = 0 }
+		$2 == "GOODSIG" { good = 1 }
+		$2 == "VALIDSIG" && $3 == signer && good { found = 1 }
+		END { exit !found }
+	'; then
+	echo "keelson: the checksum list for Claude Code ${RUNTIME_VERSION} isn't signed by ${SIGNER_FINGERPRINT}, or that key was revoked or has expired" >&2
 	exit 1
 fi
 

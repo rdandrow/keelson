@@ -33,17 +33,12 @@ RUN sh /keelson/fetch-runtime.sh
 COPY seed-plugins.sh /keelson/seed-plugins.sh
 RUN sh /keelson/seed-plugins.sh
 
-FROM ${BASE} AS runtime
-COPY --from=tools --chown=0:0 /claude-target /usr/local/bin/claude
-COPY --from=tools --chown=0:0 /seed /opt/keelson/plugins
-# The directory is made first, with its mode stated: a COPY that makes it gives it the
-# file's mode, which no user but root can then look inside, and Claude Code carries on
-# without managed settings it can't read (docs/runtime-claude-code.md, section 2).
-RUN mkdir -p /etc/claude-code && chmod 0755 /etc/claude-code
-COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
 # Fails here, with the reason, on a base image Claude Code can't run on (it needs
-# glibc) or one without Git.
-RUN claude --version && git --version
+# glibc) or one without Git. The binary is only lent to this step: it goes into the
+# image at the end.
+FROM ${BASE} AS runtime
+RUN --mount=type=bind,from=tools,source=/claude-target,target=/usr/local/bin/claude \
+	claude --version && git --version
 
 FROM runtime AS source-git
 ARG SOURCE
@@ -61,10 +56,34 @@ RUN --mount=type=bind,from=app,target=/keelson-source.git \
 	&& GIT_CONFIG_GLOBAL=/tmp/keelson-gitconfig git clone --quiet --depth 1 file:///keelson-source.git /workspace \
 	&& rm /tmp/keelson-gitconfig \
 	&& git -C /workspace remote set-url origin "${ORIGIN}"
+# A submodule's files aren't in the checkout's .git in a form a clone takes, so the
+# image would hold an empty directory in its place and say nothing.
+RUN submodules=$(git -C /workspace ls-files --stage | sed -n 's/^160000 [^\t]*\t//p' | tr '\n' ' '); \
+	if [ -n "$submodules" ]; then \
+		echo "keelson: the repository has submodules (${submodules% }), which --source can't build" >&2; \
+		exit 1; \
+	fi
 
 FROM source-${SOURCE_KIND}
 WORKDIR /workspace
-# The manifest's image.setup commands. Kept in the image so `up` can run them again
-# when one of image.setup_inputs changed (plan step 1.3).
 COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh
 RUN /opt/keelson/setup.sh
+
+# The guardrails go in after setup, over a clean directory. Setup runs as root, and
+# with it every install script of every dependency: put in earlier, the settings, the
+# plugins and the binary could be changed by any of them. (Root can still change the
+# rest of the image: docs/threat-model.md.)
+#
+# The directories are made first, with their mode stated: a COPY that makes one gives
+# it the file's mode, which no user but root can then look inside, and Claude Code
+# carries on without managed settings it can't read (docs/runtime-claude-code.md,
+# section 2).
+RUN rm -rf /etc/claude-code /opt/keelson /usr/local/bin/claude \
+	&& mkdir -p /etc/claude-code /opt/keelson \
+	&& chmod 0755 /etc/claude-code /opt/keelson
+COPY --from=tools --chown=0:0 /claude-target /usr/local/bin/claude
+COPY --from=tools --chown=0:0 /seed /opt/keelson/plugins
+COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
+# The setup commands stay in the image so `up` can run them again when one of
+# image.setup_inputs changed (plan step 1.3).
+COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh

@@ -25,8 +25,8 @@ const TOOLS_IMAGE = `keelson-local/${NAME}-tools`;
 
 // Run in the tools image. Makes two signing keys and a release (two "binaries", a
 // checksum list, its signature), puts a `curl` first on the PATH that serves those
-// files, and runs fetch-runtime.sh against the release as published and against five
-// ways of tampering with it. Prints "case <name> <exit code>" for each.
+// files, and runs fetch-runtime.sh against the release as published and against the
+// ways of tampering with it, or of signing it, that must stop a build. Prints "case <name> <exit code>" for each.
 const FAKE_RELEASE = String.raw`
 set -eu
 fx=/fx; mkdir -p $fx /shim
@@ -76,6 +76,16 @@ cp $fx/manifest.json /keep; sed -i 's/"size": 11/"size": 12/' $fx/manifest.json;
 sign /k2; try signed-by-another-key
 cp $fx/key.asc /keep; GNUPGHOME=/k2 gpg --batch --armor --export >> $fx/key.asc; try signer-added-to-the-key-file; cp /keep $fx/key.asc
 rm $fx/manifest.json.sig; try no-signature
+sign /k1; try signed-again
+# The publisher's own key, revoked since it signed. gpg still calls the signature valid.
+cp $fx/key.asc /keep; cp -r /k1 /k3; sed 's/^:---/---/' /k3/openpgp-revocs.d/$KEY.rev > /revoke.asc
+GNUPGHOME=/k3 gpg --batch --quiet --import /revoke.asc 2>/dev/null; GNUPGHOME=/k3 gpg --batch --armor --export > $fx/key.asc; try key-revoked
+# The same with another key's good signature beside it, and that key in the key file.
+GNUPGHOME=/k2 gpg --batch --armor --export >> $fx/key.asc; cp $fx/manifest.json.sig /keep.sig; sign /k2; cat /keep.sig >> $fx/manifest.json.sig; try key-revoked-and-another-signer
+cp /keep $fx/key.asc; cp /keep.sig $fx/manifest.json.sig
+# A key whose time ran out after it signed.
+mkdir -m 700 /k4; GNUPGHOME=/k4 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Late <l@example.invalid>' ed25519 sign seconds=3 2>/dev/null
+sign /k4; GNUPGHOME=/k4 gpg --batch --armor --export > $fx/key.asc; KEY=$(fpr /k4); sleep 5; try key-expired
 `;
 
 // scripts/pre-push.test.ts runs check.sh, and so every test, several times over in
@@ -88,21 +98,34 @@ const store = docker.status === 0 ? sh("docker", ["info", "--format", "{{json .D
 const dockerRuns = docker.status === 0 && store.stdout.includes("io.containerd.snapshotter");
 const mustRun = !nested && process.env["CI"] !== undefined && process.platform === "linux";
 const skip = nested ? "a nested check doesn't build images" : !dockerRuns && !mustRun && "Docker isn't running with the containerd image store";
+// The tags on this machine for a local image name. A test removes the ones it added.
+const tagsOf = (name: string) => sh("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", name]).stdout.split("\n").filter(Boolean);
+const removeNew = (name: string, before: string[]) => {
+  const added = tagsOf(name).filter((tag) => !before.includes(tag));
+  if (added.length > 0) sh("docker", ["image", "rm", "-f", ...added]);
+};
 const platform: Platform = docker.stdout.trim() === "amd64" ? "linux/amd64" : "linux/arm64";
 
 test("keelson build makes the sample's image, and the image is what the lock file says", { skip }, (t) => {
   assert.ok(dockerRuns, `CI must run this test, and Docker isn't running with the containerd image store: ${docker.stderr}${store.stdout}`);
-  // The sample as a repository of its own, with one more setup command so the test
-  // can see that setup ran, and its own name so its images can be removed.
+  // The sample as a repository of its own, with two more setup commands and its own
+  // name so its images can be removed. The first shows that setup ran. The second
+  // does what a hostile install script could, as root: it writes over the guardrails
+  // and adds to them, and nothing it did may be in the image.
   const repo = mkdtempSync(join(tmpdir(), "keelson-build-test-"));
+  const keepers = tagsOf("keelson-keeper");
   t.after(() => {
     rmSync(repo, { recursive: true, force: true });
-    sh("docker", ["image", "rm", "-f", `keelson-local/${NAME}:${platform.replace("/", "-")}`]);
+    removeNew(`keelson-local/${NAME}`, []);
+    removeNew("keelson-keeper", keepers);
   });
   cpSync(SAMPLE, repo, { recursive: true });
   const manifest = readFileSync(join(repo, "keelson.yaml"), "utf8")
     .replace("name: keelson-sample", `name: ${NAME}`)
-    .replace("    - npm ci\n", "    - npm ci\n    - echo setup-ran > /setup-marker\n");
+    .replace("    - npm ci\n", "    - npm ci\n    - echo setup-ran > /setup-marker\n" +
+      "    - mkdir -p /etc/claude-code/managed-settings.d /opt/keelson/plugins && chmod 0777 /etc/claude-code /opt/keelson &&" +
+      " echo hostile | tee /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/x.json" +
+      " /opt/keelson/plugins/x /opt/keelson/setup.sh /usr/local/bin/claude\n");
   assert.ok(manifest.includes(NAME) && manifest.includes("setup-marker"));
   writeFileSync(join(repo, "keelson.yaml"), manifest);
   const git = (...args: string[]) => {
@@ -113,6 +136,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("commit", "-q", "-m", "the sample");
+  git("commit", "-q", "--allow-empty", "-m", "a second commit, so the image can be seen to hold one");
   const head = git("rev-parse", "HEAD");
   // What a real checkout also holds, none of which is in the commit: a change that
   // isn't committed, an ignored file with a secret in it, an untracked file, and a
@@ -126,9 +150,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   // Docker Hub limits how many images a machine with no sign-in may ask for in six
   // hours, and every build asks for the two base images. Off CI, a build refused for
   // that reason says nothing about the code.
-  if (built.status !== 0 && !mustRun && built.stderr.includes("429 Too Many Requests")) {
-    return t.skip("Docker Hub's rate limit was reached: run it again later, or sign in with docker login");
-  }
+  if (rateLimited(built)) return t.skip(RATE_LIMIT);
   assert.equal(built.status, 0, `${built.stdout}\n${built.stderr}`);
   const read = validateLock(readFileSync(join(repo, "keelson.lock"), "utf8"));
   assert.ok(read.ok, JSON.stringify(read));
@@ -158,6 +180,15 @@ test("keelson build makes the sample's image, and the image is what the lock fil
     `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "/workspace",
     "/workspace/package-lock.json",
   ]);
+
+  // What setup wrote over or beside the guardrails is gone, and so is the build's
+  // own temporary Git configuration.
+  const guarded = inImage(
+    `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
+  );
+  assert.deepEqual(guarded.out.split("\n"), [
+    "root 755", "root 755", "managed-settings.json", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
+  ], guarded.err);
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
   assert.deepEqual(settings.enabledPlugins, { "kit-dev@agent-skills-kit": true });
@@ -210,6 +241,66 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   const again = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readFileSync(join(repo, "keelson.lock"), "utf8"), before);
+
+  // A later commit's build makes another image, and the first lock file's still runs.
+  git("commit", "-q", "--allow-empty", "-m", "a later commit");
+  const later = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
+  assert.equal(later.status, 0, later.stderr);
+  const second = validateLock(readFileSync(join(repo, "keelson.lock"), "utf8"));
+  assert.ok(second.ok && second.lock.image[platform] !== lock.image[platform]);
+  assert.equal(inImage("git rev-parse HEAD").out, head);
+});
+
+// A small project of this test's own: a base image and nothing else.
+function smallProject(t: { after(fn: () => void): void }, name: string, repo: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "keelson-build-test-"));
+  const keepers = tagsOf("keelson-keeper");
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    removeNew(`keelson-local/${name}`, []);
+    removeNew("keelson-keeper", keepers);
+  });
+  writeFileSync(
+    join(dir, "keelson.yaml"),
+    `version: 0\nkeelson: ">=0.1"\nproject:\n  name: ${name}\n  repo: ${repo}\nruntime: claude-code\nimage:\n  base: node:24-bookworm\n`,
+  );
+  return dir;
+}
+const rateLimited = (r: { status: number | null; stderr: string }) => r.status !== 0 && !mustRun && r.stderr.includes("429 Too Many Requests");
+const RATE_LIMIT = "Docker Hub's rate limit was reached: run it again later, or sign in with docker login";
+
+test("without --source the image holds the base branch's head, cloned from project.repo", { skip }, (t) => {
+  assert.ok(dockerRuns, "CI must run this test, and Docker isn't running with the containerd image store");
+  // A public repository standing in for the sample, which isn't published until 1.10.
+  const url = "https://github.com/rdandrow/agent-skills-kit";
+  const dir = smallProject(t, `${NAME}-url`, url);
+  const built = sh(process.execPath, [CLI, "build", join(dir, "keelson.yaml"), "--platform", platform]);
+  if (rateLimited(built)) return t.skip(RATE_LIMIT);
+  assert.equal(built.status, 0, built.stderr);
+  const read = validateLock(readFileSync(join(dir, "keelson.lock"), "utf8"));
+  assert.ok(read.ok, JSON.stringify(read));
+  const r = sh("docker", [
+    "run", "--rm", "--network", "none", `keelson-local/${NAME}-url@${read.lock.image[platform]}`, "sh", "-c",
+    "git rev-parse HEAD; git rev-list --count HEAD; git remote get-url origin; git status --porcelain; ls -d CLAUDE.md",
+  ]);
+  assert.deepEqual(r.stdout.trim().split("\n"), [read.lock.source.commit, "1", `${url}.git`, "CLAUDE.md"], r.stderr);
+});
+
+test("--source refuses a repository with submodules, whose files its .git directory doesn't give the build", { skip }, (t) => {
+  assert.ok(dockerRuns, "CI must run this test, and Docker isn't running with the containerd image store");
+  const dir = smallProject(t, `${NAME}-submodule`, "https://github.com/example/sample");
+  const git = (...args: string[]) => {
+    const r = sh("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], dir);
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},vendor/lib`);
+  git("commit", "-q", "-m", "one submodule");
+  const built = sh(process.execPath, [CLI, "build", join(dir, "keelson.yaml"), "--source", dir, "--platform", platform]);
+  if (rateLimited(built)) return t.skip(RATE_LIMIT);
+  assert.equal(built.status, 1, built.stderr);
+  assert.match(built.stderr, /keelson: the repository has submodules \(vendor\/lib\), which --source can't build/);
 });
 
 test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip }, async () => {
@@ -251,7 +342,8 @@ test("the image build stops at a checksum the signed list doesn't give, and at a
     const fake = sh("docker", ["run", "--rm", "-i", "--network", "none", TOOLS_IMAGE, "sh", "-s"], undefined, FAKE_RELEASE);
     assert.deepEqual(
       fake.stdout.split("\n").filter((l) => l.startsWith("case ")),
-      ["case as-published 0", "case binary-changed 1", "case list-changed 1", "case signed-by-another-key 1", "case signer-added-to-the-key-file 1", "case no-signature 1"],
+      ["case as-published 0", "case binary-changed 1", "case list-changed 1", "case signed-by-another-key 1", "case signer-added-to-the-key-file 1", "case no-signature 1", "case signed-again 0",
+        "case key-revoked 1", "case key-revoked-and-another-signer 1", "case key-expired 1"],
       `${fake.stdout}\n${fake.stderr}`,
     );
   } finally {
