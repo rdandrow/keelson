@@ -283,6 +283,10 @@ async function resolveRuntime(options: BuildOptions, tools: Tools): Promise<Reco
 // Where the app's code comes from, as build arguments, and its commit when that is
 // known before the build.
 async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
+  const { base_branch } = options.manifest.project;
+  // A slash at the end means nothing in a repository's address, and Git's hosts
+  // don't find "<repo>/.git".
+  const repo = options.manifest.project.repo.replace(/\/+$/, "");
   if (options.sourceDir !== undefined) {
     // The build clones from the checkout's .git directory, which is all of the
     // directory Docker is given: the project's own .dockerignore doesn't apply, and
@@ -294,10 +298,9 @@ async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): P
     }
     tools.log(`source: the commit checked out in ${escapeText(options.sourceDir)} (changes that aren't committed are left out)`);
     return {
-      args: ["--build-arg", "SOURCE_KIND=directory", "--build-arg", `ORIGIN=${options.manifest.project.repo}`, "--build-context", `app=${gitDir}`],
+      args: ["--build-arg", "SOURCE_KIND=directory", "--build-arg", `ORIGIN=${repo}`, "--build-context", `app=${gitDir}`],
     };
   }
-  const { repo, base_branch } = options.manifest.project;
   // The build clones over HTTPS with no credential (plan step 1.5 adds one). A URL
   // is passed to Git and Docker as an argument, and "#" starts the commit.
   if (!/^https:\/\/[^\s#]+$/.test(repo)) {

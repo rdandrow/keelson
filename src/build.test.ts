@@ -250,6 +250,21 @@ test("a source directory gives the build its .git only, and its commit is read i
   assert.deepEqual(noCommit, { ok: false, error: "the source directory isn't a Git checkout with a commit: fatal: bad revision" });
 });
 
+test("a slash at the end of project.repo doesn't change what is cloned", async (t) => {
+  for (const repo of ["https://github.com/example/sample/", "https://github.com/example/sample.git//"]) {
+    const f = fake();
+    const r = await build(options({ manifest: manifest("", repo) }), f.tools);
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(f.calls.find((c) => c.command === "git")?.args.at(-2), "https://github.com/example/sample.git");
+    assert.equal(buildArgs(f.calls.find(isBuild) as Call)["SOURCE"], `https://github.com/example/sample.git#${HEAD}`);
+    // The lock file records the manifest's own words.
+    assert.equal(r.lock.source.repo, repo);
+  }
+  const f = fake();
+  await build(options({ manifest: manifest("", "https://github.com/example/sample/"), sourceDir: checkout(t) }), f.tools);
+  assert.equal(buildArgs(f.calls.find(isBuild) as Call)["ORIGIN"], "https://github.com/example/sample");
+});
+
 test("a source directory with no .git directory of its own is refused before Docker builds", async (t) => {
   const dir = checkout(t);
   rmSync(join(dir, ".git"), { recursive: true });
