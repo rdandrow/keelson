@@ -1,6 +1,6 @@
 ---
 name: contract-change
-description: Add, change or remove a field or type in one of Keelson's published formats (the manifest keelson.yaml, the event log line, and from plan step 3.1 the policy file), or add a new format. Use before editing anything in schemas/, docs/manifest.md or docs/event-log.md, and when a plan step says a field's shape is settled by that step.
+description: Add, change or remove a field or type in one of Keelson's published formats (the manifest keelson.yaml, the lock file keelson.lock, the event log line, and from plan step 3.1 the policy file), or add a new format. Use before editing anything in schemas/, docs/manifest.md, docs/lock.md or docs/event-log.md, and when a plan step says a field's shape is settled by that step.
 ---
 
 A format here is a contract with every project that adopts Keelson, so one change
@@ -9,7 +9,8 @@ if the change is made in the order below.
 
 ## 1. Decide whether the version changes
 
-Read the format's **Versions** section (`docs/manifest.md`, `docs/event-log.md`).
+Read the format's **Versions** section (`docs/manifest.md`, `docs/lock.md`,
+`docs/event-log.md`).
 
 - Version 0 of the manifest may change in place until Keelson's first release (plan
   step 9.2). Version 0 of the event log may change in place until step 1.6 writes the
@@ -22,14 +23,16 @@ Read the format's **Versions** section (`docs/manifest.md`, `docs/event-log.md`)
 
 ## 2. Change these together, in one commit
 
-1. **The test**, first. Add the case to `src/manifest.test.ts` or
-   `src/event-log.test.ts` and watch it fail.
+1. **The test**, first. Add the case to `src/manifest.test.ts`, `src/lock.test.ts` or
+   `src/event-log.test.ts` and watch it fail. The lock file's tests keep their own
+   list of every field and a case for each pattern: add to both. A lock file field
+   is also written by `src/build.ts` and ordered by `serializeLock`.
 2. **The schema** in `schemas/`. Every object says `"type": "object"` and closes
    itself (`additionalProperties: false`, or the event schema's
    `unevaluatedProperties: false`). A patterned string gets a `description` that says
    what's expected in plain words: the error message prints it.
-3. **The TypeScript type** (`Manifest` in `src/manifest.ts`, `KeelsonEvent` in
-   `src/event-log.ts`). Nothing checks it against the schema, so read the two side by
+3. **The TypeScript type** (`Manifest` in `src/manifest.ts`, `Lock` in `src/lock.ts`,
+   `KeelsonEvent` in `src/event-log.ts`). Nothing checks it against the schema, so read the two side by
    side.
 4. **The doc's table row**: required, default, the plan steps that read it.
 5. **The doc's example**, which must show every manifest field and one line of every
