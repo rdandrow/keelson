@@ -28,6 +28,14 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 - **No secret in an image**, in a layer, an argument, a label or a build's metadata
   (rule 4). A credential a build needs is a build secret, and step 1.5 adds the
   first.
+- **A file the build writes can't be among the files it copies.** `keelson.lock`
+  names the image's digest, so an image that held it changed with every build of an
+  unchanged directory. It is left out of the copy (`COPY --exclude`).
+- **A command run in a project's image names its entrypoint** (`docker run
+  --entrypoint git ...`). A base image's own entrypoint would otherwise get the
+  words as its arguments.
+- **A path from the user is made absolute before Docker sees it.** Docker and Git run
+  in the temporary build context, not in the user's directory.
 - **Pin what the build downloads**: a base image by digest (in the Dockerfile, where
   Dependabot bumps it), anything else by a checksum checked in the build.
 
@@ -76,8 +84,8 @@ image by the lock file's digest with no network.
   digest isn't the one a registry gives it.
 - In `zsh`, an unquoted variable isn't split into words: `docker run $OPTS image`
   passes one argument. Run a trial with several flags in a variable through `bash`.
-- Afterwards remove what the trial left: `docker image ls 'keelson-local/*'`, the
-  trial's own tags, and any container still running.
+- Afterwards remove what the trial left: `docker image ls 'keelson-local/*'`,
+  `keelson-keeper`, the trial's own tags, and any container still running.
 
 ## 5. Make the other files agree
 

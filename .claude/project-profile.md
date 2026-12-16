@@ -26,7 +26,7 @@ containerd image store) and `git ls-remote`.
 - **Port:** n/a
 - **Status / stop:** n/a (nothing stays running)
 - **Services:** Docker Desktop must be running for `build` and for the image build
-  test. Nothing stays running: builds leave images named `keelson-local/*` (remove with
+  test. Nothing stays running: builds leave images named `keelson-local/*` and `keelson-keeper` (remove with
   `docker image rm`) and build cache (`docker buildx prune`). Plan step 1.3 starts
   instances; update this section then
 - **Production build:** none: `tsc` only type-checks. Plan step 9.2 adds a release build

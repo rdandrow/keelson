@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
-import { PLATFORMS, type Digests, type Lock, type Platform } from "./lock.ts";
+import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type Platform } from "./lock.ts";
 import type { Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, releaseChecksums, releaseManifestUrl, SIGNING_KEY } from "./runtime.ts";
 import { escapeText } from "./schema.ts";
@@ -68,8 +68,9 @@ export function imageName(manifest: Manifest): string {
 
 // The keeper's image sits beside the project's in its registry, so a machine that
 // pulls one can pull the other. Plan step 9.2 publishes the keeper with each release.
+// The local name has no "/", so no project's name can be the same.
 export function keeperName(manifest: Manifest): string {
-  return manifest.image.registry === undefined ? "keelson-local/keeper" : `${manifest.image.registry}/keeper`;
+  return manifest.image.registry === undefined ? "keelson-keeper" : `${manifest.image.registry}/keeper`;
 }
 
 // A tag is needed to push an image and to keep it from being pruned. Nothing runs
@@ -107,9 +108,21 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   if (manifest.image.registry !== undefined && !/^[a-z0-9][^\s]*$/.test(manifest.image.registry)) {
     throw new BuildError(`image.registry isn't an image name: ${escapeText(manifest.image.registry)}`);
   }
+  // The lock file records project.repo, and refuses one with a space in it.
+  if (/\s/.test(manifest.project.repo)) {
+    throw new BuildError(`project.repo can't hold a space: ${escapeText(manifest.project.repo)}`);
+  }
   // Git and Docker run here, away from whatever repository the command was run in.
-  const exec = (command: string, args: readonly string[], more: ExecOptions = {}) =>
-    tools.exec(command, args, { cwd: context, ...more });
+  // A program that can't be started (it isn't installed) ends the build like any
+  // other failure, with a line and not a stack trace.
+  const exec = async (command: string, args: readonly string[], more: ExecOptions = {}) => {
+    try {
+      return await tools.exec(command, args, { cwd: context, ...more });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new BuildError(`can't run ${command}: ${escapeText(why)}`);
+    }
+  };
 
   checkBase(manifest.image.base);
   await checkDocker(exec);
@@ -141,7 +154,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
       "--build-arg", `RUNTIME_VERSION=${CLAUDE_CODE_VERSION}`,
       "--build-arg", `RUNTIME_SHA256_AMD64=${sha256["linux/amd64"]}`,
       "--build-arg", `RUNTIME_SHA256_ARM64=${sha256["linux/arm64"]}`,
-      "--build-arg", `SIGNING_KEY=${SIGNING_KEY}`,
+      "--build-arg", `SIGNER_FINGERPRINT=${SIGNING_KEY}`,
       ...source.args,
     ]);
     tools.log(`building ${keeper} for ${platform}`);
@@ -152,17 +165,29 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   }
 
   // A directory's commit is read from the image, in a container: Keelson doesn't run
-  // Git on a checkout on the host.
+  // Git on a checkout on the host. Git is named as the entrypoint, so a base image's
+  // own entrypoint doesn't get the arguments.
   let commit = source.commit;
   if (commit === undefined) {
     const first = platforms[0] as Platform;
-    const r = await exec("docker", [
-      "run", "--rm", "--network", "none", "--platform", first, `${name}@${image[first]}`,
-      "git", "-C", WORKSPACE, "rev-parse", "HEAD",
-    ]);
+    const git = (...args: string[]) =>
+      exec("docker", [
+        "run", "--rm", "--network", "none", "--platform", first, "--entrypoint", "git", `${name}@${image[first]}`,
+        "-C", WORKSPACE, ...args,
+      ]);
+    const r = await git("rev-parse", "HEAD");
     commit = r.stdout.trim();
     if (r.code !== 0 || !COMMIT.test(commit)) {
       throw new BuildError(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+    }
+    // The directory was copied as it is, so the image can hold more than the commit.
+    // keelson.lock is left out of the copy, which shows here as a deleted file.
+    const status = await git("status", "--porcelain");
+    const changed = status.stdout.split("\n").filter((line) => line !== "" && !/(^|\/)keelson\.lock$/.test(line.slice(3)));
+    if (status.code !== 0 || changed.length > 0) {
+      tools.log(
+        `warning: the source directory has changes that aren't committed, so the image holds more than commit ${commit}. Commit them and build again before sharing this lock file`,
+      );
     }
   }
 
@@ -176,7 +201,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     }
   }
 
-  return {
+  const lock: Lock = {
     version: 0,
     keelson: options.keelsonVersion,
     source: { repo: manifest.project.repo, commit },
@@ -186,6 +211,10 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     image,
     keeper: keeperDigests,
   };
+  // Never hand back a lock the next command would refuse.
+  const check = validateLock(serializeLock(lock));
+  if (!check.ok) throw new BuildError(`the build made a lock file that isn't valid: ${check.errors.join("; ")}`);
+  return lock;
 }
 
 type Exec = (command: string, args: readonly string[], more?: ExecOptions) => Promise<ExecResult>;

@@ -5,7 +5,7 @@
 #   RUNTIME_VERSION       the exact version, such as 2.1.332
 #   RUNTIME_SHA256_AMD64  the checksums keelson.lock records for that version
 #   RUNTIME_SHA256_ARM64
-#   SIGNING_KEY           the fingerprint of the publisher's release signing key
+#   SIGNER_FINGERPRINT           the fingerprint of the publisher's release signing key
 #   BUILDARCH, TARGETARCH amd64 or arm64
 #
 # Two checks, and both must hold: the release's checksum list is signed by the key
@@ -19,16 +19,16 @@ releases="https://downloads.claude.ai/claude-code-releases/${RUNTIME_VERSION}"
 curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o key.asc
 gpg --batch --quiet --import key.asc
 imported=$(gpg --batch --with-colons --fingerprint | awk -F: '$1 == "fpr" { print $10; exit }')
-if [ "$imported" != "$SIGNING_KEY" ]; then
-	echo "keelson: the signing key that was downloaded is $imported, not $SIGNING_KEY" >&2
+if [ "$imported" != "$SIGNER_FINGERPRINT" ]; then
+	echo "keelson: the signing key that was downloaded is $imported, not $SIGNER_FINGERPRINT" >&2
 	exit 1
 fi
 
 curl -fsSL "$releases/manifest.json" -o manifest.json
 curl -fsSL "$releases/manifest.json.sig" -o manifest.json.sig
 if ! gpg --batch --status-fd 1 --verify manifest.json.sig manifest.json 2>/dev/null |
-	grep -q "^\[GNUPG:\] VALIDSIG ${SIGNING_KEY} "; then
-	echo "keelson: the checksum list for Claude Code ${RUNTIME_VERSION} isn't signed by ${SIGNING_KEY}" >&2
+	grep -q "^\[GNUPG:\] VALIDSIG ${SIGNER_FINGERPRINT} "; then
+	echo "keelson: the checksum list for Claude Code ${RUNTIME_VERSION} isn't signed by ${SIGNER_FINGERPRINT}" >&2
 	exit 1
 fi
 

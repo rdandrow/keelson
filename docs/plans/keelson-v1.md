@@ -226,7 +226,9 @@ question that blocks Phase 1.
     built. From 1.2: the lock file's `source.commit` is the commit the image was
     built at, and the setup commands are in the image as `/opt/keelson/setup.sh`.
     `up` refuses a lock file with no digest for the machine's platform, and says to
-    build for it.
+    build for it. An image cloned from `project.repo` holds one commit and no local
+    branch, and one built with `--source` holds the directory's whole history, so
+    `up` works from either.
   - `up` makes the instance as a group (0.6): two private networks, the keeper, then the
     agent's container. A test kills the keeper and shows it comes back `locked`, with
     the broker refusing, until the owner's next command hands its credentials back.

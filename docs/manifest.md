@@ -125,10 +125,14 @@ image store, which gives an image built on the machine the same digest a registr
 would. The image holds:
 
 - the app's code at `/workspace`, cloned from `project.repo` at the head of
-  `project.base_branch`, with its Git history. The clone uses no credential, so
-  `project.repo` must be a public `https://` URL until step 1.5. `--source
-  <directory>` copies a checkout from the machine instead, exactly as it is, untracked
-  files included: don't use it on a checkout that holds secrets
+  `project.base_branch`: a Git checkout of that one commit, with `origin` set and no
+  earlier history or local branch (`up` fetches what it needs, step 1.3). The clone
+  uses no credential, so `project.repo` must be a public `https://` URL until step
+  1.5. `--source <directory>` copies a checkout from the machine instead, exactly as
+  it is, with its whole `.git` and its untracked files: don't use it on a checkout
+  that holds secrets. Only `keelson.lock` is left out of the copy. The build warns
+  when the directory has changes that aren't committed, because the lock file can
+  only name the commit
 - what `image.setup` installed, each command run in order in `/workspace`. The
   commands stay in the image as `/opt/keelson/setup.sh`
 - Claude Code at the one version this Keelson is checked against, verified against
@@ -163,7 +167,7 @@ with no default and "no" under Required is simply absent when left out.
 | `image.base` | yes | | 1.2 | The base image, with Git, a shell and glibc. Resolved to a digest in `keelson.lock`, and kept at that digest until `keelson build --update` |
 | `image.setup` | no | none | 1.2 | Shell commands run once, in order, in the app's checkout when the image is built. The build stops at the first that fails |
 | `image.setup_inputs` | no | none | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
-| `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest: an image name such as `ghcr.io/<owner>/<repo>`. Must be private (plan D19). The keeper's image goes beside it, as `<registry>/keeper`. Without it, images stay on the machine that built them, named `keelson-local/<project.name>` |
+| `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest: an image name such as `ghcr.io/<owner>/<repo>`. Must be private (plan D19). The keeper's image goes beside it, as `<registry>/keeper`. Without it, images stay on the machine that built them, named `keelson-local/<project.name>` (and `keelson-keeper`) |
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
 | `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |

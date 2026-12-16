@@ -5,8 +5,8 @@
 #
 # The digest pins the tools stage. Dependabot bumps it (.github/dependabot.yml).
 
-# The project's base image, by digest.
-ARG BASE
+# The project's base image, by digest. keelson build always names one.
+ARG BASE=scratch
 # Where the app's code comes from: "git" (cloned at SOURCE, a URL ending in
 # #<commit>) or "directory" (the build context named "app").
 ARG SOURCE_KIND=git
@@ -23,7 +23,7 @@ ARG TARGETARCH
 ARG RUNTIME_VERSION
 ARG RUNTIME_SHA256_AMD64
 ARG RUNTIME_SHA256_ARM64
-ARG SIGNING_KEY
+ARG SIGNER_FINGERPRINT
 WORKDIR /download
 COPY fetch-runtime.sh /keelson/fetch-runtime.sh
 RUN sh /keelson/fetch-runtime.sh
@@ -48,8 +48,10 @@ FROM runtime AS source-git
 ARG SOURCE
 ADD --keep-git-dir=true ${SOURCE} /workspace
 
+# keelson.lock is left out: it names this image's digest, so an image that held it
+# would change with every build of an unchanged directory.
 FROM runtime AS source-directory
-COPY --from=app / /workspace
+COPY --from=app --exclude=**/keelson.lock / /workspace
 
 FROM source-${SOURCE_KIND}
 WORKDIR /workspace

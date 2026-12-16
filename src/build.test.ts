@@ -65,7 +65,7 @@ function fake(answer: (call: Call) => Partial<ExecResult> | undefined = () => un
         }
         return { ...r, stdout: "" };
       }
-      if (command === "docker" && args[0] === "run") return reply({ stdout: `${hex("3", 40)}\n` });
+      if (command === "docker" && args[0] === "run") return reply({ stdout: args.includes("status") ? "" : `${hex("3", 40)}\n` });
       if (command === "docker" && args[0] === "info") return reply({ stdout: '[["driver-type","io.containerd.snapshotter.v1"]]\n' });
       return reply({});
     },
@@ -122,7 +122,7 @@ test("the project image is built from the pinned base, runtime and source, one p
     RUNTIME_VERSION: CLAUDE_CODE_VERSION,
     RUNTIME_SHA256_AMD64: hex("a"),
     RUNTIME_SHA256_ARM64: hex("c"),
-    SIGNING_KEY,
+    SIGNER_FINGERPRINT: SIGNING_KEY,
     SOURCE_KIND: "git",
     SOURCE: `https://github.com/example/sample.git#${HEAD}`,
   });
@@ -133,7 +133,7 @@ test("the project image is built from the pinned base, runtime and source, one p
   // Without these the digest Docker reports is a list's, which `docker run` by
   // digest doesn't take.
   assert.ok(project.args.includes("--provenance=false") && project.args.includes("--sbom=false") && project.args.includes("--load"));
-  assert.equal(arg(keeper, "--tag"), "keelson-local/keeper:linux-amd64");
+  assert.equal(arg(keeper, "--tag"), "keelson-keeper:linux-amd64");
   assert.equal(arg(keeper, "--file"), `${ROOT}docker/keeper.Dockerfile`);
   assert.equal(arg(keeper, "--build-context"), `keelson=${ROOT}`);
   assert.deepEqual(builds.map((c) => arg(c, "--platform")), ["linux/amd64", "linux/amd64", "linux/arm64", "linux/arm64"]);
@@ -223,14 +223,36 @@ test("a source directory is copied in as it is, and its commit is read inside th
   assert.equal(project.args[project.args.indexOf("--build-context") + 1], "app=/some/checkout");
   // No Git on the host for a checkout: the only Git call reads the marketplace.
   assert.deepEqual(f.calls.filter((c) => c.command === "git").map((c) => c.args.at(-1)), ["HEAD"]);
-  const run = f.calls.find((c) => c.args[0] === "run") as Call;
-  assert.deepEqual(run.args, [
-    "run", "--rm", "--network", "none", "--platform", "linux/arm64", `keelson-local/sample@sha256:${hex("1")}`,
-    "git", "-C", "/workspace", "rev-parse", "HEAD",
-  ]);
+  const runs = f.calls.filter((c) => c.args[0] === "run");
+  // Git is the entrypoint, whatever the base image's own is, and has no network.
+  const inImage = ["run", "--rm", "--network", "none", "--platform", "linux/arm64", "--entrypoint", "git", `keelson-local/sample@sha256:${hex("1")}`, "-C", "/workspace"];
+  assert.deepEqual(runs.map((c) => c.args), [[...inImage, "rev-parse", "HEAD"], [...inImage, "status", "--porcelain"]]);
   assert.equal(r.lock.source.commit, hex("3", 40));
+  assert.ok(!f.logs.some((l) => l.startsWith("warning:")), f.logs.join("\n"));
   const notGit = await build(options({ sourceDir: "/some/dir" }), fake((c) => (c.args[0] === "run" ? { code: 128, stdout: "", stderr: "fatal: not a git repository\n" } : undefined)).tools);
   assert.deepEqual(notGit, { ok: false, error: "the source directory isn't a Git checkout with a commit: fatal: not a git repository" });
+});
+
+test("a source directory with changes that aren't committed builds, with a warning", async () => {
+  const status = (stdout: string, code = 0) => fake((c) => (c.args.includes("status") ? { stdout, code } : undefined));
+  const warned = async (f: ReturnType<typeof fake>) => {
+    const r = await build(options({ sourceDir: "/some/checkout" }), f.tools);
+    assert.ok(r.ok, JSON.stringify(r));
+    return f.logs.filter((l) => l.startsWith("warning: the source directory has changes that aren't committed"));
+  };
+  assert.equal((await warned(status(" M package.json\n"))).length, 1);
+  assert.equal((await warned(status("?? notes.txt\n"))).length, 1);
+  assert.equal((await warned(status("", 128))).length, 1);
+  // The lock file is left out of the copy, wherever the manifest sits.
+  assert.equal((await warned(status(" D keelson.lock\n D app/keelson.lock\n"))).length, 0);
+  assert.equal((await warned(status(" D keelson.lock\n M not-keelson.lock\n"))).length, 1);
+  assert.equal((await warned(status(""))).length, 0);
+});
+
+test("a program that can't be started ends the build with a line, not a crash", async () => {
+  const f = fake();
+  f.tools.exec = async () => { throw new Error(`spawn docker ENOENT${String.fromCodePoint(27)}[2J`); };
+  assert.deepEqual(await build(options(), f.tools), { ok: false, error: "can't run docker: spawn docker ENOENT\\u001b[2J" });
 });
 
 test("images are named for the registry when there is one, and pushed only when asked", async () => {
@@ -238,7 +260,11 @@ test("images are named for the registry when there is one, and pushed only when 
   assert.equal(imageName(m), "ghcr.io/example/sample");
   assert.equal(keeperName(m), "ghcr.io/example/sample/keeper");
   assert.equal(imageName(manifest()), "keelson-local/sample");
-  assert.equal(keeperName(manifest()), "keelson-local/keeper");
+  assert.equal(keeperName(manifest()), "keelson-keeper");
+  // No project name gives the keeper's local name.
+  const namedKeeper = manifest();
+  namedKeeper.project.name = "keeper";
+  assert.notEqual(imageName(namedKeeper), keeperName(namedKeeper));
   assert.equal(platformTag("x/y", "linux/amd64"), "x/y:linux-amd64");
   const quiet = fake();
   await build(options({ manifest: m }), quiet.tools);
@@ -262,6 +288,7 @@ test("what can't be built is refused before Docker runs", async () => {
     [{ manifest: manifest("", "https://github.com/example/sample#main") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("", "--upload-pack=touch") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("  registry: --output=x\n") }, /^image\.registry isn't an image name/],
+    [{ manifest: manifest("", '"/my projects/app"'), sourceDir: "/my projects/app" }, /^project\.repo can't hold a space: \/my projects\/app$/],
     [{ platforms: [] }, /^no platform to build$/],
   ];
   for (const [more, expected] of cases) {

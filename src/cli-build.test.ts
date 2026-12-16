@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { main, type BuildIo } from "./cli.ts";
 import { serializeLock, validateLock } from "./lock.ts";
 
@@ -74,6 +75,10 @@ test("build reads ./keelson.yaml by default and takes its options in any order",
   // A platform named twice is built once: the project's image and the keeper's.
   assert.equal(f.builds.length, 2);
   assert.ok(f.builds[0]?.includes("app=/a/checkout"));
+  // Docker runs elsewhere, so a relative directory is made absolute first.
+  const relative = io({ "keelson.yaml": MANIFEST });
+  assert.equal((await main(["build", "--source", "."], relative.io)).code, 0);
+  assert.ok(relative.builds[0]?.includes(`app=${resolve(".")}`), relative.builds[0]?.join(" "));
   assert.equal(r.stdout.split("\n").length, 3);
 });
 

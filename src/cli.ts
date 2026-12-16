@@ -4,7 +4,7 @@
 // 1.3.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, parsePlatform, type Tools } from "./build.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
@@ -63,7 +63,12 @@ const realTools: Tools = {
       });
       let stdout = "";
       let stderr = "";
-      child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+        // docker push reports its progress on standard output. Keelson's own
+        // standard output is kept for its result, so the user sees it on the other.
+        if (options.show) process.stderr.write(chunk);
+      });
       child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
       child.on("error", reject);
       child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
@@ -168,7 +173,8 @@ async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunRe
       if (value === undefined) return usageError(`${arg} needs a value`);
       if (arg === "--source") {
         if (sourceDir !== undefined) return usageError("--source was given twice");
-        sourceDir = value;
+        // Docker runs in another directory, so a relative path is settled here.
+        sourceDir = resolve(value);
       } else {
         const platform = parsePlatform(value);
         if (platform === undefined) return usageError(`unknown platform: ${escapeText(value)} (use ${PLATFORMS.join(" or ")})`);

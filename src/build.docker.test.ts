@@ -66,7 +66,7 @@ SH
 chmod +x /shim/curl
 try() {
 	work=$(mktemp -d); home=$(mktemp -d); chmod 700 "$home"; code=0
-	(cd "$work" && GNUPGHOME=$home PATH=/shim:$PATH RUNTIME_VERSION=9.9.9 RUNTIME_SHA256_AMD64=$X RUNTIME_SHA256_ARM64=$A 		SIGNING_KEY=$KEY BUILDARCH=amd64 TARGETARCH=arm64 sh /keelson/fetch-runtime.sh) >/dev/null 2>&1 || code=1
+	(cd "$work" && GNUPGHOME=$home PATH=/shim:$PATH RUNTIME_VERSION=9.9.9 RUNTIME_SHA256_AMD64=$X RUNTIME_SHA256_ARM64=$A 		SIGNER_FINGERPRINT=$KEY BUILDARCH=amd64 TARGETARCH=arm64 sh /keelson/fetch-runtime.sh) >/dev/null 2>&1 || code=1
 	echo "case $1 $code"
 }
 try as-published
@@ -78,13 +78,20 @@ cp $fx/key.asc /keep; GNUPGHOME=/k2 gpg --batch --armor --export >> $fx/key.asc;
 rm $fx/manifest.json.sig; try no-signature
 `;
 
+// scripts/pre-push.test.ts runs check.sh, and so every test, several times over in
+// throwaway clones. Those runs skip this file: they would build the same image at
+// the same time under the same name, and the run that started them builds it anyway.
+const nested = process.env["KEELSON_NESTED_CHECK"] === "1";
 const docker = sh("docker", ["version", "--format", "{{.Server.Arch}}"]);
-const dockerRuns = docker.status === 0;
-const mustRun = process.env["CI"] !== undefined && process.platform === "linux";
+// keelson build refuses a Docker without the containerd image store.
+const store = docker.status === 0 ? sh("docker", ["info", "--format", "{{json .DriverStatus}}"]) : docker;
+const dockerRuns = docker.status === 0 && store.stdout.includes("io.containerd.snapshotter");
+const mustRun = !nested && process.env["CI"] !== undefined && process.platform === "linux";
+const skip = nested ? "a nested check doesn't build images" : !dockerRuns && !mustRun && "Docker isn't running with the containerd image store";
 const platform: Platform = docker.stdout.trim() === "amd64" ? "linux/amd64" : "linux/arm64";
 
-test("keelson build makes the sample's image, and the image is what the lock file says", { skip: !dockerRuns && !mustRun && "Docker isn't running" }, (t) => {
-  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running: ${docker.stderr}`);
+test("keelson build makes the sample's image, and the image is what the lock file says", { skip }, (t) => {
+  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running with the containerd image store: ${docker.stderr}${store.stdout}`);
   // The sample as a repository of its own, with one more setup command so the test
   // can see that setup ran, and its own name so its images can be removed.
   const repo = mkdtempSync(join(tmpdir(), "keelson-build-test-"));
@@ -178,21 +185,32 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   assert.equal(writes.out, "");
 
   // The keeper's image runs, as a user who isn't root, and is this Keelson.
-  const keeper = sh("docker", ["run", "--rm", "--network", "none", `keelson-local/keeper@${lock.keeper[platform]}`, "--version"]);
+  const keeper = sh("docker", ["run", "--rm", "--network", "none", `keelson-keeper@${lock.keeper[platform]}`, "--version"]);
   assert.equal(keeper.stdout.trim(), `keelson keeper ${pkg.version}`, keeper.stderr);
-  const who = sh("docker", ["run", "--rm", "--network", "none", "--entrypoint", "id", `keelson-local/keeper@${lock.keeper[platform]}`, "-un"]);
+  const who = sh("docker", ["run", "--rm", "--network", "none", "--entrypoint", "id", `keelson-keeper@${lock.keeper[platform]}`, "-un"]);
   assert.equal(who.stdout.trim(), "node");
 
-  // Building again changes nothing: same digests, same lock file, byte for byte.
+  // The lock file isn't copied into the image, and a clean checkout gets no warning.
+  assert.ok(!built.stderr.includes("warning:"), built.stderr);
+
+  // Building again changes nothing, with the first build's lock file now in the
+  // directory that is copied: same digests, same lock file, byte for byte.
   const before = readFileSync(join(repo, "keelson.lock"), "utf8");
-  rmSync(join(repo, "keelson.lock"));
   const again = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readFileSync(join(repo, "keelson.lock"), "utf8"), before);
+  assert.equal(inImage("test -e /workspace/keelson.lock; echo $?; test -e /workspace/keelson.yaml; echo $?").out, "1\n0");
+  assert.ok(!again.stderr.includes("warning:"), again.stderr);
+
+  // A change that isn't committed is in the image, and the build says so.
+  writeFileSync(join(repo, "README.md"), "changed\n");
+  const dirty = sh(process.execPath, [CLI, "build", join(repo, "keelson.yaml"), "--source", repo, "--platform", platform]);
+  assert.equal(dirty.status, 0, dirty.stderr);
+  assert.match(dirty.stderr, /warning: the source directory has changes that aren't committed/);
 });
 
-test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip: !dockerRuns && !mustRun && "Docker isn't running" }, async () => {
-  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running: ${docker.stderr}`);
+test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip }, async () => {
+  assert.ok(dockerRuns, `CI must run this test, and Docker isn't running with the containerd image store: ${docker.stderr}${store.stdout}`);
   const { SIGNING_KEY, releaseChecksums, releaseManifestUrl } = await import("./runtime.ts");
   const list = await (await fetch(releaseManifestUrl(CLAUDE_CODE_VERSION))).text();
   const sums = releaseChecksums(list, CLAUDE_CODE_VERSION);
@@ -209,7 +227,7 @@ test("the image build stops at a checksum the signed list doesn't give, and at a
         "--file", join(root, "docker", "project.Dockerfile"),
         ...Object.entries({
           BASE: "scratch", RUNTIME_VERSION: CLAUDE_CODE_VERSION, RUNTIME_SHA256_AMD64: sums.sha256["linux/amd64"],
-          RUNTIME_SHA256_ARM64: sums.sha256["linux/arm64"], SIGNING_KEY, ...args,
+          RUNTIME_SHA256_ARM64: sums.sha256["linux/arm64"], SIGNER_FINGERPRINT: SIGNING_KEY, ...args,
         }).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]),
         context,
       ]);
@@ -221,7 +239,7 @@ test("the image build stops at a checksum the signed list doesn't give, and at a
     assert.notEqual(badSum.status, 0);
     assert.match(badSum.stderr, new RegExp(`the signed checksum list doesn't give ${flipped} for linux-`));
     const otherKey = SIGNING_KEY.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
-    const badKey = tools({ SIGNING_KEY: otherKey });
+    const badKey = tools({ SIGNER_FINGERPRINT: otherKey });
     assert.notEqual(badKey.status, 0);
     assert.match(badKey.stderr, new RegExp(`the signing key that was downloaded is ${SIGNING_KEY}, not ${otherKey}`));
 
