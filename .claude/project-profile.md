@@ -16,6 +16,20 @@ package, npm. So far `validate`, `build`, `--version` and `--help` exist. Two ru
 dependencies: `ajv` (JSON Schema) and `yaml`. `build` runs Docker (buildx, with the
 containerd image store) and `git ls-remote`.
 
+- **Published formats:** each has a schema, a doc, a type and tests that must agree. The
+  procedure for changing one, or adding one, is `.claude/skills/contract-change/`
+  - The manifest, `keelson.yaml`: `schemas/manifest.v0.schema.json`, `docs/manifest.md`,
+    `Manifest` in `src/manifest.ts`, `src/manifest.test.ts`
+  - The lock file, `keelson.lock`: `schemas/lock.v0.schema.json`, `docs/lock.md`, `Lock` in
+    `src/lock.ts`, `src/lock.test.ts`. `keelson build` writes it
+  - The event log line: `schemas/event.v0.schema.json`, `docs/event-log.md`,
+    `KeelsonEvent` in `src/event-log.ts`, `src/event-log.test.ts`
+  - When the version changes: a change that makes a valid file invalid, or changes what a
+    field means, gets a new number and a new schema file, and the old file stays. Until
+    then version 0 may change in place: the manifest and the lock file until Keelson's
+    first release (plan step 9.2), the event log until step 1.6 writes the first real log.
+    Each doc's **Versions** section has the rule
+
 ## Run
 
 - **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
@@ -35,6 +49,18 @@ containerd image store) and `git ls-remote`.
   `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
 - **Quirks:** code may use only syntax Node can erase: no `enum`, `namespace` or
   parameter properties (the type check refuses them)
+- **Images:** two, both made by `keelson build`. The procedure for changing one is
+  `.claude/skills/image-change/`
+  - A project's image: `docker/project.Dockerfile`, with `docker/fetch-runtime.sh` and the
+    files `src/image.ts` writes. The keeper's: `docker/keeper.Dockerfile`
+  - Build: `npm run -s keelson -- build <manifest> --source <checkout> --platform linux/arm64`
+    (repeat `--platform` for `linux/amd64`). It needs Docker with the containerd image store
+  - Test: `node --test src/build.docker.test.ts` builds the sample for this machine's
+    platform only, and looks inside with no network. What the agent's user must be able to
+    do, or be refused, it checks as uid 1000, not root. It checks that the keeper runs as
+    `node`
+  - Registry: the manifest's `image.registry`, with `--push`. Without one the images stay on
+    this machine, as `keelson-local/<project>` and `keelson-keeper`
 
 ## Test
 
@@ -81,7 +107,8 @@ containerd image store) and `git ls-remote`.
 - **Local skills:** `.claude/skills/contract-change/` (changing the manifest, the event
   log line or another published format) and `.claude/skills/design-step/` (a step whose
   output is a design page: evidence for each fact, trials against Claude Code,
-  decisions for the owner), and `.claude/skills/runtime-pin/` (changing the Claude Code
+  decisions for the owner), `.claude/skills/image-change/` (what goes into an image, or
+  how it is built), and `.claude/skills/runtime-pin/` (changing the Claude Code
   version images carry). The plan names the ones still to write, at the steps that
   add them (1.3, 3.1, 3.3)
 

@@ -49,8 +49,8 @@ current source of work.
   repository of its own (step 1.10 publishes it), so nothing in it imports from
   Keelson.
 - `.claude/settings.json`: enables agent-skills-kit's `kit-dev`, `kit-ci` and
-  `kit-testing`, and makes Claude Code ask before the usual commands that push, change
-  a PR or run a workflow.
+  `kit-testing`, makes Claude Code ask before the usual commands that push, change
+  a PR or run a workflow, and allows `scripts/check.sh` and `npm test` without asking.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
   to a published format, `design-step` a step whose output is a design page,
   `image-change` a change to what goes into an image or how it is built, and
@@ -99,6 +99,9 @@ current source of work.
    event log can show whether it worked.
 7. **Never name private repos, employers or people** in commits, PRs or files.
    This repo is meant to be public.
+8. **Every change to how Keelson behaves goes through the `kit-dev:work-step` skill,**
+   however small (a one-line rule, a changed default): load it before the first edit. Use
+   the skill in `.claude/skills/` for that kind of change as well, if there is one.
 
 ## Before opening a PR
 
