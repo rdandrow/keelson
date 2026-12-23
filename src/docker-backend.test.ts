@@ -101,6 +101,10 @@ test("list builds groups from labels and states, leftovers of a broken up includ
   ]);
   assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v" });
   assert.deepEqual(await docker().backend.list(), []);
+  // With nothing printed because Docker went away, there isn't "no instance".
+  for (const stderr of ["Cannot connect to the Docker daemon", "", "No such object: x\nCannot connect to the Docker daemon"]) {
+    await assert.rejects(docker(([, verb]) => (verb === "ls" ? { stdout: "x" } : { code: 1, stdout: "[]", stderr })).backend.list(), failure(/can't read the instances/));
+  }
   await assert.rejects(docker(([, verb]) => (verb === "ls" ? { stdout: "x" } : { stdout: "not json" })).backend.list(), failure(/can't be read/));
   await assert.rejects(docker(() => ({ code: 1, stderr: "Cannot connect to the Docker daemon" })).backend.list(), failure(/Cannot connect/));
 });

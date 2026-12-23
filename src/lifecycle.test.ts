@@ -113,7 +113,6 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       async forget(id) {
         kept.delete(id);
       },
-      held: async () => [...kept.keys()],
       ...more.identity,
     }),
     keelsonRoot: "/nowhere",
@@ -434,23 +433,50 @@ test("an owner whose stored sign-in expired signs in again to use the instance, 
 });
 
 test("an instance whose agent can't be stopped is reported, and the others can still be used", async () => {
-  const w = await running({ answer: (call) => { if (call === "stop agent") throw new Failure("no such container"); } });
+  const w = await running({ answer: (call) => { if (call === "stop agent") throw new Failure("timed out"); } });
   const { instance: other } = await up(RULES, {}, w.ctx);
   w.set(w.id, "keeper", "stopped");
   assert.deepEqual(await statuses(w.ctx), [["unguarded"], ["running"]]);
-  assert.match(w.logs.at(-1) ?? "", /still running: no such container/);
-  for (const use of [attach(w.id, { shell: false }, w.ctx), resume(w.id, w.ctx)]) await assert.rejects(use, failure(/still running: no such container/));
+  assert.match(w.logs.at(-1) ?? "", /couldn't be stopped: timed out\. Run keelson list to try again/);
+  for (const use of [() => attach(w.id, { shell: false }, w.ctx), () => resume(w.id, w.ctx), () => down(w.id, { discard: false }, w.ctx)]) {
+    await assert.rejects(use(), failure(/couldn't be stopped: timed out/));
+  }
   await down(other, { discard: false }, w.ctx);
   await down(w.id, { discard: true }, w.ctx);
   assert.equal(w.groups.size, 0);
 });
 
-test("a sign-in whose instance is gone is forgotten by the next command that looks", async () => {
+test("a stop that failed because the container had ended, or was removed, isn't a problem", async () => {
+  for (const gone of [false, true]) {
+    const w = await running({
+      answer: (call) => {
+        if (call !== "stop agent") return;
+        if (gone) w.groups.delete(w.id);
+        else w.set(w.id, "agent", "stopped");
+        throw new Failure("no such container");
+      },
+    });
+    w.set(w.id, "keeper", "stopped");
+    const logged = w.logs.length;
+    assert.deepEqual(await statuses(w.ctx), gone ? [] : [["unguarded"]]);
+    assert.equal(w.logs.length, logged);
+  }
+});
+
+test("down forgets the sign-in of an instance that is already gone, and touches no other", async () => {
   const w = await running();
   const { instance: other } = await up(RULES, {}, w.ctx);
   w.groups.delete(w.id);
+  await list(w.ctx);
+  assert.equal(w.kept.size, 2);
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance/));
   assert.deepEqual([...w.kept.keys()], [other]);
+});
+
+test("attach hands over the credentials even to a keeper that looked unlocked", async () => {
+  const w = await running();
+  await attach(w.id, { shell: false }, w.ctx);
+  assert.deepEqual(w.calls.slice(-3), ["keeper: unlock", "keeper: status", "attach agent: claude"]);
 });
 
 test("a down that can't remove everything keeps the sign-in, so it can be run again", async () => {

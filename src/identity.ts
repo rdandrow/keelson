@@ -26,8 +26,6 @@ export interface Identity {
   // being the instance's owner.
   stored(instance: string): Promise<Credentials | undefined>;
   forget(instance: string): Promise<void>;
-  // Every instance this machine holds a sign-in for.
-  held(): Promise<string[]>;
 }
 
 export const noSignInYet: Identity = {
@@ -39,7 +37,4 @@ export const noSignInYet: Identity = {
     return undefined;
   },
   async forget() {},
-  async held() {
-    return [];
-  },
 };

@@ -17,7 +17,6 @@ export function fakeIdentity(more: Partial<Identity> = {}): Identity {
     async keep() {},
     stored: async () => NO_CREDENTIALS,
     async forget() {},
-    held: async () => [],
     ...more,
   };
 }

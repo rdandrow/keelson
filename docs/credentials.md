@@ -129,8 +129,10 @@ owner approves a code in a browser at every `up`.
    logged, and the rest of the instance keeps working.
 3. **`down`, and every other way an instance ends**: the keeper exits, and the CLI
    deletes the instance's refresh token. That includes a failed `up`, a sweep (8.6),
-   and an instance removed behind Keelson's back: any command that finds a stored
-   token whose instance is gone from the backend deletes it.
+   and an instance removed behind Keelson's back: `down` on its name deletes the token
+   (1.3). Finding such tokens without being told is step 1.5's: an instance missing from
+   the backend in use now may be running on another one, so each stored token has to
+   say which backend its instance is on.
    The access token stays valid at GitHub until its eight hours are up (see
    **Residual risks**).
 

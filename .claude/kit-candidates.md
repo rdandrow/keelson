@@ -116,3 +116,9 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   skill: `.claude/skills/instance-trial/`. Evidence: plan step 1.3 here; the stand-in
   tests all passed before the first real run, and what Docker does on a kill, a restart
   and a local `FROM` was learned only from real ones.
+- KC-44 [open] 2026-12-22 (kit-dev:work-step): A finding that says "the docs promise X and
+  the code doesn't do it" has two fixes: build X, or move the promise to the step that
+  has what X needs. Check which before building it. Evidence: here a review asked for
+  leftover sign-ins to be deleted, as a design page said; the fix built in answer drew
+  two of the next round's five findings, one of them deleting live instances' sign-ins,
+  because the store that could tell them apart is a later step's.

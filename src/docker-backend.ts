@@ -143,8 +143,12 @@ export function dockerBackend(tools: Tools): Backend {
         const ids = await idsOf(ls, INSTANCE_LABEL);
         if (ids.length === 0) continue;
         // One of them can be gone by now, and inspect then fails but still prints the
-        // rest. What it prints is what there is.
+        // rest. Any other failure isn't taken for "there is nothing".
         const r = await run("docker", [kind, "inspect", ...ids]);
+        const wrong = r.stderr.split("\n").find((line) => line.trim() !== "" && !/no such|not found/i.test(line));
+        if (r.code !== 0 && (wrong !== undefined || r.stderr.trim() === "")) {
+          throw new Failure(`can't read the instances: ${escapeText(wrong ?? `docker ${kind} inspect failed`)}`);
+        }
         for (const object of parseInspect(r.stdout, kind)) {
           const id = object.labels[INSTANCE_LABEL];
           if (id === undefined) continue;

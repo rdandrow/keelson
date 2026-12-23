@@ -330,6 +330,10 @@ question that blocks Phase 1.
     image.
   - Needed first from the owner: who registers the GitHub App, and D18's terms
     question.
+  - From 1.3: a stored sign-in says which backend and Docker engine its instance is on.
+    Then any command deletes those whose instance is gone from that one, and a store
+    that fails while it does stops no other command. Without the first part, a command
+    run against another engine would delete the sign-ins of running instances.
   - From 1.3: fetching the base branch at `up` needs the token too, in two places: the
     rules (`src/rules.ts`) and the code (`docker/refresh.Dockerfile`, as a build secret).
     Interactive Claude Code in an instance stopped at its start with "Failed to connect
