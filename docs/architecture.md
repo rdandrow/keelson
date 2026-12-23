@@ -345,7 +345,7 @@ keeper's other state is in the store or on its volume:
 | The keeper crashes | The backend restarts it, because it exited with an error (**tested**; the `on-failure` policy, see below). It comes back `locked` |
 | Someone runs `docker kill` on the keeper | Docker takes it for a deliberate stop and doesn't restart it (**tested**). The instance is `unguarded`, and the next command stops it |
 | Docker restarts | **Tested** on Docker Desktop, with `docker desktop restart`; CI repeats it on Linux. **Docs:** "By default, when the Docker daemon terminates, it shuts down running containers" ([live restore](https://docs.docker.com/engine/daemon/live-restore/)), and `on-failure` doesn't start them again. The instance is `stopped`, with its volumes intact, and the owner runs `up --resume` (1.4, 1.8). Nothing starts without the owner |
-| The laptop sleeps | Both containers freeze together. On waking, the idle timer compares clock times, so an idle timeout that passed during sleep fires at once. The heartbeat counts with a clock that doesn't advance while frozen, so waking isn't taken for a dead keeper. A token that expired meanwhile leaves the instance `locked`. **Unverified:** Docker Desktop's documentation doesn't describe sleep and wake |
+| The laptop sleeps | Both containers freeze together. On waking, the idle timer compares clock times, so an idle timeout that passed during sleep fires at once. The heartbeat counts with a clock that doesn't advance while frozen, so waking isn't taken for a dead keeper. A token that expired meanwhile leaves the instance `locked`. **Tested** by hand (1.3; Docker Desktop, Docker 29.10.2, macOS on arm64, lid closed for 6 minutes 40 seconds on mains power, with two of macOS's own 45-second background wakes in between): both containers were still `running`, with no restart and the start times they had before, `list` said `running` and not `locked`, so the keeper kept its memory, and the agent's container still reached the broker. Docker Desktop's documentation doesn't describe sleep and wake, and a long sleep on battery wasn't tried |
 | The owner's machine is off, cloud backend | The instance keeps running until its GitHub token expires (`docs/credentials.md`), then it is `locked` (GitHub) |
 
 **The restart policy is `on-failure` for the keeper and none for the agent's
@@ -420,7 +420,7 @@ The plan's steps now say these.
 | A port published on the keeper reaches the agent's container's preview port, on Linux and on Docker Desktop | 2.2 |
 | The backend can start a Compose file's services on a second internal network as parts of the group | 2.1 |
 | The heartbeat isn't tripped by a laptop waking | 3.7 |
-| What Docker Desktop does to running containers across sleep and wake | 1.3: a check by hand, not done yet |
+| What Docker Desktop does to running containers across a long sleep on battery, where macOS goes into standby (a short one on mains power froze and thawed both: 1.3) | 3.7, with the heartbeat's test |
 | The local store's directory mounts into the keeper on Docker Desktop | 1.6 |
 | Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
@@ -428,5 +428,5 @@ The plan's steps now say these.
 | One machine can host the group on AWS, and the interface needs no eighth call | 1.11 |
 
 None of these blocks Phase 1: each is the first test of the step that builds the
-part. If sleep behaves differently from what is assumed, the keeper's design doesn't
+part. If a long sleep behaves differently from the short one tested, the keeper's design doesn't
 change, because it already assumes it can lose its memory at any time.

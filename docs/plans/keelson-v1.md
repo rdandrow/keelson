@@ -260,8 +260,10 @@ question that blocks Phase 1.
   that build (D25). `down` refuses to delete unsaved work without `--discard` (D27). The
   released command refuses `up` until 1.5; `scripts/dev-keelson.ts` runs it with the
   stand-in sign-in. `attach` opens Claude Code, or a shell with `--shell`. A crash of
-  the keeper and a restart of Docker were tested. **Not tested: sleep and wake**, a
-  check for the owner to do by hand (the `instance-trial` skill has it). Recording who
+  the keeper and a restart of Docker were tested. Sleep and wake was tested by hand, on
+  Docker Desktop, on 2026-12-23: after 6 minutes 40 seconds asleep both containers were
+  running, unrestarted and unlocked (`docs/architecture.md`, **After a crash, a restart
+  or a sleep**). A long sleep on battery wasn't tried, and is 3.7's to try. Recording who
   last signed in moves to 1.8, whose `list --saved` is the first command to read it.
 
   **Local skill added: `instance-trial`** (`.claude/skills/instance-trial/`). How to trial
@@ -545,6 +547,8 @@ owner opens the preview URL.
   after each response against its own estimate (0.8); it is a second limit there, not
   this one.
   From 0.6 and 0.7: a test wakes a laptop and shows the heartbeat isn't tripped.
+  From 1.3: a short sleep on mains power left both containers running and the keeper
+  unlocked. Try a long one on battery here, where macOS goes into standby.
   Usage in a stream is read from `message_start`, with each field the last
   `message_delta` reports replacing it; a test uses a stream whose last event has
   output tokens only.
@@ -833,7 +837,7 @@ step, check that real use still calls for it.
 | 0.7 | #9 | 2026-12-14 | `docs/credentials.md`: GitHub by a GitHub App sign-in at each `up` (D13), the model by the owner's key, the registry by the host's sign-in. Tested against a local broker: `gh` through a Unix socket, Git through a rewritten URL, Claude Code through `ANTHROPIC_BASE_URL`. `gh`'s PR and issue commands use GraphQL, refused in V1. Steps 1.2, 1.3, 1.5, 3.1, 3.3, 3.7, 3.8, 7.5, 8.2 and 8.5 changed |
 | 1.2 | #10 | 2026-12-15 | `keelson build`, `keelson.lock` (`docs/lock.md`, `schemas/lock.v0.schema.json`) and `docker/`. Built and run for amd64 and arm64 on Docker Desktop; pushed to and pulled from a local registry by digest. Claude Code 2.1.332 is verified against its signed checksum list in the build. Plugins are installed at a pinned commit into a root-owned seed. Found on the way: Claude Code runs without a managed settings file it can't read, and a first headless run starts without plugins unless told to wait. Steps 1.3, 1.4, 1.5, 3.2 and 7.2 changed |
 | 1.1 | #10 | 2026-12-15 | `examples/sample/`: a to-do API on Node's standard library with nine tests, a manifest (a base image, `npm ci`, one plugin) and the kit's profile. Keelson's tests validate the manifest and run the sample's tests. In this repository for now; 1.10 publishes it |
-| 1.3 | #14 | 2026-12-22 | `up`, `list`, `attach` and `down` on Docker, with the keeper's lock, D25 to D27 and the `instance-trial` skill. Tested against real Docker: a closed network, a keeper crash, a keeper killed from outside, setup run again with its changes to the guardrails undone, an interrupted `up`, and a restart of Docker. Sleep and wake isn't tested. Found on the way: Docker takes `docker kill` for a deliberate stop, so the restart policy doesn't act; a build finds a local image only by a reference with a tag in it; Docker's default address ranges allow about nine instances at once. The instance has had no network of its own since this step, so the threat model's "the network is open until 3.4" was wrong. Steps 1.4, 1.5, 1.8, 1.9 and 3.4 changed |
+| 1.3 | #14 | 2026-12-22 | `up`, `list`, `attach` and `down` on Docker, with the keeper's lock, D25 to D27 and the `instance-trial` skill. Tested against real Docker: a closed network, a keeper crash, a keeper killed from outside, setup run again with its changes to the guardrails undone, an interrupted `up`, and a restart of Docker. Sleep and wake was tested by hand the next day, as a short sleep on mains power: both containers came back running and unlocked. Found on the way: Docker takes `docker kill` for a deliberate stop, so the restart policy doesn't act; a build finds a local image only by a reference with a tag in it; Docker's default address ranges allow about nine instances at once. The instance has had no network of its own since this step, so the threat model's "the network is open until 3.4" was wrong. Steps 1.4, 1.5, 1.8, 1.9 and 3.4 changed |
 
 ## 8. Revision notes
 

@@ -48,7 +48,9 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
   don't show there), then:
   `KEELSON_RESTART_DOCKER="docker desktop restart" node --test --test-name-pattern="after Docker restarts" src/lifecycle.docker.test.ts`
 - **Sleep and wake** is the owner's to do: bring an instance up, sleep the laptop for a
-  few minutes, wake it, and run `list`. Record the states of both containers.
+  few minutes, wake it, and record the states of both containers, their restart counts
+  and start times (`docker inspect`) before running `list`, which changes what it
+  finds. `pmset -g log` shows when a Mac slept and woke, and whether it did.
 
 What you find goes in `src/lifecycle.docker.test.ts` as a test when a test can do it.
 That file changes the sample's name and gives it a registry name of its own, so its
