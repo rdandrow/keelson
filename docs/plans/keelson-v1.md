@@ -293,6 +293,14 @@ question that blocks Phase 1.
     owner only. A test copies a session into a new instance and resumes it.
   - From 1.3: `attach` already opens Claude Code or a shell, each time a new process
     that ends with the terminal. What is left is a session that outlives a detach.
+  - From 1.3's audit (PR #14): a paused container isn't handled as a state of its own.
+    With the keeper paused (`docker pause`), the first `up --resume` fails with Docker's
+    "cannot start a paused container" and only the second works, because the first
+    stopped the keeper. With the agent's container paused, `list` says `running`,
+    `attach` passes on Docker's "is paused" error, and `down` says it can't check for
+    unsaved work. Nothing is lost and nothing runs unguarded. Before this step relies
+    on `attach` and `--resume`: `resume` stops a paused keeper before starting it,
+    `list` shows a paused agent as such with what to do, and a test pauses each part.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
   to a broker outside the instance at `up`, limited to the instance there, and gone
   from the broker at `down`. (0.7 found that GitHub issues one per instance but Keelson doesn't
@@ -334,6 +342,13 @@ question that blocks Phase 1.
     Then any command deletes those whose instance is gone from that one, and a store
     that fails while it does stops no other command. Without the first part, a command
     run against another engine would delete the sign-ins of running instances.
+  - From 1.3's audit (PR #14): `down` can't remove a group with no `keelson.owner_id`
+    label (an object something else labelled `keelson.instance`, or one whose other
+    labels were lost). `list` shows it with no owner, and `authorize` in
+    `src/lifecycle.ts` compares the account signed in with an empty ID, so it refuses
+    even with `--discard`. The stand-in sign-in hides this: it holds a sign-in for every
+    name. When the real one lands, decide who may remove an ownerless group (anyone who
+    signs in, with `--discard`, is the simple answer), and test it.
   - From 1.3: fetching the base branch at `up` needs the token too, in two places: the
     rules (`src/rules.ts`) and the code (`docker/refresh.Dockerfile`, as a build secret).
     Interactive Claude Code in an instance stopped at its start with "Failed to connect
@@ -368,6 +383,11 @@ question that blocks Phase 1.
   From 1.3: `down` refuses while an instance holds unsaved work, or can't be checked for
   it. Saving replaces that refusal, and `--discard` stays for work the owner doesn't
   want. This step also records who last signed in, for `list --saved`.
+  From 1.3's audit (PR #14): that check sees only what `git status` and the branches
+  show in `/workspace`. A `down` with no `--discard` removed an instance holding a
+  `.env`, a file under `node_modules` and a commit only the reflog had. Decide here
+  which of those saving takes, and say in `docs/manifest.md` (**Running it**) what it
+  leaves.
 - [ ] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
   a scripted session with the model stubbed, and `down`, then checks nothing is left
   behind. It runs on every PR from here on.
@@ -797,7 +817,7 @@ step, check that real use still calls for it.
 | D24 | May `keelson build` run on Docker's older image store? | No. Only with the containerd image store does a locally built image have the digest `docker run` and a registry agree on, which is what the lock file records. The build checks first and says how to turn the store on. Cost: a Linux host on Docker Engine's default changes one daemon setting | **Containerd store required** (2026-12-16) |
 | D25 | How does `up` bring in a base branch that has moved, and who runs setup again? | A build on top of the locked image: it checks out the new commit, runs setup only if a file in `image.setup_inputs` changed, and copies the guardrails back from the locked image, since setup runs as root. The alternatives: running setup in the agent's container, which has no route out and would keep whatever setup left running; or refusing until someone rebuilds, which makes every dependency change wait for a new lock file. Cost: a short build at `up`, and image digests that differ between machines (the fingerprint in 7.4 doesn't use them) | **As recommended** (2026-12-22) |
 | D26 | How does the owner say where `up` reads the rules from? | A repository's URL means its base branch, and a path means files on this machine. With neither, `up` prints how it is used: `./keelson.yaml` as a default would let a checked-out agent branch set its own instance's rules. Cost: more to type | **As recommended** (2026-12-22) |
-| D27 | What does `down` do with unsaved work before 1.8 can save it? | Refuse, and name `--discard`. It also refuses when it can't check, because the instance is stopped. Cost: a project whose setup leaves changes in the checkout needs the flag every time until 1.8 | **As recommended** (2026-12-22) |
+| D27 | What does `down` do with unsaved work before 1.8 can save it? | Refuse, and name `--discard`. It also refuses when it can't check, because the instance is stopped. Unsaved work is what Git shows in `/workspace`: ignored files, and files anywhere else, aren't checked. Cost: a project whose setup leaves changes in the checkout needs the flag every time until 1.8 | **As recommended** (2026-12-22) |
 
 ## 7. Progress log
 

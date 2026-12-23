@@ -189,8 +189,10 @@ plugins or settings. The answer is `keelson build`.
 
 Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
 Until step 1.8 saves work, `down` refuses to remove an instance with uncommitted
-changes or new commits, or a stopped one it can't check, without `--discard`. Files Git
-ignores aren't counted.
+changes or new commits, or a stopped one it can't check, without `--discard`. The check
+is Git's, in `/workspace`, and it sees nothing else: a file Git ignores (a `.env`,
+anything under `node_modules`), a commit no branch or tag leads to any more, and every
+file outside `/workspace`, the agent's memory among them, are removed without a word.
 
 ## Fields
 
