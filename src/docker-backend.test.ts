@@ -94,7 +94,7 @@ test("list builds groups from labels and states, leftovers of a broken up includ
     image: [{ Config: { Labels: labels("only-an-image", "2026-04") } }],
   };
   // One was removed between the two commands: inspect fails and prints the others.
-  const d = docker(([kind, verb]) => (verb === "ls" ? { stdout: "x\ny" } : { code: 1, stderr: "No such object", stdout: JSON.stringify(objects[kind as string]) }));
+  const d = docker(([kind, verb]) => (verb === "ls" ? { stdout: "x\ny" } : { code: 1, stderr: "Error response from daemon: No such container: y\n", stdout: JSON.stringify(objects[kind as string]) }));
   const groups = await d.backend.list();
   assert.deepEqual(groups.map((g) => [g.labels.instance, g.parts.agent, g.parts.keeper]), [
     ["a", "paused", "restarting"], ["b", "stopped", "running"], ["only-a-network", "missing", "missing"], ["only-an-image", "missing", "missing"],
@@ -102,8 +102,12 @@ test("list builds groups from labels and states, leftovers of a broken up includ
   assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v" });
   assert.deepEqual(await docker().backend.list(), []);
   // With nothing printed because Docker went away, there isn't "no instance".
-  for (const stderr of ["Cannot connect to the Docker daemon", "", "No such object: x\nCannot connect to the Docker daemon"]) {
+  const noSocket = "failed to connect to the docker API at unix:///x.sock; check if the path is correct and if the daemon is running: dial unix /x.sock: connect: no such file or directory";
+  for (const stderr of ["Cannot connect to the Docker daemon", noSocket, "dial tcp: lookup x: no such host", "", "No such object: x\nCannot connect to the Docker daemon"]) {
     await assert.rejects(docker(([, verb]) => (verb === "ls" ? { stdout: "x" } : { code: 1, stdout: "[]", stderr })).backend.list(), failure(/can't read the instances/));
+  }
+  for (const stderr of ["Error response from daemon: No such container: x\n", "Error response from daemon: network x not found\n", "Error response from daemon: No such image: x:latest\n"]) {
+    assert.deepEqual(await docker(([, verb]) => (verb === "ls" ? { stdout: "x" } : { code: 1, stdout: "[]", stderr })).backend.list(), []);
   }
   await assert.rejects(docker(([, verb]) => (verb === "ls" ? { stdout: "x" } : { stdout: "not json" })).backend.list(), failure(/can't be read/));
   await assert.rejects(docker(() => ({ code: 1, stderr: "Cannot connect to the Docker daemon" })).backend.list(), failure(/Cannot connect/));

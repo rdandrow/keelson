@@ -119,5 +119,5 @@ test("attach passes on the exit code of what it ran, and down says what it remov
   assert.equal((await main(["attach", "--shell", "sample-1"], f)).code, 5);
   assert.deepEqual(await main(["down", "sample-1"], f), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
   assert.deepEqual(f.calls, ["attach claude", "attach sh", "destroy sample-1"]);
-  assert.deepEqual(await main(["down", "x\u001b[2J"], f), { code: 1, stdout: "", stderr: "keelson: there is no instance x\\u001b[2J. keelson list shows them\n" });
+  assert.deepEqual(await main(["down", "x\u001b[2J"], f), { code: 1, stdout: "", stderr: "keelson: there is no instance x\\u001b[2J. keelson list shows them. If it was removed without Keelson, keelson down --discard x\\u001b[2J deletes its sign-in from this machine\n" });
 });

@@ -463,20 +463,27 @@ test("a stop that failed because the container had ended, or was removed, isn't 
   }
 });
 
-test("down forgets the sign-in of an instance that is already gone, and touches no other", async () => {
+test("down forgets the sign-in of an instance that is already gone only when told to discard it", async () => {
   const w = await running();
   const { instance: other } = await up(RULES, {}, w.ctx);
   w.groups.delete(w.id);
   await list(w.ctx);
   assert.equal(w.kept.size, 2);
-  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance/));
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance .*down --discard/));
+  assert.equal(w.kept.size, 2);
+  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/there is no instance .*is deleted/));
   assert.deepEqual([...w.kept.keys()], [other]);
 });
 
-test("attach hands over the credentials even to a keeper that looked unlocked", async () => {
+test("attach leaves an unlocked keeper's credentials alone, unless the owner just signed in again", async () => {
   const w = await running();
+  const unlocks = () => w.calls.filter((c) => c === "keeper: unlock").length;
+  const before = unlocks();
   await attach(w.id, { shell: false }, w.ctx);
-  assert.deepEqual(w.calls.slice(-3), ["keeper: unlock", "keeper: status", "attach agent: claude"]);
+  assert.equal(unlocks(), before);
+  w.ctx.identity.stored = async () => ({ github: { value: "x", expires_at: "2020-01-01T00:00:00Z" }, model: null });
+  await attach(w.id, { shell: false }, w.ctx);
+  assert.equal(unlocks(), before + 1);
 });
 
 test("a down that can't remove everything keeps the sign-in, so it can be run again", async () => {

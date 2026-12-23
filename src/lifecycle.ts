@@ -202,16 +202,17 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // The instance's credentials, for its owner only: from this machine's store, or by
 // signing in again as the account that made it. Ones that expired still prove who the
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
-async function authorize({ group }: Instance, ctx: Context, use = true): Promise<Credentials> {
+// `renewed` says they did.
+async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
   const { instance: id, owner, ownerId, repo } = group.labels;
   const stored = await ctx.identity.stored(id);
-  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) return stored;
+  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) return { credentials: stored, renewed: false };
   const signIn = await ctx.identity.signIn(repo, ctx.signal);
   if (String(signIn.owner.id) !== ownerId) {
     throw new Failure(`${id} belongs to ${escapeText(owner)}, and you signed in as ${escapeText(signIn.owner.login)}`);
   }
   await ctx.identity.keep(id, signIn);
-  return signIn.credentials;
+  return { credentials: signIn.credentials, renewed: true };
 }
 
 // Starts a stopped instance again, with everything in it as it was.
@@ -222,7 +223,7 @@ export async function resume(id: string, ctx: Context): Promise<void> {
   if (status === "running" || status === "locked") throw new Failure(`${id} is already running`);
   if (group.parts.agent !== "stopped" && status !== "unguarded") throw new Failure(`${id} was never finished. Remove it with keelson down ${id}`);
   if (group.parts.keeper === "missing") throw new Failure(`${id} has lost its keeper and can't be started safely. Remove it with keelson down ${id}`);
-  const credentials = await authorize(instance, ctx);
+  const { credentials } = await authorize(instance, ctx);
   try {
     await startGuarded(id, credentials, ctx);
     interrupted(ctx.signal);
@@ -243,9 +244,10 @@ export async function attach(id: string, options: { shell: boolean }, ctx: Conte
   if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (instance.status === "unguarded") throw new Failure(`${id} had no running keeper, so it was stopped. Start it with keelson up --resume ${id}`);
   if (instance.status === "stopped") throw new Failure(`${id} is stopped. Start it with keelson up --resume ${id}`);
-  const credentials = await authorize(instance, ctx);
-  // Whatever its status was: the owner may have just signed in again.
-  await unlock(id, credentials, ctx);
+  const { credentials, renewed } = await authorize(instance, ctx);
+  // A keeper that isn't locked keeps what it has, which can be newer than this
+  // machine's copy: the owner may have signed in from another one.
+  if (instance.status === "locked" || renewed) await unlock(id, credentials, ctx);
   return ctx.backend.attach(id, "agent", options.shell ? SHELL : AGENT_SESSION);
 }
 
@@ -253,9 +255,12 @@ export async function attach(id: string, options: { shell: boolean }, ctx: Conte
 // nothing else has is removed only when the owner says to discard it.
 export async function down(id: string, options: { discard: boolean }, ctx: Context): Promise<void> {
   const instance = await find(id, ctx).catch(async (e: unknown) => {
-    // One removed behind Keelson's back leaves its sign-in, which nothing can use.
-    if (e instanceof NoInstance) await ctx.identity.forget(id);
-    throw e;
+    // One removed behind Keelson's back leaves its sign-in. The same is seen when the
+    // instance runs on another Docker engine, so only the owner can say it is gone.
+    if (!(e instanceof NoInstance)) throw e;
+    if (!options.discard) throw new Failure(`${e.message}. If it was removed without Keelson, keelson down --discard ${escapeText(id)} deletes its sign-in from this machine`);
+    await ctx.identity.forget(id);
+    throw new Failure(`${e.message}. Any sign-in this machine held for it is deleted`);
   });
   await authorize(instance, ctx, false);
   if (!options.discard) {

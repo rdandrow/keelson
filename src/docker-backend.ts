@@ -56,6 +56,10 @@ const STATES: Record<string, PartState> = {
   removing: "stopped",
 };
 
+// What `docker <kind> inspect` says of an object that isn't there. Matched whole: a
+// Docker that can't be reached also says "no such file or directory", or "no such host".
+const GONE = /^(Error response from daemon: )?(no such (container|network|image|object): \S+|network \S+ not found)\s*$/i;
+
 export function dockerBackend(tools: Tools): Backend {
   const run = execIn(tools, tmpdir());
   // A Docker command that has to succeed, and what it printed.
@@ -145,7 +149,7 @@ export function dockerBackend(tools: Tools): Backend {
         // One of them can be gone by now, and inspect then fails but still prints the
         // rest. Any other failure isn't taken for "there is nothing".
         const r = await run("docker", [kind, "inspect", ...ids]);
-        const wrong = r.stderr.split("\n").find((line) => line.trim() !== "" && !/no such|not found/i.test(line));
+        const wrong = r.stderr.split("\n").find((line) => line.trim() !== "" && !GONE.test(line));
         if (r.code !== 0 && (wrong !== undefined || r.stderr.trim() === "")) {
           throw new Failure(`can't read the instances: ${escapeText(wrong ?? `docker ${kind} inspect failed`)}`);
         }
