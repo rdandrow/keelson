@@ -33,7 +33,7 @@ image:
   base: node:22-bookworm        # resolved to a digest in keelson.lock
   setup:                        # run once at image build
     - npm ci
-  setup_inputs:                 # `up` re-runs setup when one of these changed (1.3)
+  setup_inputs:                 # `up` re-runs setup when one of these changed
     - package-lock.json
   registry: ghcr.io/<owner>/<repo>   # private registry for built images (1.2); optional
 
@@ -145,6 +145,8 @@ would. The image holds:
   mode disabled (`/etc/claude-code/managed-settings.json`)
 - the manifest's plugins under `/opt/keelson/plugins`, each marketplace at the commit
   the lock file records, enabled in the managed settings
+- `/opt/keelson/busybox`, static tools that put the items above back after `up` has run
+  setup again
 
 `image.base` must have Git, a shell and glibc (Claude Code's Linux build needs it): a
 Debian or Ubuntu image, not Alpine. The build says so when it doesn't.
@@ -161,6 +163,35 @@ pushes. Old images therefore stay until you remove them with `docker image rm`.
 A manifest that lists anything under `agent.mcp` can't be built until Keelson's
 integrations catalog exists (step 3.3): the build refuses it.
 
+## Running it
+
+```sh
+keelson up https://github.com/<owner>/<repo>   # the base branch's rules and code
+keelson up <manifest>                          # this manifest and the lock file next to it
+keelson up <manifest> --source .               # and the commit checked out here
+keelson list                                   # every instance: owner, age, status
+keelson attach <instance>                      # Claude Code in it; --shell for a shell
+keelson down <instance>                        # remove it; --discard if it holds work
+keelson up --resume <instance>                 # start a stopped one again
+```
+
+`keelson up` (plan step 1.3) makes an instance from the image `keelson.lock` names for
+this machine's platform. If the image isn't on the machine it is pulled from
+`image.registry` by digest. The instance gets the base branch's newest code: when that
+has moved since the build, `up` adds it in a small image of the instance's own, and runs
+`image.setup` again only if a file in `image.setup_inputs` changed or setup had edited a
+tracked file (`docs/architecture.md`, **The image an instance starts from**). Work goes on a branch
+named `keelson/<instance>`.
+
+`up` stops when the lock file and the manifest disagree: another `project.repo`,
+`image.base` or list of marketplaces, or an image built with other setup commands,
+plugins or settings. The answer is `keelson build`.
+
+Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
+Until step 1.8 saves work, `down` refuses to remove an instance with uncommitted
+changes or new commits, or a stopped one it can't check, without `--discard`. Files Git
+ignores aren't counted.
+
 ## Fields
 
 "Read by" names the plan steps (`docs/plans/keelson-v1.md`) that use the field. A field
@@ -175,8 +206,8 @@ with no default and "no" under Required is simply absent when left out.
 | `project.base_branch` | no | `main` | 1.2, 1.3 | `keelson build` clones its head, unless given `--source`. `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
 | `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
 | `image.base` | yes | | 1.2 | The base image, with Git, a shell and glibc. Resolved to a digest in `keelson.lock`, and kept at that digest until `keelson build --update` |
-| `image.setup` | no | none | 1.2 | Shell commands run once, in order, in the app's checkout when the image is built. The build stops at the first that fails |
-| `image.setup_inputs` | no | none | 1.3 | Files whose change since the image was built makes `up` re-run `setup` |
+| `image.setup` | no | none | 1.2, 1.3 | Shell commands run in order, in the app's checkout, when the image is built, and again by `up` when a setup input changed: they must work a second time on their own results. The build stops at the first that fails |
+| `image.setup_inputs` | no | none | 1.3 | Files or directories, by their paths in the repository, whose change since the image was built makes `up` re-run `setup`. `up` stops at one that isn't in the repository. With none, `setup` isn't run again when the code moves on |
 | `image.registry` | no | | 1.2, 7.2 | Where built images are pushed and pulled from by digest: an image name such as `ghcr.io/<owner>/<repo>`. Must be private (plan D19). The keeper's image goes beside it, as `<registry>/keeper`. Without it, images stay on the machine that built them, named `keelson-local/<project.name>` (and `keelson-keeper`) |
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
@@ -234,8 +265,12 @@ Two versions are in a manifest, and they answer different questions:
 ## Which copy is used
 
 The agent can edit its own checkout, so Keelson reads the manifest, `keelson.lock`, the
-policy and the test environment file from the base branch, or from a path the owner
-passes on the host (step 1.3). With a path on the host, the lock file next to that
+policy and the test environment file from the base branch (`keelson up
+<repository-url>`), or from a path the owner passes on the host (`keelson up
+<manifest>`). There is no default: a manifest in the current directory could be on a
+branch an agent wrote. The base branch is the one the manifest on the repository's
+default branch names, and the manifest there must name the same one. With a path on the
+host, the lock file next to that
 manifest is used, which is how a locally built image is run (step 1.2). A change the
 agent makes to one of them takes effect only once it's merged, and pushing it needs the
 owner's approval (step 3.8).

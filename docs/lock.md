@@ -57,14 +57,14 @@ steps (`docs/plans/keelson-v1.md`) that use the field.
 |---|---|---|
 | `version` | all | The lock file schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | 7.4 | The Keelson version that built the image |
-| `source.repo` | 1.3 | The manifest's `project.repo` at the build |
-| `source.commit` | 1.3 | The commit of the app's code in the image. `up` compares the manifest's `image.setup_inputs` at this commit and at the base branch's head to decide whether setup runs again. With `--source` it is the commit that was checked out (the build stops if that changed between two platforms), which `project.repo` may not have yet |
-| `base.image` | 1.2 | The manifest's `image.base` at the build. A later build keeps `base.digest` while this still matches the manifest |
+| `source.repo` | 1.3 | The manifest's `project.repo` at the build. `up` refuses a lock file for another one |
+| `source.commit` | 1.3 | The commit of the app's code in the image. When the base branch has moved past it, `up` compares the manifest's `image.setup_inputs` at the two commits to decide whether setup runs again (`docs/architecture.md`, **The image an instance starts from**). With `--source` it is the commit that was checked out (the build stops if that changed between two platforms), which `project.repo` may not have yet |
+| `base.image` | 1.2, 1.3 | The manifest's `image.base` at the build. A later build keeps `base.digest` while this still matches the manifest, and `up` refuses a lock file for another one |
 | `base.digest` | 1.2 | What `base.image` resolved to: the digest of the image, or of its list of images when it has one for each platform |
 | `runtime.name` | 1.2 | The manifest's `runtime` |
 | `runtime.version` | 1.2, 7.4 | The exact Claude Code version in the image. Keelson names it, not the project (see **What a build resolves**) |
 | `runtime.sha256.linux/amd64`, `runtime.sha256.linux/arm64` | 1.2 | The checksum of that version's binary for each platform, from its publisher's signed list. The build stops if the binary it downloads doesn't match |
-| `marketplaces[].github` | 1.2 | A plugin marketplace from the manifest's `agent.plugins.marketplaces` |
+| `marketplaces[].github` | 1.2, 1.3 | A plugin marketplace from the manifest's `agent.plugins.marketplaces` |
 | `marketplaces[].commit` | 1.2, 7.4 | The commit that marketplace was installed at. A plugin kept in its marketplace's repository is at this commit too |
 | `image.linux/amd64`, `image.linux/arm64` | 1.3 | The built image's digest for each platform that was built, at least one. `up` runs the one for its machine by digest, never by tag |
 | `keeper.linux/amd64`, `keeper.linux/arm64` | 1.3 | The same for the keeper's image (`docs/architecture.md`) |

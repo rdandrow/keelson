@@ -16,6 +16,7 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 | Something made from the manifest (a setting, a plugin, a command) | A file `src/image.ts` writes into the build context, copied in by the Dockerfile |
 | A value resolved at build (a digest, a commit, a checksum) | A build argument from `src/build.ts`, recorded in `keelson.lock` (then it is a `contract-change` too) |
 | The keeper | `docker/keeper.Dockerfile` |
+| What an instance needs beyond the locked image | `docker/refresh.Dockerfile` and its scripts. It may name no image but the locked one: `up` would then depend on a registry and its rate limit |
 
 - **Nothing from a manifest is pasted into Dockerfile text.** The Dockerfiles are
   fixed files. A manifest's value reaches a build as an argument, or inside a file
@@ -57,7 +58,9 @@ runtime's binary, the setup script):
   dependency: the first version put the guardrails in first, and a setup command that
   deleted the managed settings gave an image that built without a word and allowed
   prompt-free mode (audit of PR #10). The image test's setup tries to overwrite each
-  of them: add a new one to its list.
+  of them: add a new one to its list. `keelson up` can run setup again on top of the
+  image (`docker/refresh.Dockerfile`), so add its path to the list in
+  `docker/restore.sh` too, unless it is under one already there.
 - Put a Claude Code variable in the managed settings' `env`, not in the image's
   `ENV`: a shell can unset the second.
 
