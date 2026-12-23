@@ -1,0 +1,123 @@
+// The instance commands' arguments, files and output. What they do is tested in
+// lifecycle.test.ts, and against a real Docker in lifecycle.docker.test.ts.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Backend, Group, PartState } from "./backend.ts";
+import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
+import { fakeIdentity } from "./fake-identity.test-helper.ts";
+
+const MANIFEST = 'version: 0\nkeelson: ">=0.1"\nproject:\n  name: sample\n  repo: https://github.com/example/sample\nruntime: claude-code\nimage:\n  base: node:24-bookworm\n';
+
+function io(groups: Group[] = [], files: Record<string, string> = {}, locked: string[] = []): BuildIo & Partial<InstanceIo> & { calls: string[] } {
+  const calls: string[] = [];
+  const backend: Backend = {
+    platform: async () => "linux/arm64",
+    async create() {},
+    async start() {},
+    async stop() {},
+    async destroy(id) {
+      calls.push(`destroy ${id}`);
+    },
+    exec: async (_id, _part, command) => ({ code: 0, stdout: command[0] === "node" ? JSON.stringify({ locked }) : command.includes("rev-list") ? "0" : "", stderr: "" }),
+    async attach(_id, _part, command) {
+      calls.push(`attach ${command[0]}`);
+      return 5;
+    },
+    list: async () => groups,
+  };
+  return {
+    calls,
+    backend,
+    identity: fakeIdentity({ stored: async () => (locked.length > 0 ? undefined : { github: null, model: null }) }),
+    now: () => new Date("2026-01-03T00:00:00Z"),
+    readFile(path) {
+      if (files[path] === undefined) throw new Error("ENOENT");
+      return files[path];
+    },
+    exists: (path) => files[path] !== undefined,
+    writeFile() {},
+    tools: { exec: async () => ({ code: 1, stdout: "", stderr: "not here" }), fetchText: async () => "", log() {} },
+  };
+}
+const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "r", commit: "c", created, version: "v" },
+  parts: { agent, keeper: "running" },
+});
+
+test("list prints a row for each instance, with what a locked one needs", async () => {
+  const groups = [group("sample-1", "2026-01-02T23:30:00Z"), group("a-longer-name-2", "2026-01-01T00:00:00Z", "stopped", "x\u001b[2J")];
+  assert.equal((await main(["list"], io(groups))).stdout, [
+    "INSTANCE         OWNER       AGE  STATUS",
+    "sample-1         someone     30m  running",
+    "a-longer-name-2  x\\u001b[2J  2d   stopped",
+    "",
+  ].join("\n"));
+  assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["github", "model"]))).stdout, /24h +locked \(GitHub, the model\)\n$/);
+  assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["model"]))).stdout, / locked \(the model\)\n$/);
+  assert.deepEqual(await main(["list"], io()), { code: 0, stdout: "No instances.\n", stderr: "" });
+});
+
+test("an age is in the largest unit that says something", () => {
+  const now = new Date("2026-01-10T00:00:00Z");
+  const ago = (seconds: number) => age(new Date(now.getTime() - seconds * 1000).toISOString(), now);
+  assert.deepEqual([-5, 0, 59, 60, 3599, 3600, 172799, 172800].map(ago), ["0s", "0s", "59s", "1m", "59m", "1h", "47h", "2d"]);
+  assert.equal(age("", now), "?");
+});
+
+test("wrong arguments are usage errors, and nothing is looked at", async () => {
+  for (const [args, why] of [
+    [["up"], /needs a repository's URL, or a manifest's path/],
+    [["up", "a", "b"], /unexpected argument: b/],
+    [["up", "a", "--source"], /--source needs a value/],
+    [["up", "a", "--source", "b", "--source", "c"], /--source was given twice/],
+    [["up", "--discard", "a"], /unknown option: --discard/],
+    [["up", "--resume", "a", "b"], /--resume takes an instance and nothing else/],
+    [["up", "--resume", "a", "--source", "b"], /--resume takes an instance and nothing else/],
+    [["up", "https://github.com/a/b", "--source", "."], /--source goes with a manifest's path/],
+    [["up", "http://github.com/a/b"], /https:\/\/ with no sign-in/],
+    [["up", "https://token@github.com/a/b"], /https:\/\/ with no sign-in/],
+    [["up", "file:///etc"], /https:\/\/ with no sign-in/],
+    [["up", "ext::sh://x"], /can't read|unexpected/],
+    [["list", "a"], /unexpected argument: a/],
+    [["list", "--all"], /unknown option: --all/],
+    [["attach"], /attach needs an instance/],
+    [["attach", "--resume", "a"], /unknown option: --resume/],
+    [["down"], /down needs an instance/],
+    [["down", "a", "b"], /unexpected argument: b/],
+  ] as [string[], RegExp][]) {
+    const f = io([group("a", "")]);
+    const r = await main(args, f);
+    assert.match(r.stderr, why, args.join(" "));
+    assert.equal(r.code, args[1] === "ext::sh://x" ? 1 : 2, args.join(" "));
+    assert.deepEqual([r.stdout, f.calls], ["", []]);
+  }
+  assert.match((await main(["constructor"], io())).stderr, /unknown command: constructor/);
+});
+
+test("up from a path needs a valid manifest and the lock file next to it", async () => {
+  assert.match((await main(["up", "p/keelson.yaml"], io())).stderr, /can't read p\/keelson\.yaml/);
+  assert.deepEqual(await main(["up", "p/keelson.yaml"], io([], { "p/keelson.yaml": MANIFEST })), {
+    code: 1, stdout: "", stderr: "keelson: there is no p/keelson.lock. Run keelson build first\n",
+  });
+  assert.match((await main(["up", "p/keelson.yaml"], io([], { "p/keelson.yaml": MANIFEST, "p/keelson.lock": "{}" }))).stderr, /p\/keelson\.lock is not a valid lock file\n$/);
+});
+
+test("the released command can't sign anyone in yet, and says so before making anything", async () => {
+  const lock = JSON.stringify({
+    version: 0, keelson: "0.1.0", source: { repo: "https://github.com/example/sample", commit: "1".repeat(40) }, base: { image: "node:24-bookworm", digest: `sha256:${"b".repeat(64)}` },
+    runtime: { name: "claude-code", version: "2.1.332", sha256: { "linux/amd64": "a".repeat(64), "linux/arm64": "c".repeat(64) } }, marketplaces: [],
+    image: { "linux/arm64": `sha256:${"d".repeat(64)}` }, keeper: { "linux/arm64": `sha256:${"e".repeat(64)}` },
+  });
+  const { identity: _, ...f } = io([], { "keelson.yaml": MANIFEST, "keelson.lock": lock });
+  const r = await main(["up", "keelson.yaml"], f);
+  assert.deepEqual([r.code, r.stderr], [1, "keelson: Keelson can't sign an owner in yet (plan step 1.5), and every instance has one\n"]);
+});
+
+test("attach passes on the exit code of what it ran, and down says what it removed", async () => {
+  const f = io([group("sample-1", "")]);
+  assert.equal((await main(["attach", "sample-1"], f)).code, 5);
+  assert.equal((await main(["attach", "--shell", "sample-1"], f)).code, 5);
+  assert.deepEqual(await main(["down", "sample-1"], f), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
+  assert.deepEqual(f.calls, ["attach claude", "attach sh", "destroy sample-1"]);
+  assert.deepEqual(await main(["down", "x\u001b[2J"], f), { code: 1, stdout: "", stderr: "keelson: there is no instance x\\u001b[2J. keelson list shows them\n" });
+});

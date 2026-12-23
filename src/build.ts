@@ -271,8 +271,8 @@ async function resolveRuntime(options: BuildOptions, tools: Tools): Promise<Reco
 }
 
 // Where the app's code comes from, as build arguments, and its commit when that is
-// known before the build.
-export async function resolveSource(options: Pick<BuildOptions, "manifest" | "sourceDir">, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
+// known before the build. A `commit` that was read already isn't asked for again.
+export async function resolveSource(options: Pick<BuildOptions, "manifest" | "sourceDir"> & { commit?: string }, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
   const { base_branch } = options.manifest.project;
   // A slash at the end means nothing in a repository's address, and Git's hosts
   // don't find "<repo>/.git".
@@ -299,14 +299,14 @@ export async function resolveSource(options: Pick<BuildOptions, "manifest" | "so
     );
   }
   const url = repo.endsWith(".git") ? repo : `${repo}.git`;
-  const commit = await lsRemote(exec, url, `refs/heads/${base_branch}`);
+  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`));
   tools.log(`source: ${repo} at ${commit} (${base_branch})`);
   return { args: ["--build-arg", "SOURCE_KIND=git", "--build-arg", `SOURCE=${url}#${commit}`], commit };
 }
 
 // The commit a ref of a remote repository points at. This reads the remote and runs
 // nothing from it.
-export async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
+async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
   const r = await exec("git", ["ls-remote", "--", url, ref], { env: { GIT_TERMINAL_PROMPT: "0" } });
   if (r.code !== 0) throw new Failure(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
   const line = r.stdout.split("\n").find((l) => l.split("\t")[1] === ref);

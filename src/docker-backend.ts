@@ -1,0 +1,187 @@
+// Instances on Docker (plan step 1.3). A group is separate Docker objects that carry
+// the same labels, and the labels are the only record of it: there is no file of
+// Keelson's own to go stale.
+import { tmpdir } from "node:os";
+import { PARTS, type Backend, type Group, type Labels, type Part, type PartState, type Spec } from "./backend.ts";
+import { parsePlatform } from "./build.ts";
+import { KEEPER_HOST } from "./keeper.ts";
+import { escapeText } from "./schema.ts";
+import { execIn, Failure, firstLine, type Tools } from "./tools.ts";
+
+const INSTANCE_LABEL = "keelson.instance";
+const PART_LABEL = "keelson.part";
+const LABELS: Record<keyof Labels, string> = {
+  instance: INSTANCE_LABEL,
+  owner: "keelson.owner",
+  ownerId: "keelson.owner_id",
+  project: "keelson.project",
+  repo: "keelson.repo",
+  commit: "keelson.commit",
+  created: "keelson.created",
+  version: "keelson.version",
+};
+
+// `--label` arguments for every object of a group, the instance's own image included.
+export function labelArgs(labels: Labels): string[] {
+  return (Object.keys(LABELS) as (keyof Labels)[]).flatMap((key) => ["--label", `${LABELS[key]}=${labels[key]}`]);
+}
+
+const container = (id: string, part: Part) => `keelson-${id}-${part}`;
+
+// The agent and the keeper share "agent", the agent and the test environment's
+// services share "services", and only the keeper is on "outside". The first two are
+// internal: Docker gives them no route out. "outside" is the instance's own and not
+// Docker's default network, so no other container can reach a keeper through it.
+const NETWORKS = [
+  { name: "agent", internal: true },
+  { name: "services", internal: true },
+  { name: "outside", internal: false },
+] as const;
+const network = (id: string, name: (typeof NETWORKS)[number]["name"]) => `keelson-${id}-${name}`;
+
+// The kinds of object a group is made of, in the order they can be removed.
+const KINDS = [
+  { kind: "container", ls: ["container", "ls", "--all", "--quiet", "--no-trunc"], rm: ["container", "rm", "--force", "--volumes"] },
+  { kind: "network", ls: ["network", "ls", "--quiet", "--no-trunc"], rm: ["network", "rm"] },
+  { kind: "image", ls: ["image", "ls", "--quiet", "--no-trunc"], rm: ["image", "rm", "--force"] },
+] as const;
+
+const STATES: Record<string, PartState> = {
+  created: "created",
+  running: "running",
+  restarting: "restarting",
+  paused: "paused",
+  exited: "stopped",
+  dead: "stopped",
+  removing: "stopped",
+};
+
+export function dockerBackend(tools: Tools): Backend {
+  const run = execIn(tools, tmpdir());
+  // A Docker command that has to succeed, and what it printed.
+  const docker = async (what: string, args: readonly string[]) => {
+    const r = await run("docker", args);
+    if (r.code !== 0) throw new Failure(`can't ${what}: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+    return r.stdout.trim();
+  };
+  const idsOf = async (ls: readonly string[], filter: string) => {
+    const out = await docker("list the instance's parts", [...ls, "--filter", `label=${filter}`]);
+    return [...new Set(out.split("\n").filter(Boolean))];
+  };
+
+  const destroy = async (id: string) => {
+    const left: string[] = [];
+    for (const { kind, ls, rm } of KINDS) {
+      const ids = await idsOf(ls, `${INSTANCE_LABEL}=${id}`);
+      if (ids.length === 0) continue;
+      const r = await run("docker", [...rm, ...ids]);
+      const still = await idsOf(ls, `${INSTANCE_LABEL}=${id}`);
+      if (still.length > 0) left.push(`${still.length} ${kind}(s) (${escapeText(firstLine(r.stderr))})`);
+    }
+    if (left.length > 0) throw new Failure(`couldn't remove all of ${id}: ${left.join(", ")}`);
+  };
+
+  const create = async (spec: Spec) => {
+    const { instance: id } = spec.labels;
+    const labels = labelArgs(spec.labels);
+    for (const { name, internal } of NETWORKS) {
+      await docker(`make the instance's ${name} network`, ["network", "create", ...(internal ? ["--internal"] : []), ...labels, network(id, name)]);
+    }
+    // An init process is each container's first, so the signals that stop it work, and
+    // a crash of the keeper's own process ends its container with a failure.
+    await docker("make the keeper", [
+      "container", "create", "--pull", "never", "--init", "--name", container(id, "keeper"), ...labels, "--label", `${PART_LABEL}=keeper`,
+      // Restarted after a crash. Not after it exits with success, a stop, or a
+      // restart of Docker (docs/architecture.md, "After a crash, a restart or a sleep").
+      "--restart", "on-failure", "--network", network(id, "outside"), spec.keeper,
+    ]);
+    await docker("connect the keeper", ["network", "connect", "--alias", KEEPER_HOST, network(id, "agent"), container(id, "keeper")]);
+    // It waits, and commands are run in it. The base image's own entrypoint isn't run.
+    await docker("make the agent's container", [
+      "container", "create", "--pull", "never", "--init", "--name", container(id, "agent"), ...labels, "--label", `${PART_LABEL}=agent`,
+      "--restart", "no", "--network", network(id, "agent"),
+      // With no swap allowance of its own, a container gets as much again as swap.
+      "--cpus", String(spec.cpu), "--memory", spec.memory, "--memory-swap", spec.memory,
+      "--entrypoint", "sleep", spec.image, "infinity",
+    ]);
+    await docker("connect the agent's container", ["network", "connect", network(id, "services"), container(id, "agent")]);
+  };
+
+  return {
+    async platform() {
+      const out = await docker("reach Docker", ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]);
+      const platform = parsePlatform(out);
+      if (platform === undefined) throw new Failure(`Docker here runs ${escapeText(out)}, and Keelson's images are for linux/amd64 and linux/arm64`);
+      return platform;
+    },
+    async create(spec) {
+      try {
+        await create(spec);
+      } catch (e) {
+        await destroy(spec.labels.instance);
+        throw e;
+      }
+    },
+    async start(id, part) {
+      await docker(`start the ${part}`, ["container", "start", container(id, part)]);
+    },
+    async stop(id, part) {
+      await docker(`stop the ${part}`, ["container", "stop", container(id, part)]);
+    },
+    destroy,
+    exec: (id, part, command, input) =>
+      run("docker", ["container", "exec", ...(input === undefined ? [] : ["--interactive"]), container(id, part), ...command], input === undefined ? {} : { input }),
+    async attach(id, part, command) {
+      // Docker refuses to make a terminal when the user's input isn't one.
+      const flags = process.stdin.isTTY ? ["--interactive", "--tty"] : ["--interactive"];
+      const r = await run("docker", ["container", "exec", ...flags, container(id, part), ...command], { interactive: true });
+      return r.code;
+    },
+    async list() {
+      const groups = new Map<string, Group>();
+      for (const { kind, ls } of KINDS) {
+        const ids = await idsOf(ls, INSTANCE_LABEL);
+        if (ids.length === 0) continue;
+        // One of them can be gone by now, and inspect then fails but still prints the
+        // rest. What it prints is what there is.
+        const r = await run("docker", [kind, "inspect", ...ids]);
+        for (const object of parseInspect(r.stdout, kind)) {
+          const id = object.labels[INSTANCE_LABEL];
+          if (id === undefined) continue;
+          let group = groups.get(id);
+          if (group === undefined) {
+            const labels = Object.fromEntries(Object.entries(LABELS).map(([key, label]) => [key, object.labels[label] ?? ""]));
+            group = { labels: labels as unknown as Labels, parts: { agent: "missing", keeper: "missing" } };
+            groups.set(id, group);
+          }
+          const part = PARTS.find((p) => p === object.labels[PART_LABEL]);
+          if (kind === "container" && part !== undefined) {
+            // A state this Keelson doesn't know isn't taken for "running", nor for a
+            // stopped agent: "paused" is treated as neither.
+            group.parts[part] = STATES[object.state] ?? "paused";
+          }
+        }
+      }
+      return [...groups.values()].sort((a, b) => (a.labels.created < b.labels.created ? -1 : 1));
+    },
+  };
+}
+
+interface Inspected {
+  labels: Record<string, string>;
+  state: string;
+}
+
+function parseInspect(text: string, kind: string): Inspected[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Failure(`Docker's description of a ${kind} can't be read`);
+  }
+  return (data as { Config?: { Labels?: Record<string, string> | null }; Labels?: Record<string, string> | null; State?: { Status?: string } }[]).map((o) => ({
+    // A network's labels are at the top; a container's and an image's are in Config.
+    labels: o.Config?.Labels ?? o.Labels ?? {},
+    state: o.State?.Status ?? "",
+  }));
+}

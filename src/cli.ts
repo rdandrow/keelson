@@ -1,16 +1,23 @@
 #!/usr/bin/env node
-// The keelson command. `validate` checks a manifest and `build` builds its image;
-// the plan (docs/plans/keelson-v1.md) adds `up`, `list`, `attach` and `down` in step
-// 1.3.
+// The keelson command. `validate` checks a manifest, `build` builds its image, and
+// `up`, `list`, `attach` and `down` run instances of it (plan steps 1.2 and 1.3,
+// docs/plans/keelson-v1.md).
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import type { Backend } from "./backend.ts";
 import { build, parsePlatform } from "./build.ts";
+import { dockerBackend } from "./docker-backend.ts";
+import { noSignInYet, type Identity } from "./identity.ts";
+import type { CredentialName } from "./keeper.ts";
+import { attach, down, list, resume, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
-import type { Tools } from "./tools.ts";
+import { readRules, type Rules } from "./rules.ts";
+import { Failure, message, type Tools } from "./tools.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {
@@ -31,10 +38,23 @@ Usage:
                                   app's code, instead of cloning project.repo
       --update                    Resolve the base image and plugins again
       --push                      Push the images to the manifest's image.registry
+  keelson up <repository-url>     Make an instance from the base branch's keelson.yaml
+                                  and keelson.lock, and its code
+  keelson up <manifest>           The same from a manifest on this machine and the
+                                  keelson.lock next to it
+      --source <directory>        With a manifest: use the commit checked out in this
+                                  directory as the app's code
+  keelson up --resume <instance>  Start a stopped instance again
+  keelson list                    Show every instance: its owner, age and status
+  keelson attach <instance>       Open Claude Code in an instance, on this terminal
+      --shell                     Open a shell instead
+  keelson down <instance>         Remove an instance
+      --discard                   Even if it holds work that is nowhere else
   keelson --version               Print the version
   keelson --help                  Show this help
 
-Instances aren't built yet. See docs/plans/keelson-v1.md.
+\`up\` needs an owner to sign in, which arrives with plan step 1.5. See
+docs/plans/keelson-v1.md.
 `;
 
 // What a command may touch outside its arguments. Tests pass their own.
@@ -62,8 +82,12 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
         env: { ...process.env, ...options.env },
         // A build's progress goes straight to the user. Its result is read from
         // files and from standard output, never from the progress.
-        stdio: ["ignore", "pipe", options.show ? "inherit" : "pipe"],
+        stdio: options.interactive ? "inherit" : [options.input === undefined ? "ignore" : "pipe", "pipe", options.show ? "inherit" : "pipe"],
       });
+      // A command that ends without reading its input closes the pipe. Its exit code
+      // says what happened; the failed write adds nothing.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
       let stdout = "";
       let stderr = "";
       child.stdout?.on("data", (chunk: Buffer) => {
@@ -84,6 +108,16 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
   },
   log: (line) => void progress.write(`keelson: ${line}\n`),
   };
+}
+
+// What the instance commands touch besides. Each has a real default; tests, and
+// scripts/dev-keelson.ts for the sign-in, give their own.
+export interface InstanceIo {
+  backend: Backend;
+  identity: Identity;
+  signal: AbortSignal;
+  now(): Date;
+  sleep(ms: number): Promise<void>;
 }
 
 const realTools = createTools(process.stderr);
@@ -159,9 +193,150 @@ function validate(path: string, io: Io): RunResult {
 }
 
 // Commands that wait on something outside this process. Everything else is `run`.
-export async function main(argv: readonly string[], io: BuildIo = realBuildIo): Promise<RunResult> {
-  if (argv[0] === "build") return buildCommand(argv.slice(1), io);
-  return run(argv, io);
+export async function main(argv: readonly string[], io: BuildIo & Partial<InstanceIo> = realBuildIo): Promise<RunResult> {
+  const [first, ...rest] = argv;
+  if (first === "build") return buildCommand(rest, io);
+  const command = INSTANCE_COMMANDS.get(first ?? "");
+  if (command === undefined) return run(argv, io);
+  // Progress names branches and addresses from a manifest or a repository.
+  const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
+  const ctx: Context = {
+    tools,
+    backend: io.backend ?? dockerBackend(tools),
+    identity: io.identity ?? noSignInYet,
+    keelsonRoot: KEELSON_ROOT,
+    keelsonVersion: pkg.version,
+    now: io.now ?? (() => new Date()),
+    sleep: io.sleep ?? sleep,
+    ...(io.signal === undefined ? {} : { signal: io.signal }),
+  };
+  try {
+    return await command(rest, ctx, io);
+  } catch (e) {
+    if (!(e instanceof Failure)) throw e;
+    return { code: 1, stdout: "", stderr: `keelson: ${e.message.split("\n").map(escapeControls).join("\n")}\n` };
+  }
+}
+
+const INSTANCE_COMMANDS = new Map([["up", upCommand], ["list", listCommand], ["attach", attachCommand], ["down", downCommand]]);
+
+// An instance command's options and its one argument. `values` names the options that
+// take a value, and `flags` those that don't.
+function parse(args: readonly string[], values: readonly string[], flags: readonly string[]) {
+  const options = new Map<string, string>();
+  let argument: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (values.includes(arg)) {
+      const value = args[++i];
+      if (value === undefined || value === "") return { error: `${arg} needs a value` };
+      if (options.has(arg)) return { error: `${arg} was given twice` };
+      options.set(arg, value);
+    } else if (flags.includes(arg)) options.set(arg, "");
+    else if (arg.startsWith("-")) return { error: `unknown option: ${escapeText(arg)}` };
+    else if (argument !== undefined) return { error: `unexpected argument: ${escapeText(arg)}` };
+    else argument = arg;
+  }
+  return { options, argument };
+}
+
+async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Promise<RunResult> {
+  const p = parse(args, ["--source", "--resume"], []);
+  if ("error" in p) return usageError(p.error as string);
+  const source = p.options.get("--source");
+  const resumed = p.options.get("--resume");
+  if (resumed !== undefined) {
+    if (p.argument !== undefined || source !== undefined) return usageError("--resume takes an instance and nothing else");
+    await resume(resumed, ctx);
+    return { code: 0, stdout: `${resumed}: running\n`, stderr: "" };
+  }
+  // No default: ./keelson.yaml may be on a branch an agent wrote, and the manifest sets
+  // what the next instance is allowed.
+  if (p.argument === undefined) return usageError("up needs a repository's URL, or a manifest's path");
+  let rules: Rules;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(p.argument)) {
+    if (source !== undefined) return usageError("--source goes with a manifest's path, not a repository's URL");
+    // As the manifest's project.repo is: no credential, no space, and no other scheme.
+    if (!/^https:\/\/[^\s#?@]+$/.test(p.argument)) return usageError(`a repository's URL is https:// with no sign-in in it`);
+    rules = await readRules(p.argument, pkg.version, ctx.tools);
+  } else {
+    const read = readManifest(p.argument, io);
+    if ("failed" in read) return read.failed;
+    const lock = readLock(p.argument, io, "");
+    if ("failed" in lock) return lock.failed;
+    if (lock.lock === undefined) throw new Failure(`there is no ${lock.shown}. Run keelson build first`);
+    rules = { manifest: read.manifest, lock: lock.lock };
+  }
+  const labels = await up(rules, source === undefined ? {} : { sourceDir: resolve(source) }, ctx);
+  return {
+    code: 0,
+    stdout: `${labels.instance}: running, on branch ${workBranch(labels.instance)} from ${labels.commit}\n`,
+    stderr: "",
+  };
+}
+
+async function listCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
+  const p = parse(args, [], []);
+  if ("error" in p) return usageError(p.error as string);
+  if (p.argument !== undefined) return usageError(`unexpected argument: ${escapeText(p.argument)}`);
+  const instances = await list(ctx);
+  if (instances.length === 0) return { code: 0, stdout: "No instances.\n", stderr: "" };
+  const rows = [["INSTANCE", "OWNER", "AGE", "STATUS"], ...instances.map((i) => row(i, ctx.now()))];
+  const widths = [0, 1, 2].map((column) => Math.max(...rows.map((r) => (r[column] as string).length)));
+  const lines = rows.map((r) => r.map((cell, i) => (i < 3 ? cell.padEnd(widths[i] as number) : cell)).join("  "));
+  return { code: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
+}
+
+const CREDENTIAL_NAMES: Record<CredentialName, string> = { github: "GitHub", model: "the model" };
+
+function row({ group, status, locked }: Instance, now: Date): string[] {
+  const { instance, owner, created } = group.labels;
+  const names = locked.map((name) => CREDENTIAL_NAMES[name]).join(", ");
+  return [escapeText(instance), escapeText(owner), age(created, now), status === "locked" ? `locked (${names})` : status];
+}
+
+export function age(created: string, now: Date): string {
+  const seconds = Math.floor((now.getTime() - Date.parse(created)) / 1000);
+  if (Number.isNaN(seconds)) return "?";
+  if (seconds < 60) return `${Math.max(0, seconds)}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 48 * 3600) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
+async function attachCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
+  const p = parse(args, [], ["--shell"]);
+  if ("error" in p) return usageError(p.error as string);
+  if (p.argument === undefined) return usageError("attach needs an instance");
+  return { code: await attach(p.argument, { shell: p.options.has("--shell") }, ctx), stdout: "", stderr: "" };
+}
+
+async function downCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
+  const p = parse(args, [], ["--discard"]);
+  if ("error" in p) return usageError(p.error as string);
+  if (p.argument === undefined) return usageError("down needs an instance");
+  await down(p.argument, { discard: p.options.has("--discard") }, ctx);
+  return { code: 0, stdout: `${p.argument}: removed\n`, stderr: "" };
+}
+
+// The lock file next to a manifest, or none if there is no such file. `hint` ends the
+// message for one that isn't valid.
+function readLock(manifestPath: string, io: BuildIo, hint: string): { lock: Lock | undefined; path: string; shown: string } | { failed: RunResult } {
+  const path = join(dirname(manifestPath), LOCK_FILE);
+  const shown = escapeText(path);
+  if (!io.exists(path)) return { lock: undefined, path, shown };
+  let text: string;
+  try {
+    text = io.readFile(path);
+  } catch (e) {
+    return { failed: { code: 1, stdout: "", stderr: `keelson: can't read ${shown}: ${escapeText(message(e))}\n` } };
+  }
+  const r = validateLock(text);
+  if (!r.ok) {
+    const lines = r.errors.map((error) => `${shown}: ${escapeControls(error)}\n`).join("");
+    return { failed: { code: 1, stdout: "", stderr: `${lines}keelson: ${shown} is not a valid lock file${hint}\n` } };
+  }
+  return { lock: r.lock, path, shown };
 }
 
 async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunResult> {
@@ -196,28 +371,9 @@ async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunRe
 
   // An earlier build's lock file keeps the base image and plugins where they were.
   // One that can't be read is refused, not ignored: ignoring it would move them.
-  const lockPath = join(dirname(path), LOCK_FILE);
-  const shownLock = escapeText(lockPath);
-  let previous: Lock | undefined;
-  if (io.exists(lockPath)) {
-    let text: string;
-    try {
-      text = io.readFile(lockPath);
-    } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      return { code: 1, stdout: "", stderr: `keelson: can't read ${shownLock}: ${escapeText(why)}\n` };
-    }
-    const lock = validateLock(text);
-    if (!lock.ok) {
-      const lines = lock.errors.map((error) => `${shownLock}: ${escapeControls(error)}\n`).join("");
-      return {
-        code: 1,
-        stdout: "",
-        stderr: `${lines}keelson: ${shownLock} is not a valid lock file. Delete it to build without it\n`,
-      };
-    }
-    previous = lock.lock;
-  }
+  const lock = readLock(path, io, ". Delete it to build without it");
+  if ("failed" in lock) return lock.failed;
+  const { lock: previous, path: lockPath, shown: shownLock } = lock;
 
   const result = await build(
     {
@@ -249,9 +405,16 @@ function usageError(message: string): RunResult {
   return { code: 2, stdout: "", stderr: `keelson: ${message}\nRun 'keelson --help' for usage.\n` };
 }
 
-if (import.meta.main) {
-  const result = await main(process.argv.slice(2));
+// Runs the command line and leaves its exit code. The first interrupt of an `up` lets
+// it remove what it made (Docker's own commands get the terminal's interrupt too, and
+// end early); a second ends it at once. Any other command ends at the first.
+export async function runCli(argv: readonly string[], more: Partial<InstanceIo> = {}): Promise<void> {
+  const interrupt = new AbortController();
+  if (argv[0] === "up") for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => interrupt.abort());
+  const result = await main(argv, { ...realBuildIo, signal: interrupt.signal, ...more });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;
 }
+
+if (import.meta.main) await runCli(process.argv.slice(2));
