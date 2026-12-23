@@ -18,11 +18,15 @@ fi
 
 rerun=
 while IFS= read -r input; do
-	if ! git cat-file -e "$old:$input" 2>/dev/null && ! git cat-file -e "$new:$input" 2>/dev/null; then
+	# The file's (or directory's) contents, as Git names them, at each commit. One lookup
+	# answers both questions: is it there, and did it change.
+	was=$(git rev-parse --verify --quiet "$old:$input" || true)
+	is=$(git rev-parse --verify --quiet "$new:$input" || true)
+	if [ -z "$was$is" ]; then
 		echo "keelson: image.setup_inputs names $input, which isn't in the repository" >&2
 		exit 1
 	fi
-	git diff --quiet "$old" "$new" -- ":(top,literal)$input" || rerun=1
+	[ "$was" = "$is" ] || rerun=1
 done < /keelson-refresh/setup-inputs
 # What setup changed in a tracked file is undone by the checkout below, so setup has to
 # make the change again.

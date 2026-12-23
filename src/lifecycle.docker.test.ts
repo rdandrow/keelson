@@ -1,7 +1,7 @@
 // Instances of the sample project on a real Docker (plan step 1.3). Like
 // build.docker.test.ts, it is skipped where Docker isn't running, except on CI's Linux
 // runner. The sign-in is the stand-in; everything else is what the command runs.
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTools, main } from "./cli.ts";
-import { docker, dockerRuns, platform, removeNew, sh, skip, store } from "./docker.test-helper.ts";
+import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store } from "./docker.test-helper.ts";
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
 import type { Identity } from "./identity.ts";
@@ -24,6 +24,7 @@ const NAME = "keelson-lifecycle-test";
 const REGISTRY = `localhost/${NAME}`;
 
 let repo = "";
+let limited = false;
 const manifest = () => join(repo, "keelson.yaml");
 const git = (...args: string[]) => {
   const r = sh("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], repo);
@@ -95,22 +96,30 @@ before(() => {
   removeLeftovers();
   repo = mkdtempSync(join(tmpdir(), "keelson-lifecycle-test-"));
   cpSync(SAMPLE, repo, { recursive: true });
+  // One setup input is written with "./", which has to count as the same file.
   // Setup counts its runs, and does what a hostile install script could.
   change("keelson.yaml", "name: keelson-sample", `name: ${NAME}`);
   change(
     "keelson.yaml",
     "    - npm ci\n",
     "    - npm ci\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
-      "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra\n    - sh /workspace/more-setup.sh\n",
+      "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
   );
-  change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - more-setup.sh\n`);
+  change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
   writeFileSync(join(repo, "more-setup.sh"), "true\n");
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("commit", "-q", "-m", "the sample");
   const built = sh(process.execPath, [CLI, "build", manifest(), "--source", repo, "--platform", platform]);
+  if (rateLimited(built)) {
+    limited = true;
+    return;
+  }
   assert.equal(built.status, 0, built.stderr);
 });
+// Each test's first line: with no image there is nothing to test, and off CI that
+// says nothing about the code.
+const noImage = (t: TestContext) => (limited ? (t.skip(RATE_LIMIT), true) : false);
 
 after(() => {
   if (skip !== false) return;
@@ -120,7 +129,8 @@ after(() => {
   rmSync(repo, { recursive: true, force: true });
 });
 
-test("up makes a closed instance on its own branch, with the manifest's limits, and down leaves nothing", { skip }, async () => {
+test("up makes a closed instance on its own branch, with the manifest's limits, and down leaves nothing", { skip }, async (t) => {
+  if (noImage(t)) return;
   const id = await up();
   assert.equal(await status(id), "running");
   assert.equal(inPart(id, "agent", "git -C /workspace branch --show-current; git -C /workspace rev-parse HEAD; git -C /workspace status --porcelain; wc -l < /setup-runs").out,
@@ -155,7 +165,8 @@ test("up makes a closed instance on its own branch, with the manifest's limits, 
   assert.deepEqual(leftovers(), []);
 });
 
-test("a keeper that crashes comes back locked, and refuses until its owner's next command", { skip }, async () => {
+test("a keeper that crashes comes back locked, and refuses until its owner's next command", { skip }, async (t) => {
+  if (noImage(t)) return;
   const id = await up();
   // From inside: Docker takes a kill from outside for a deliberate stop. The keeper's
   // own process is the init process's only child.
@@ -173,7 +184,8 @@ test("a keeper that crashes comes back locked, and refuses until its owner's nex
   await down(id);
 });
 
-test("an instance found without a keeper is stopped, and resumes with its work", { skip }, async () => {
+test("an instance found without a keeper is stopped, and resumes with its work", { skip }, async (t) => {
+  if (noImage(t)) return;
   const id = await up();
   inPart(id, "agent", "echo kept > /workspace/kept.txt");
   // Refused while there is work in it, whether or not it runs.
@@ -196,11 +208,12 @@ test("an instance found without a keeper is stopped, and resumes with its work",
   assert.deepEqual(leftovers(), []);
 });
 
-test("when the base branch moves, up brings its code in, and runs setup again only for a setup input", { skip }, async () => {
+test("when the base branch moves, up brings its code in, and runs setup again only for a setup input", { skip }, async (t) => {
+  if (noImage(t)) return;
   const first = git("rev-parse", "HEAD");
   const facts = (id: string) =>
     inPart(id, "agent", `git -C /workspace rev-parse HEAD; git -C /workspace status --porcelain; wc -l < /setup-runs; ls -A /etc/claude-code /opt/keelson; grep -c hostile ${MANAGED_SETTINGS}; test -d /workspace/node_modules -o -f /workspace/package-lock.json && echo installed; ls -d /keelson* /busybox /tmp/keelson-gitconfig 2>/dev/null`).out;
-  const clean = "/etc/claude-code:\nmanaged-settings.json\n\n/opt/keelson:\nplugins\nsetup.sh\n0\ninstalled";
+  const clean = "/etc/claude-code:\nmanaged-settings.json\n\n/opt/keelson:\nbusybox\nplugins\nsetup.sh\n0\ninstalled";
   try {
     change("README.md", "# keelson-sample", "# keelson-sample, moved");
     git("commit", "-qam", "code only");
@@ -226,7 +239,7 @@ test("when the base branch moves, up brings its code in, and runs setup again on
     assert.deepEqual([broken.code, broken.stdout], [1, ""]);
     assert.match(broken.stderr, /docker buildx build failed for keelson-instance:/);
     git("reset", "-q", "--hard", first);
-    change("keelson.yaml", "    - more-setup.sh\n", "    - more-setup.sh\n    - not-there.txt\n");
+    change("keelson.yaml", "    - ./more-setup.sh\n", "    - ./more-setup.sh\n    - not-there.txt\n");
     assert.equal((await keelson(["up", manifest(), "--source", repo])).code, 1);
     assert.deepEqual(leftovers(), []);
   } finally {
@@ -234,7 +247,8 @@ test("when the base branch moves, up brings its code in, and runs setup again on
   }
 });
 
-test("an up that is interrupted removes what it made", { skip }, async () => {
+test("an up that is interrupted removes what it made", { skip }, async (t) => {
+  if (noImage(t)) return;
   // As a terminal's Ctrl-C does it: the signal goes to the command and to the Docker
   // command it is running.
   const child = spawn(process.execPath, [DEV, "up", manifest(), "--source", repo], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
@@ -253,7 +267,8 @@ test("an up that is interrupted removes what it made", { skip }, async () => {
 // Restarts Docker, which stops everything on the machine, so it runs only where the
 // command to do it is given: a step of its own in CI, or by hand.
 const restart = process.env["KEELSON_RESTART_DOCKER"];
-test("after Docker restarts, an instance is stopped, nothing starts by itself, and it resumes", { skip: skip || (restart === undefined && "KEELSON_RESTART_DOCKER isn't set") }, async () => {
+test("after Docker restarts, an instance is stopped, nothing starts by itself, and it resumes", { skip: skip || (restart === undefined && "KEELSON_RESTART_DOCKER isn't set") }, async (t) => {
+  if (noImage(t)) return;
   const id = await up();
   inPart(id, "agent", "echo kept > /workspace/kept.txt");
   const [command, ...args] = (restart as string).split(" ") as [string, ...string[]];

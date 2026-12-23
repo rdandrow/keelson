@@ -74,10 +74,9 @@ export function parseCredentials(text: string): Credentials {
   const given = data as Record<string, unknown>;
   if (Object.keys(given).some((key) => !(CREDENTIALS as readonly string[]).includes(key))) throw bad("an unknown credential");
   for (const name of CREDENTIALS) {
-    if (!Object.hasOwn(given, name)) throw bad(`${name} is missing`);
     const c = given[name];
     if (c === null) continue;
-    if (typeof c !== "object") throw bad(`${name} isn't an object or null`);
+    if (typeof c !== "object") throw bad(`${name} is missing, or isn't an object or null`);
     const { value, expires_at } = c as Record<string, unknown>;
     if (typeof value !== "string" || value === "") throw bad(`${name} has no value`);
     if (expires_at !== undefined && (typeof expires_at !== "string" || Number.isNaN(Date.parse(expires_at)))) {

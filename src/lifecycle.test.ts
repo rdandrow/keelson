@@ -150,6 +150,13 @@ test("up unlocks the keeper before the agent's container starts, then creates th
   assert.deepEqual([...w.kept.keys()], [labels.instance]);
 });
 
+test("a lock file that can't be used is refused before the owner is asked to sign in", async () => {
+  let asked = 0;
+  const w = world({ identity: { signIn: async () => (asked++, { owner: FAKE_OWNER, credentials: NO_CREDENTIALS }) } });
+  await assert.rejects(up({ ...RULES, lock: { ...lock, image: { "linux/amd64": `sha256:${hex("d")}` } } }, {}, w.ctx), failure(/no image for linux\/arm64/));
+  assert.deepEqual([asked, w.calls], [0, []]);
+});
+
 test("a sign-in the owner abandons leaves nothing, and no image is looked at", async () => {
   const w = world({ identity: { signIn: async () => Promise.reject(new Failure("you didn't approve the sign-in")) } });
   await assert.rejects(up(RULES, {}, w.ctx), failure(/didn't approve/));

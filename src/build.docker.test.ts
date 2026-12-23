@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, tagsOf } from "./docker.test-helper.ts";
-import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT } from "./image.ts";
+import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT, TOOLBOX } from "./image.ts";
 import { validateLock, type Lock } from "./lock.ts";
 import { CLAUDE_CODE_VERSION } from "./runtime.ts";
 
@@ -154,11 +154,11 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   };
 
   const facts = inImage(
-    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT}; pwd; ls /workspace/package-lock.json`,
+    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT} ${TOOLBOX}; pwd; ls /workspace/package-lock.json`,
   );
   assert.equal(facts.code, 0, facts.err);
   assert.deepEqual(facts.out.split("\n"), [
-    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "/workspace",
+    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "root 755", "/workspace",
     "/workspace/package-lock.json",
   ]);
 
@@ -168,7 +168,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
     `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig /busybox 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
   );
   assert.deepEqual(guarded.out.split("\n"), [
-    "root 755", "root 755", "managed-settings.json", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
+    "root 755", "root 755", "managed-settings.json", "busybox", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
   ], guarded.err);
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
@@ -198,7 +198,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   assert.match(update.out, /Updates are disabled/);
   assert.ok(update.out.endsWith(`${CLAUDE_CODE_VERSION} (Claude Code)`), update.out);
   const writes = inImage(
-    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
+    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT} ${TOOLBOX}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
     ["--user", "1000:1000"],
   );
   assert.equal(writes.out, "");
