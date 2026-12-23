@@ -209,6 +209,13 @@ Docker only.
     rebuild that left the earlier lock file's image impossible to run
   - What runs as root after a guardrail is put in place: have it remove the guardrail.
     Finding behind it: PR #10, `image.setup` could delete the managed settings
+  - A check that guards the owner's work or data ("refuses unsaved work"): put work
+    where the check doesn't look (an ignored file, outside the directory it reads, a
+    commit no branch has), and run the command. Finding behind it: PR #14, `down` with
+    no `--discard` removed an instance holding a `.env` and files outside `/workspace`
+  - A container state nobody put there on purpose: `docker pause` each part, then run
+    every command. Finding behind it: PR #14, a paused keeper made the first
+    `up --resume` fail and the second work
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints
