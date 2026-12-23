@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import type { Backend, Group, PartState } from "./backend.ts";
 import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
+import { Failure } from "./tools.ts";
 
 const MANIFEST = 'version: 0\nkeelson: ">=0.1"\nproject:\n  name: sample\n  repo: https://github.com/example/sample\nruntime: claude-code\nimage:\n  base: node:24-bookworm\n';
 
@@ -120,4 +121,16 @@ test("attach passes on the exit code of what it ran, and down says what it remov
   assert.deepEqual(await main(["down", "sample-1"], f), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
   assert.deepEqual(f.calls, ["attach claude", "attach sh", "destroy sample-1"]);
   assert.deepEqual(await main(["down", "x\u001b[2J"], f), { code: 1, stdout: "", stderr: "keelson: there is no instance x\\u001b[2J. keelson list shows them. If it was removed without Keelson, keelson down --discard x\\u001b[2J deletes its sign-in from this machine\n" });
+});
+
+test("a progress line can't send control codes to the terminal, whatever Docker or a repository put in it", async () => {
+  const unguarded = group("sample-1", "2026-01-02T00:00:00Z");
+  unguarded.parts.keeper = "stopped";
+  const i = io([unguarded]);
+  const lines: string[] = [];
+  i.tools.log = (line) => lines.push(line);
+  i.backend = { ...(i.backend as Backend), stop: async () => Promise.reject(new Failure("no\u001b[2Jway")) };
+  assert.equal((await main(["list"], i)).code, 0);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0] as string, /couldn't be stopped: no\\u001b\[2Jway/);
 });
