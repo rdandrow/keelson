@@ -58,6 +58,9 @@ test("the control server unlocks a keeper, refuses bad credentials, and keeps th
   assert.equal((await post("nonsense")).status, 400);
   assert.deepEqual(keeper.status().locked, ["github", "model"]);
   assert.deepEqual(await post(NONE), { status: 200, body: { locked: [] } });
+  // Refused by the parser this time, with a keeper that holds some.
+  assert.equal((await post("nonsense")).status, 400);
+  assert.deepEqual(await ask("/status"), { status: 200, body: { locked: [] } });
   // Whole and valid, and too large: only the limit refuses it.
   assert.equal((await post(NONE + " ".repeat(70_000))).status, 400);
   assert.deepEqual(await ask("/status"), { status: 200, body: { locked: [] } });
