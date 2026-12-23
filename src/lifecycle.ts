@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { Backend, Group, Labels } from "./backend.ts";
 import { WORKSPACE } from "./image.ts";
 import type { Identity } from "./identity.ts";
-import { KEEPER_COMMAND, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
+import { expired, KEEPER_COMMAND, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
 import type { Rules } from "./rules.ts";
 import { escapeText } from "./schema.ts";
@@ -29,6 +29,8 @@ export interface Instance {
   status: Status;
   // For "locked": what the keeper needs from the owner.
   locked: CredentialName[];
+  // For "unguarded": why its agent's container couldn't be stopped, if it couldn't.
+  problem?: string;
 }
 
 // The branch an instance's work goes on.
@@ -126,7 +128,13 @@ async function unlock(id: string, credentials: Credentials, ctx: Context): Promi
 // found without a running keeper is stopped here, so every command that looks at
 // instances does it (docs/architecture.md, "What notices a dead keeper").
 async function inspect(ctx: Context): Promise<Instance[]> {
+  // Asked before the backend is: an `up` running now keeps its sign-in only once its
+  // group exists, so one held by then and in no group belongs to nothing.
+  const held = await ctx.identity.held();
   let groups = await ctx.backend.list();
+  for (const id of held) {
+    if (!groups.some((g) => g.labels.instance === id)) await ctx.identity.forget(id);
+  }
   // A keeper that crashed is back within a moment.
   const restarting = () => groups.some((g) => g.parts.keeper === "restarting");
   for (let tries = 0; restarting() && tries < 10; tries++) {
@@ -140,8 +148,16 @@ async function inspect(ctx: Context): Promise<Instance[]> {
     if (agent === "stopped" || agent === "created" || agent === "missing") {
       instances.push({ group, status: "stopped", locked: [] });
     } else if (keeper !== "running") {
-      await ctx.backend.stop(id, "agent");
-      instances.push({ group, status: "unguarded", locked: [] });
+      const instance: Instance = { group, status: "unguarded", locked: [] };
+      try {
+        await ctx.backend.stop(id, "agent");
+      } catch (e) {
+        // The commands on this instance say so. The others still work.
+        if (!(e instanceof Failure)) throw e;
+        instance.problem = `${id} has no running keeper, and its agent's container is still running: ${e.message}. Remove it with keelson down --discard ${id}`;
+        ctx.tools.log(instance.problem);
+      }
+      instances.push(instance);
     } else {
       // One that doesn't answer holds nothing anyone can use.
       const { locked } = (await keeperStatus(id, ctx)) ?? { locked: ["github", "model"] };
@@ -180,11 +196,12 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 }
 
 // The instance's credentials, for its owner only: from this machine's store, or by
-// signing in again as the account that made it.
-async function authorize({ group }: Instance, ctx: Context): Promise<Credentials> {
+// signing in again as the account that made it. Ones that expired still prove who the
+// owner is, which is all `down` needs; to use the instance, the owner signs in again.
+async function authorize({ group }: Instance, ctx: Context, use = true): Promise<Credentials> {
   const { instance: id, owner, ownerId, repo } = group.labels;
   const stored = await ctx.identity.stored(id);
-  if (stored !== undefined) return stored;
+  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) return stored;
   const signIn = await ctx.identity.signIn(repo, ctx.signal);
   if (String(signIn.owner.id) !== ownerId) {
     throw new Failure(`${id} belongs to ${escapeText(owner)}, and you signed in as ${escapeText(signIn.owner.login)}`);
@@ -197,6 +214,7 @@ async function authorize({ group }: Instance, ctx: Context): Promise<Credentials
 export async function resume(id: string, ctx: Context): Promise<void> {
   const instance = await find(id, ctx);
   const { group, status } = instance;
+  if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (status === "running" || status === "locked") throw new Failure(`${id} is already running`);
   if (group.parts.agent !== "stopped" && status !== "unguarded") throw new Failure(`${id} was never finished. Remove it with keelson down ${id}`);
   if (group.parts.keeper === "missing") throw new Failure(`${id} has lost its keeper and can't be started safely. Remove it with keelson down ${id}`);
@@ -218,6 +236,7 @@ const SHELL = ["sh", "-c", "if command -v bash >/dev/null; then exec bash; else 
 // Opens the owner's terminal in the instance, and returns the exit code of what ran.
 export async function attach(id: string, options: { shell: boolean }, ctx: Context): Promise<number> {
   const instance = await find(id, ctx);
+  if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (instance.status === "unguarded") throw new Failure(`${id} had no running keeper, so it was stopped. Start it with keelson up --resume ${id}`);
   if (instance.status === "stopped") throw new Failure(`${id} is stopped. Start it with keelson up --resume ${id}`);
   const credentials = await authorize(instance, ctx);
@@ -229,7 +248,7 @@ export async function attach(id: string, options: { shell: boolean }, ctx: Conte
 // nothing else has is removed only when the owner says to discard it.
 export async function down(id: string, options: { discard: boolean }, ctx: Context): Promise<void> {
   const instance = await find(id, ctx);
-  await authorize(instance, ctx);
+  await authorize(instance, ctx, false);
   if (!options.discard) {
     const why = await unsaved(instance, ctx);
     if (why !== undefined) throw new Failure(`${id} ${why}. Keelson can't save work yet (plan step 1.8): run keelson down --discard ${id} to delete it`);

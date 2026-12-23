@@ -33,6 +33,12 @@ done < /keelson-refresh/setup-inputs
 git diff --quiet HEAD -- || rerun=1
 
 git reset --quiet --hard "$new"
+# What else pointed at the old commit would make it look like work of the agent's:
+# `down` counts commits that the new one doesn't lead to, and a shallow one leads to none.
+git for-each-ref --format='%(refname)' refs/remotes | while IFS= read -r ref; do git update-ref "$ref" "$new"; done
+git tag --list | while IFS= read -r tag; do
+	[ "$(git rev-parse "refs/tags/$tag^{commit}")" = "$new" ] || git tag --delete "$tag" > /dev/null
+done
 if [ -n "$rerun" ]; then
 	echo "keelson: running setup again"
 	/opt/keelson/setup.sh

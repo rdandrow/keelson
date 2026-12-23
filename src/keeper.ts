@@ -49,15 +49,16 @@ export class Keeper {
   }
 
   status(now = Date.now()): KeeperStatus {
-    const held = this.#credentials;
-    if (held === undefined) return { locked: [...CREDENTIALS] };
-    return {
-      locked: CREDENTIALS.filter((name) => {
-        const until = held[name]?.expires_at;
-        return until !== undefined && Date.parse(until) <= now;
-      }),
-    };
+    return { locked: this.#credentials === undefined ? [...CREDENTIALS] : expired(this.#credentials, now) };
   }
+}
+
+// Which of these no longer work.
+export function expired(credentials: Credentials, now: number): CredentialName[] {
+  return CREDENTIALS.filter((name) => {
+    const until = credentials[name]?.expires_at;
+    return until !== undefined && Date.parse(until) <= now;
+  });
 }
 
 // Throws on anything that isn't a whole set of credentials. The message never repeats

@@ -113,6 +113,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       async forget(id) {
         kept.delete(id);
       },
+      held: async () => [...kept.keys()],
       ...more.identity,
     }),
     keelsonRoot: "/nowhere",
@@ -413,6 +414,43 @@ test("down refuses unsaved work, and work it can't check, until told to discard 
   w.set(w.id, "agent", "created");
   await down(w.id, { discard: false }, w.ctx);
   assert.equal(w.groups.size, 0);
+});
+
+test("an owner whose stored sign-in expired signs in again to use the instance, and needn't to remove it", async () => {
+  const old = { github: { value: "x", expires_at: "2020-01-01T00:00:00Z" }, model: null };
+  for (const use of ["attach", "resume"] as const) {
+    let asked = 0;
+    const w = await running();
+    const { signIn } = w.ctx.identity;
+    w.ctx.identity.signIn = async (repo) => (asked++, signIn(repo));
+    w.ctx.identity.stored = async () => old;
+    await w.ctx.backend.start(w.id, "keeper");
+    if (use === "resume") w.set(w.id, "agent", "stopped");
+    await (use === "attach" ? attach(w.id, { shell: false }, w.ctx) : resume(w.id, w.ctx));
+    assert.equal(asked, 1, use);
+    await down(w.id, { discard: false }, w.ctx);
+    assert.equal(asked, 1, use);
+  }
+});
+
+test("an instance whose agent can't be stopped is reported, and the others can still be used", async () => {
+  const w = await running({ answer: (call) => { if (call === "stop agent") throw new Failure("no such container"); } });
+  const { instance: other } = await up(RULES, {}, w.ctx);
+  w.set(w.id, "keeper", "stopped");
+  assert.deepEqual(await statuses(w.ctx), [["unguarded"], ["running"]]);
+  assert.match(w.logs.at(-1) ?? "", /still running: no such container/);
+  for (const use of [attach(w.id, { shell: false }, w.ctx), resume(w.id, w.ctx)]) await assert.rejects(use, failure(/still running: no such container/));
+  await down(other, { discard: false }, w.ctx);
+  await down(w.id, { discard: true }, w.ctx);
+  assert.equal(w.groups.size, 0);
+});
+
+test("a sign-in whose instance is gone is forgotten by the next command that looks", async () => {
+  const w = await running();
+  const { instance: other } = await up(RULES, {}, w.ctx);
+  w.groups.delete(w.id);
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance/));
+  assert.deepEqual([...w.kept.keys()], [other]);
 });
 
 test("a down that can't remove everything keeps the sign-in, so it can be run again", async () => {

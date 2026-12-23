@@ -84,13 +84,7 @@ export async function build(options: BuildOptions, given: Tools): Promise<BuildR
 async function run(options: BuildOptions, tools: Tools, context: string): Promise<Lock> {
   const { manifest, previous, platforms } = options;
   if (platforms.length === 0) throw new Failure("no platform to build");
-  if (manifest.agent.mcp.length > 0) {
-    // Fail closed: an image missing an integration the manifest asks for isn't the
-    // image the project described.
-    throw new Failure(
-      `agent.mcp lists ${manifest.agent.mcp.map((n) => escapeText(n)).join(", ")}, and Keelson's integrations catalog is empty until plan step 3.3. Remove it to build`,
-    );
-  }
+  checkIntegrations(manifest);
   if (options.push && manifest.image.registry === undefined) {
     throw new Failure("--push needs image.registry in the manifest");
   }
@@ -196,6 +190,15 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     }
   }
   return lock;
+}
+
+// Fail closed: an instance missing an integration the manifest asks for isn't the one
+// the project described.
+export function checkIntegrations(manifest: Manifest): void {
+  if (manifest.agent.mcp.length === 0) return;
+  throw new Failure(
+    `agent.mcp lists ${manifest.agent.mcp.map((n) => escapeText(n)).join(", ")}, and Keelson's integrations catalog is empty until plan step 3.3. Remove it to go on`,
+  );
 }
 
 // The registry becomes an image name, passed to Docker as an argument.

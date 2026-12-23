@@ -5,7 +5,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Labels } from "./backend.ts";
-import { checkDocker, checkRegistry, digestTag, dockerBuild, imageName, keeperName, resolveSource } from "./build.ts";
+import { checkDocker, checkIntegrations, checkRegistry, digestTag, dockerBuild, imageName, keeperName, resolveSource } from "./build.ts";
 import { labelArgs } from "./docker-backend.ts";
 import { MANAGED_SETTINGS, managedSettings, SETUP_SCRIPT, setupScript, WORKSPACE } from "./image.ts";
 import type { Lock, Platform } from "./lock.ts";
@@ -39,6 +39,7 @@ export interface ImageOptions {
 // Checks what can be checked before anything is downloaded, built or signed in for.
 export function checkLock(manifest: Manifest, lock: Lock, platform: Platform): void {
   checkRegistry(manifest);
+  checkIntegrations(manifest);
   const stale = (what: string) => new Failure(`keelson.lock is for another ${what} than the manifest's. Run keelson build again`);
   if (lock.source.repo !== manifest.project.repo) throw stale("project.repo");
   if (lock.base.image !== manifest.image.base) throw stale("image.base");

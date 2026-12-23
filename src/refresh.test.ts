@@ -159,5 +159,6 @@ test("a lock file for another project, base or set of marketplaces is stale, and
   ] as [Partial<Lock>, RegExp][]) {
     assert.throws(() => checkLock(manifest(), lock(more), "linux/arm64"), failure(why));
   }
+  assert.throws(() => checkLock(manifest("", "agent:\n  mcp: [github]\n"), lock(), "linux/arm64"), failure(/agent\.mcp lists github/));
   assert.throws(() => checkLock(manifest("  registry: --flag\n"), lock(), "linux/arm64"), failure(/isn't an image name/));
 });

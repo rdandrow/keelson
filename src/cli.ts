@@ -72,6 +72,15 @@ export interface BuildIo extends Io {
   tools: Tools;
 }
 
+// Variables that point Git at one repository whatever directory it runs in. A Git hook
+// or alias sets them, and Keelson's Git commands would then act on the user's own
+// repository instead of the temporary one they are for.
+const GIT_LOCATION = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_NAMESPACE"];
+
+function environment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.includes(name)));
+}
+
 // `progress` is where a shown command's output goes: the user's standard error.
 export function createTools(progress: { write(chunk: Buffer | string): unknown }): Tools {
   return {
@@ -79,7 +88,7 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, {
         cwd: options.cwd,
-        env: { ...process.env, ...options.env },
+        env: { ...environment(), ...options.env },
         // A build's progress goes straight to the user. Its result is read from
         // files and from standard output, never from the progress.
         stdio: options.interactive ? "inherit" : [options.input === undefined ? "ignore" : "pipe", "pipe", options.show ? "inherit" : "pipe"],

@@ -3,7 +3,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTools } from "./cli.ts";
@@ -85,6 +85,23 @@ test("a base branch that isn't the default one is read when both name it", async
   r.commit({ "keelson.yaml": manifest(r.dir, "  base_branch: other\n") });
   r.git("switch", "-q", "main");
   await assert.rejects(readFrom(r.dir), failure(/keelson\.yaml on main names develop as the base branch, and the one there names other/));
+});
+
+test("a Git hook's or alias's own repository isn't touched", async (t) => {
+  const r = repository(t);
+  r.commit({ "keelson.yaml": manifest(r.dir), "keelson.lock": lock(r.dir) });
+  const mine = repository(t);
+  mine.commit({ a: "1" });
+  mine.commit({ a: "2" });
+  const state = () => [mine.git("rev-list", "--count", "HEAD"), mine.git("config", "--list", "--local"), readdirSync(join(mine.dir, ".git")).sort().join()];
+  const before = state();
+  process.env["GIT_DIR"] = join(mine.dir, ".git");
+  try {
+    await readFrom(r.dir);
+  } finally {
+    delete process.env["GIT_DIR"];
+  }
+  assert.deepEqual(state(), before);
 });
 
 test("a manifest for another repository is refused, and spelling differences aren't another", async (t) => {

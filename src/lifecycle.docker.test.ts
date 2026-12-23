@@ -59,8 +59,8 @@ async function up(...args: string[]): Promise<string> {
   assert.equal(r.code, 0, `${r.stderr}\n${r.progress.slice(-3000)}`);
   return r.stdout.split(":")[0] as string;
 }
-const down = async (id: string) => {
-  const r = await keelson(["down", "--discard", id]);
+const down = async (id: string, ...flags: string[]) => {
+  const r = await keelson(["down", ...flags, id]);
   assert.equal(r.code, 0, r.stderr);
 };
 const status = async (id: string, identity: Partial<Identity> = {}) => {
@@ -110,6 +110,7 @@ before(() => {
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("commit", "-q", "-m", "the sample");
+  git("tag", "a-release");
   const built = sh(process.execPath, [CLI, "build", manifest(), "--source", repo, "--platform", platform]);
   if (rateLimited(built)) {
     limited = true;
@@ -204,7 +205,7 @@ test("an instance found without a keeper is stopped, and resumes with its work",
 
   inPart(id, "agent", "cd /workspace; git add -A; git -c user.name=a -c user.email=a@example.invalid commit -qm work");
   assert.match((await keelson(["down", id])).stderr, /has commits nothing else has/);
-  await down(id);
+  await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });
 
@@ -283,6 +284,6 @@ test("after Docker restarts, an instance is stopped, nothing starts by itself, a
   assert.equal(await status(id), "running");
   assert.equal(inPart(id, "agent", "cat /workspace/kept.txt").out, "kept");
   assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
-  await down(id);
+  await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });

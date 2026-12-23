@@ -135,8 +135,8 @@ only `up` signs in. So:
 
 - A command on an instance (`attach`, `run`, `down`, unlocking a keeper) needs that
   instance's refresh token from the owner's credential store. Having it is the proof
-  of being the owner. On a machine without it, the owner signs in again for that
-  instance.
+  of being the owner. On a machine without it, or to use an instance once it has
+  expired, the owner signs in again for that instance.
 - A command on local data with no instance (`list --saved`, reviewing memory) uses
   the owner the CLI recorded at the last sign-in: a login and an ID in its own
   settings, which is no secret. That is remembered, not proven. It is enough because
