@@ -4,25 +4,19 @@
 // Docker always is, a missing Docker fails the test: CI can't pass by skipping it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
-import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT } from "./image.ts";
-import { validateLock, type Lock, type Platform } from "./lock.ts";
+import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, tagsOf } from "./docker.test-helper.ts";
+import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT, TOOLBOX } from "./image.ts";
+import { validateLock, type Lock } from "./lock.ts";
 import { CLAUDE_CODE_VERSION } from "./runtime.ts";
 
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const SAMPLE = fileURLToPath(new URL("../examples/sample/", import.meta.url));
 const NAME = "keelson-build-test";
-
-// A program that isn't installed gives no output at all, not empty text.
-const sh = (command: string, args: string[], cwd?: string, input?: string) => {
-  const r = spawnSync(command, args, { encoding: "utf8", cwd, input, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });
-  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-};
 
 const TOOLS_IMAGE = `keelson-local/${NAME}-tools`;
 
@@ -90,24 +84,6 @@ cp /keep $fx/key.asc; cp /keep.sig $fx/manifest.json.sig
 mkdir -m 700 /k4; GNUPGHOME=/k4 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Late <l@example.invalid>' ed25519 sign seconds=3 2>/dev/null
 sign /k4; GNUPGHOME=/k4 gpg --batch --armor --export > $fx/key.asc; KEY=$(fpr /k4); sleep 5; try key-expired
 `;
-
-// scripts/pre-push.test.ts runs check.sh, and so every test, several times over in
-// throwaway clones. Those runs skip this file: they would build the same image at
-// the same time under the same name, and the run that started them builds it anyway.
-const nested = process.env["KEELSON_NESTED_CHECK"] === "1";
-const docker = sh("docker", ["version", "--format", "{{.Server.Arch}}"]);
-// keelson build refuses a Docker without the containerd image store.
-const store = docker.status === 0 ? sh("docker", ["info", "--format", "{{json .DriverStatus}}"]) : docker;
-const dockerRuns = docker.status === 0 && store.stdout.includes("io.containerd.snapshotter");
-const mustRun = !nested && process.env["CI"] !== undefined && process.platform === "linux";
-const skip = nested ? "a nested check doesn't build images" : !dockerRuns && !mustRun && "Docker isn't running with the containerd image store";
-// The tags on this machine for a local image name. A test removes the ones it added.
-const tagsOf = (name: string) => sh("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", name]).stdout.split("\n").filter(Boolean);
-const removeNew = (name: string, before: string[]) => {
-  const added = tagsOf(name).filter((tag) => !before.includes(tag));
-  if (added.length > 0) sh("docker", ["image", "rm", "-f", ...added]);
-};
-const platform: Platform = docker.stdout.trim() === "amd64" ? "linux/amd64" : "linux/arm64";
 
 test("keelson build makes the sample's image, and the image is what the lock file says", { skip }, (t) => {
   assert.ok(dockerRuns, `CI must run this test, and Docker isn't running with the containerd image store: ${docker.stderr}${store.stdout}`);
@@ -178,11 +154,11 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   };
 
   const facts = inImage(
-    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT}; pwd; ls /workspace/package-lock.json`,
+    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT} ${TOOLBOX}; pwd; ls /workspace/package-lock.json`,
   );
   assert.equal(facts.code, 0, facts.err);
   assert.deepEqual(facts.out.split("\n"), [
-    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "/workspace",
+    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "root 755", "/workspace",
     "/workspace/package-lock.json",
   ]);
 
@@ -192,7 +168,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
     `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig /busybox 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
   );
   assert.deepEqual(guarded.out.split("\n"), [
-    "root 755", "root 755", "managed-settings.json", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
+    "root 755", "root 755", "managed-settings.json", "busybox", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
   ], guarded.err);
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
@@ -222,7 +198,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   assert.match(update.out, /Updates are disabled/);
   assert.ok(update.out.endsWith(`${CLAUDE_CODE_VERSION} (Claude Code)`), update.out);
   const writes = inImage(
-    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
+    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT} ${TOOLBOX}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
     ["--user", "1000:1000"],
   );
   assert.equal(writes.out, "");
@@ -271,8 +247,6 @@ function smallProject(t: { after(fn: () => void): void }, name: string, repo: st
   );
   return dir;
 }
-const rateLimited = (r: { status: number | null; stderr: string }) => r.status !== 0 && !mustRun && r.stderr.includes("429 Too Many Requests");
-const RATE_LIMIT = "Docker Hub's rate limit was reached: run it again later, or sign in with docker login";
 
 test("without --source the image holds the base branch's head, cloned from project.repo", { skip }, (t) => {
   assert.ok(dockerRuns, "CI must run this test, and Docker isn't running with the containerd image store");

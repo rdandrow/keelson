@@ -5,10 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, digestTag, imageName, keeperName, platformTag, type BuildOptions, type ExecOptions, type ExecResult, type Tools } from "./build.ts";
+import { build, digestTag, imageName, keeperName, platformTag, type BuildOptions } from "./build.ts";
 import { serializeLock, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, SIGNING_KEY } from "./runtime.ts";
+import type { ExecOptions, ExecResult, Tools } from "./tools.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const hex = (c: string, n = 64) => c.repeat(n);
@@ -392,7 +393,7 @@ test("a build needs Docker running with the containerd image store, and says so 
   assert.deepEqual(stopped.calls.map((c) => c.args[0]), ["info"]);
   const older = fake((c) => (c.args[0] === "info" ? { stdout: '[["Backing Filesystem","extfs"]]\n' } : undefined));
   const r = await build(options(), older.tools);
-  assert.ok(!r.ok && /^Docker isn't using the containerd image store, which keelson build needs\./.test(r.error), JSON.stringify(r));
+  assert.ok(!r.ok && /^Docker isn't using the containerd image store, which Keelson needs\./.test(r.error), JSON.stringify(r));
   assert.deepEqual(older.calls.map((c) => c.args[0]), ["info"]);
   assert.deepEqual(older.fetched, []);
 });

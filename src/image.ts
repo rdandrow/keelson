@@ -7,6 +7,8 @@ import type { Manifest } from "./manifest.ts";
 export const WORKSPACE = "/workspace";
 export const PLUGIN_SEED = "/opt/keelson/plugins";
 export const SETUP_SCRIPT = "/opt/keelson/setup.sh";
+// Static tools for putting the guardrails back after setup has run as root.
+export const TOOLBOX = "/opt/keelson/busybox";
 export const MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json";
 
 // Variables for every Claude Code process in the image: no update path, no traffic

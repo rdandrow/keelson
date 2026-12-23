@@ -12,9 +12,10 @@ rather than deleting the section, so skills can tell "not applicable" from
 
 TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
 Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
-package, npm. So far `validate`, `build`, `--version` and `--help` exist. Two runtime
-dependencies: `ajv` (JSON Schema) and `yaml`. `build` runs Docker (buildx, with the
-containerd image store) and `git ls-remote`.
+package, npm: `validate`, `build`, `up`, `list`, `attach`, `down`. Two runtime
+dependencies: `ajv` (JSON Schema) and `yaml`. `build` and `up` run Docker (buildx, with
+the containerd image store) and read a remote with Git; the other instance commands run
+Docker only.
 
 - **Published formats:** each has a schema, a doc, a type and tests that must agree. The
   procedure for changing one, or adding one, is `.claude/skills/contract-change/`
@@ -32,27 +33,32 @@ containerd image store) and `git ls-remote`.
 
 ## Run
 
-- **Start:** nothing to serve yet. The CLI runs and exits: `npm run -s keelson -- --help`;
+- **Start:** nothing to serve. The CLI runs and exits: `npm run -s keelson -- --help`;
   `npm run -s keelson -- validate <manifest>` checks a manifest; `npm run -s keelson --
   build <manifest> --source <checkout> --platform linux/arm64` builds an image (the
   sample: copy `examples/sample/` to a scratch directory, then `git init` and commit
-  it first; `--source` builds what is committed)
+  it first; `--source` builds what is committed). An instance of it:
+  `node scripts/dev-keelson.ts up <manifest> --source <checkout>`, as
+  `.claude/skills/instance-trial/` says
 - **Ready check:** n/a (no server)
 - **Port:** n/a
-- **Status / stop:** n/a (nothing stays running)
-- **Services:** Docker Desktop must be running for `build` and for the image build
-  test. Nothing stays running: builds leave images named `keelson-local/*` and `keelson-keeper`, one tag per
-  digest built, so they add up (remove with `docker image rm`) and build cache (`docker buildx prune`). Plan step 1.3 starts
-  instances; update this section then
+- **Status / stop:** `node scripts/dev-keelson.ts list`, then `... down --discard <instance>`.
+  An instance stays running until then: two containers and three networks, all labelled
+  `keelson.instance`
+- **Services:** Docker Desktop must be running for `build`, the instance commands and the
+  two `*.docker.test.ts` files. Builds leave images named `keelson-local/*` and `keelson-keeper`, one tag per
+  digest built, so they add up (remove with `docker image rm`) and build cache (`docker buildx prune`)
 - **Production build:** none: `tsc` only type-checks. Plan step 9.2 adds a release build
 - **Worktree setup:** `npm ci` is enough. `scripts/scan-terms.sh` reads the main clone's
   `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
 - **Quirks:** code may use only syntax Node can erase: no `enum`, `namespace` or
   parameter properties (the type check refuses them)
-- **Images:** two, both made by `keelson build`. The procedure for changing one is
+- **Images:** two made by `keelson build`, and one `up` makes for an instance. The procedure for changing one is
   `.claude/skills/image-change/`
   - A project's image: `docker/project.Dockerfile`, with `docker/fetch-runtime.sh` and the
-    files `src/image.ts` writes. The keeper's: `docker/keeper.Dockerfile`
+    files `src/image.ts` writes. The keeper's: `docker/keeper.Dockerfile`. An instance's
+    own, when the base branch has moved: `docker/refresh.Dockerfile`, tagged
+    `keelson-instance:<instance>` and removed by `down`
   - Build: `npm run -s keelson -- build <manifest> --source <checkout> --platform linux/arm64`
     (repeat `--platform` for `linux/amd64`). It needs Docker with the containerd image store
   - Test: `node --test src/build.docker.test.ts` builds the sample for this machine's
@@ -66,14 +72,17 @@ containerd image store) and `git ls-remote`.
 
 - **Baseline (all gates):** `scripts/check.sh`: machine paths, the private-name scan,
   ShellCheck, actionlint, the type check and every test. About 30 seconds without
-  Docker; with Docker running the image build test adds one to two minutes with a warm
+  Docker; with Docker running the image and instance tests add about two minutes with a warm
   build cache, and several the first time (it downloads Claude Code, about 400 MB).
   Locally a missing ShellCheck or actionlint is only a warning, and so is Docker not
   running (the test is skipped), so read the output
 - **Unit / one test:** `npm test`; one file: `node --test src/cli.test.ts`; by name:
   `node --test --test-name-pattern="<text>" <file>`
 - **Scoped runs:** n/a (single package)
-- **E2E:** no browser tests. `src/build.docker.test.ts` builds the sample's image with
+- **E2E:** no browser tests. `src/lifecycle.docker.test.ts` runs instances of the sample on
+  a real Docker; its restart test needs `KEELSON_RESTART_DOCKER`, stops everything Docker
+  runs, and needs the owner's OK on their machine (CI runs it as its own step).
+  `src/build.docker.test.ts` builds the sample's image with
   a real Docker and runs it (needs a network); run it alone with
   `node --test src/build.docker.test.ts`. `scripts/pre-push.test.ts` runs the hook and `check.sh` end
   to end in a throwaway clone with local remotes (most of the suite's time)
@@ -108,9 +117,10 @@ containerd image store) and `git ls-remote`.
   log line or another published format) and `.claude/skills/design-step/` (a step whose
   output is a design page: evidence for each fact, trials against Claude Code,
   decisions for the owner), `.claude/skills/image-change/` (what goes into an image, or
-  how it is built), and `.claude/skills/runtime-pin/` (changing the Claude Code
+  how it is built), `.claude/skills/instance-trial/` (trying a change in a real
+  instance), and `.claude/skills/runtime-pin/` (changing the Claude Code
   version images carry). The plan names the ones still to write, at the steps that
-  add them (1.3, 3.1, 3.3)
+  add them (3.1, 3.3)
 
 ## Branching
 
@@ -136,7 +146,8 @@ containerd image store) and `git ls-remote`.
 
 - **Workflows:** `.github/workflows/ci.yml`, on PRs and pushes to `main`: `Keelson
   checks` runs `scripts/check.sh` on Ubuntu, image build test included, after a step
-  that turns on Docker's containerd image store (a few minutes); `Tests (macOS)` runs
+  that turns on Docker's containerd image store (a few minutes), then the instance test that
+  restarts Docker; `Tests (macOS)` runs
   `npm test` (about a minute once it gets a runner)
 - **Required checks:** `Keelson checks`, by the rule in `CLAUDE.md`. GitHub doesn't
   enforce it: `main` had no ruleset or branch protection on 2026-12-10, so check it
@@ -198,6 +209,13 @@ containerd image store) and `git ls-remote`.
     rebuild that left the earlier lock file's image impossible to run
   - What runs as root after a guardrail is put in place: have it remove the guardrail.
     Finding behind it: PR #10, `image.setup` could delete the managed settings
+  - A check that guards the owner's work or data ("refuses unsaved work"): put work
+    where the check doesn't look (an ignored file, outside the directory it reads, a
+    commit no branch has), and run the command. Finding behind it: PR #14, `down` with
+    no `--discard` removed an instance holding a `.env` and files outside `/workspace`
+  - A container state nobody put there on purpose: `docker pause` each part, then run
+    every command. Finding behind it: PR #14, a paused keeper made the first
+    `up --resume` fail and the second work
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints

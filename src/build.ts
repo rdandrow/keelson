@@ -10,29 +10,7 @@ import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type P
 import type { Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, releaseChecksums, releaseManifestUrl, SIGNING_KEY } from "./runtime.ts";
 import { escapeControls, escapeText } from "./schema.ts";
-
-export interface ExecResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-export interface ExecOptions {
-  // Let the command's own progress output through to the user as it runs.
-  show?: boolean;
-  cwd?: string;
-  env?: Record<string, string>;
-}
-
-export interface Tools {
-  // Runs a program with these arguments, never through a shell. Resolves with its
-  // exit code; rejects only when the program can't be started.
-  exec(command: string, args: readonly string[], options?: ExecOptions): Promise<ExecResult>;
-  // The body of an HTTPS GET, or a rejection.
-  fetchText(url: string): Promise<string>;
-  // One line of progress for the user.
-  log(line: string): void;
-}
+import { execIn, Failure, firstLine, type Exec, type Tools } from "./tools.ts";
 
 export interface BuildOptions {
   manifest: Manifest;
@@ -54,9 +32,6 @@ export interface BuildOptions {
 }
 
 export type BuildResult = { ok: true; lock: Lock } | { ok: false; error: string };
-
-// A problem that ends the build, with a message for the user.
-class BuildError extends Error {}
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -99,7 +74,7 @@ export async function build(options: BuildOptions, given: Tools): Promise<BuildR
   try {
     return { ok: true, lock: await run(options, tools, context) };
   } catch (e) {
-    if (e instanceof BuildError) return { ok: false, error: escapeControls(e.message) };
+    if (e instanceof Failure) return { ok: false, error: escapeControls(e.message) };
     throw e;
   } finally {
     rmSync(context, { recursive: true, force: true });
@@ -108,36 +83,18 @@ export async function build(options: BuildOptions, given: Tools): Promise<BuildR
 
 async function run(options: BuildOptions, tools: Tools, context: string): Promise<Lock> {
   const { manifest, previous, platforms } = options;
-  if (platforms.length === 0) throw new BuildError("no platform to build");
-  if (manifest.agent.mcp.length > 0) {
-    // Fail closed: an image missing an integration the manifest asks for isn't the
-    // image the project described.
-    throw new BuildError(
-      `agent.mcp lists ${manifest.agent.mcp.map((n) => escapeText(n)).join(", ")}, and Keelson's integrations catalog is empty until plan step 3.3. Remove it to build`,
-    );
-  }
+  if (platforms.length === 0) throw new Failure("no platform to build");
+  checkIntegrations(manifest);
   if (options.push && manifest.image.registry === undefined) {
-    throw new BuildError("--push needs image.registry in the manifest");
+    throw new Failure("--push needs image.registry in the manifest");
   }
-  // The registry becomes an image name, passed to Docker as an argument.
-  if (manifest.image.registry !== undefined && !/^[a-z0-9][^\s]*$/.test(manifest.image.registry)) {
-    throw new BuildError(`image.registry isn't an image name: ${escapeText(manifest.image.registry)}`);
-  }
+  checkRegistry(manifest);
   // The lock file records project.repo, and refuses one with a space in it.
   if (/\s/.test(manifest.project.repo)) {
-    throw new BuildError(`project.repo can't hold a space: ${escapeText(manifest.project.repo)}`);
+    throw new Failure(`project.repo can't hold a space: ${escapeText(manifest.project.repo)}`);
   }
   // Git and Docker run here, away from whatever repository the command was run in.
-  // A program that can't be started (it isn't installed) ends the build like any
-  // other failure, with a line and not a stack trace.
-  const exec = async (command: string, args: readonly string[], more: ExecOptions = {}) => {
-    try {
-      return await tools.exec(command, args, { cwd: context, ...more });
-    } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      throw new BuildError(`can't run ${command}: ${escapeText(why)}`);
-    }
-  };
+  const exec = execIn(tools, context);
 
   checkBase(manifest.image.base);
   await checkDocker(exec);
@@ -193,17 +150,17 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
       ]);
       const held = r.stdout.trim();
       if (r.code !== 0 || !COMMIT.test(held)) {
-        throw new BuildError(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+        throw new Failure(`the source directory isn't a Git checkout with a commit: ${escapeText(firstLine(r.stderr || r.stdout))}`);
       }
       if (commit !== undefined && held !== commit) {
-        throw new BuildError(
+        throw new Failure(
           `the checkout moved during the build: the ${first} image holds commit ${commit} and the ${platform} image holds ${held}. Build again`,
         );
       }
       commit = held;
     }
   }
-  if (commit === undefined) throw new BuildError("no platform to build");
+  if (commit === undefined) throw new Failure("no platform to build");
 
   const lock: Lock = {
     version: 0,
@@ -217,7 +174,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   };
   // Never hand back a lock the next command would refuse.
   const check = validateLock(serializeLock(lock));
-  if (!check.ok) throw new BuildError(`the build made a lock file that isn't valid: ${check.errors.join("; ")}`);
+  if (!check.ok) throw new Failure(`the build made a lock file that isn't valid: ${check.errors.join("; ")}`);
 
   // Pushed last, so nothing reaches a registry from a build that didn't finish.
   if (options.push) {
@@ -228,38 +185,48 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
       ]) {
         tools.log(`pushing ${tag}`);
         const r = await exec("docker", ["push", tag], { show: true });
-        if (r.code !== 0) throw new BuildError(`docker push ${tag} failed (exit ${r.code})`);
+        if (r.code !== 0) throw new Failure(`docker push ${tag} failed (exit ${r.code})`);
       }
     }
   }
   return lock;
 }
 
-type Exec = (command: string, args: readonly string[], more?: ExecOptions) => Promise<ExecResult>;
+// Fail closed: an instance missing an integration the manifest asks for isn't the one
+// the project described.
+export function checkIntegrations(manifest: Manifest): void {
+  if (manifest.agent.mcp.length === 0) return;
+  throw new Failure(
+    `agent.mcp lists ${manifest.agent.mcp.map((n) => escapeText(n)).join(", ")}, and Keelson's integrations catalog is empty until plan step 3.3. Remove it to go on`,
+  );
+}
 
-function firstLine(text: string): string {
-  return text.trim().split("\n")[0] ?? "";
+// The registry becomes an image name, passed to Docker as an argument.
+export function checkRegistry(manifest: Manifest): void {
+  if (manifest.image.registry !== undefined && !/^[a-z0-9][^\s]*$/.test(manifest.image.registry)) {
+    throw new Failure(`image.registry isn't an image name: ${escapeText(manifest.image.registry)}`);
+  }
 }
 
 // An image reference is passed to Docker as an argument: it can't look like an option
 // or carry a space. One that names a digest must name a whole one.
 function checkBase(image: string): void {
-  if (!/^[A-Za-z0-9][^\s]*$/.test(image)) throw new BuildError(`image.base isn't an image reference: ${escapeText(image)}`);
+  if (!/^[A-Za-z0-9][^\s]*$/.test(image)) throw new Failure(`image.base isn't an image reference: ${escapeText(image)}`);
   const at = image.indexOf("@");
   if (at !== -1 && !DIGEST.test(image.slice(at + 1))) {
-    throw new BuildError(`image.base names a digest that isn't sha256: and 64 hex digits`);
+    throw new Failure(`image.base names a digest that isn't sha256: and 64 hex digits`);
   }
 }
 
 // Docker must be running, with the containerd image store. With the older store an
 // image built here has no digest until it is pushed, and the one it then gets isn't
 // what the build reported, so the lock file would name an image nothing can run.
-async function checkDocker(exec: Exec): Promise<void> {
+export async function checkDocker(exec: Exec): Promise<void> {
   const r = await exec("docker", ["info", "--format", "{{json .DriverStatus}}"]);
-  if (r.code !== 0) throw new BuildError(`Docker isn't running: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+  if (r.code !== 0) throw new Failure(`Docker isn't running: ${escapeText(firstLine(r.stderr || r.stdout))}`);
   if (!r.stdout.includes("io.containerd.snapshotter")) {
-    throw new BuildError(
-      "Docker isn't using the containerd image store, which keelson build needs. Turn it on (Docker Desktop: Settings, General, \"Use containerd for pulling and storing images\"; Docker Engine: https://docs.docker.com/engine/storage/containerd/) and build again",
+    throw new Failure(
+      "Docker isn't using the containerd image store, which Keelson needs. Turn it on (Docker Desktop: Settings, General, \"Use containerd for pulling and storing images\"; Docker Engine: https://docs.docker.com/engine/storage/containerd/) and try again",
     );
   }
 }
@@ -275,7 +242,7 @@ async function resolveBase(options: BuildOptions, exec: Exec, tools: Tools): Pro
     return { ref: `${image}@${previous.digest}`, digest: previous.digest };
   }
   const r = await exec("docker", ["buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}"]);
-  if (r.code !== 0) throw new BuildError(`can't resolve the base image ${escapeText(image)}: ${escapeText(firstLine(r.stderr))}`);
+  if (r.code !== 0) throw new Failure(`can't resolve the base image ${escapeText(image)}: ${escapeText(firstLine(r.stderr))}`);
   let digest: unknown;
   try {
     digest = (JSON.parse(r.stdout) as { digest?: unknown }).digest;
@@ -283,7 +250,7 @@ async function resolveBase(options: BuildOptions, exec: Exec, tools: Tools): Pro
     digest = undefined;
   }
   if (typeof digest !== "string" || !DIGEST.test(digest)) {
-    throw new BuildError(`Docker gave no digest for the base image ${escapeText(image)}`);
+    throw new Failure(`Docker gave no digest for the base image ${escapeText(image)}`);
   }
   tools.log(`base ${image} at ${digest}`);
   return { ref: `${image}@${digest}`, digest };
@@ -299,16 +266,16 @@ async function resolveRuntime(options: BuildOptions, tools: Tools): Promise<Reco
     text = await tools.fetchText(releaseManifestUrl(CLAUDE_CODE_VERSION));
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    throw new BuildError(`can't download the checksum list for Claude Code ${CLAUDE_CODE_VERSION}: ${escapeText(why)}`);
+    throw new Failure(`can't download the checksum list for Claude Code ${CLAUDE_CODE_VERSION}: ${escapeText(why)}`);
   }
   const r = releaseChecksums(text, CLAUDE_CODE_VERSION);
-  if (!r.ok) throw new BuildError(`Claude Code ${CLAUDE_CODE_VERSION}: ${r.error}`);
+  if (!r.ok) throw new Failure(`Claude Code ${CLAUDE_CODE_VERSION}: ${r.error}`);
   return r.sha256;
 }
 
 // Where the app's code comes from, as build arguments, and its commit when that is
-// known before the build.
-async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
+// known before the build. A `commit` that was read already isn't asked for again.
+export async function resolveSource(options: Pick<BuildOptions, "manifest" | "sourceDir"> & { commit?: string }, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
   const { base_branch } = options.manifest.project;
   // A slash at the end means nothing in a repository's address, and Git's hosts
   // don't find "<repo>/.git".
@@ -320,7 +287,7 @@ async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): P
     // has a .git file instead, and can't be used.
     const gitDir = join(options.sourceDir, ".git");
     if (!existsSync(join(gitDir, "HEAD"))) {
-      throw new BuildError(`--source must be a Git checkout with its own .git directory: ${escapeText(options.sourceDir)}`);
+      throw new Failure(`--source must be a Git checkout with its own .git directory: ${escapeText(options.sourceDir)}`);
     }
     tools.log(`source: the commit checked out in ${escapeText(options.sourceDir)} (changes that aren't committed are left out)`);
     return {
@@ -330,12 +297,12 @@ async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): P
   // The build clones over HTTPS with no credential (plan step 1.5 adds one). A URL
   // is passed to Git and Docker as an argument, and "#" starts the commit.
   if (!/^https:\/\/[^\s#]+$/.test(repo)) {
-    throw new BuildError(
+    throw new Failure(
       `project.repo must be an https:// URL to build from (it is ${escapeText(repo)}). To build from a checkout on this machine, pass --source <directory>`,
     );
   }
   const url = repo.endsWith(".git") ? repo : `${repo}.git`;
-  const commit = await lsRemote(exec, url, `refs/heads/${base_branch}`);
+  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`));
   tools.log(`source: ${repo} at ${commit} (${base_branch})`);
   return { args: ["--build-arg", "SOURCE_KIND=git", "--build-arg", `SOURCE=${url}#${commit}`], commit };
 }
@@ -344,18 +311,26 @@ async function resolveSource(options: BuildOptions, exec: Exec, tools: Tools): P
 // nothing from it.
 async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
   const r = await exec("git", ["ls-remote", "--", url, ref], { env: { GIT_TERMINAL_PROMPT: "0" } });
-  if (r.code !== 0) throw new BuildError(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
+  if (r.code !== 0) throw new Failure(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
   const line = r.stdout.split("\n").find((l) => l.split("\t")[1] === ref);
   const commit = line?.split("\t")[0] ?? "";
-  if (!COMMIT.test(commit)) throw new BuildError(`${escapeText(url)} has no ${escapeText(ref)}`);
+  if (!COMMIT.test(commit)) throw new Failure(`${escapeText(url)} has no ${escapeText(ref)}`);
   return commit;
+}
+
+// Builds a project's image or the keeper's, and gives it the tag it keeps.
+async function buildImage(exec: Exec, context: string, platform: Platform, name: string, args: readonly string[]): Promise<string> {
+  const digest = await dockerBuild(exec, context, platform, platformTag(name, platform), args);
+  const kept = digestTag(name, platform, digest);
+  const tagged = await exec("docker", ["tag", `${name}@${digest}`, kept]);
+  if (tagged.code !== 0) throw new Failure(`can't tag ${kept}: ${escapeText(firstLine(tagged.stderr))}`);
+  return digest;
 }
 
 // Builds one image for one platform into Docker's own image store and returns its
 // digest. Provenance and SBOM attestations are off so the digest is the image's own
 // and not a list's: it is what `docker run <name>@<digest>` takes.
-async function buildImage(exec: Exec, context: string, platform: Platform, name: string, args: readonly string[]): Promise<string> {
-  const tag = platformTag(name, platform);
+export async function dockerBuild(exec: Exec, context: string, platform: Platform, tag: string, args: readonly string[]): Promise<string> {
   const metadata = join(context, `metadata-${platform.replace("/", "-")}.json`);
   rmSync(metadata, { force: true });
   const r = await exec(
@@ -366,17 +341,14 @@ async function buildImage(exec: Exec, context: string, platform: Platform, name:
     ],
     { show: true },
   );
-  if (r.code !== 0) throw new BuildError(`docker buildx build failed for ${tag} (exit ${r.code})`);
+  if (r.code !== 0) throw new Failure(`docker buildx build failed for ${tag} (exit ${r.code})`);
   let digest: unknown;
   try {
     digest = (JSON.parse(readFileSync(metadata, "utf8")) as Record<string, unknown>)["containerimage.digest"];
   } catch {
     digest = undefined;
   }
-  if (typeof digest !== "string" || !DIGEST.test(digest)) throw new BuildError(`Docker reported no digest for ${tag}`);
-  const kept = digestTag(name, platform, digest);
-  const tagged = await exec("docker", ["tag", `${name}@${digest}`, kept]);
-  if (tagged.code !== 0) throw new BuildError(`can't tag ${kept}: ${escapeText(firstLine(tagged.stderr))}`);
+  if (typeof digest !== "string" || !DIGEST.test(digest)) throw new Failure(`Docker reported no digest for ${tag}`);
   return digest;
 }
 

@@ -6,13 +6,12 @@ instances identical, and the long-running process beside each instance. This is 
 step 0.6, written on 2026-12-14. Step numbers are the plan's
 (`docs/plans/keelson-v1.md`).
 
-**Nothing here had been run when it was written.** Docker wasn't installed then, so
-every statement about Docker rests on its documentation and is marked **docs**. Step
-1.2 has since built both images and run them by digest; nothing below is changed by
-it. Step 1.3
-builds the design and tests it, and 1.11 tests it on a cloud host. **Still
-unverified** lists what those steps must show. Design choices are Keelson's own and
-carry no label.
+**Nothing here had been run when it was written.** Docker wasn't installed then, so a
+statement about Docker rests on its documentation and is marked **docs**. Step 1.2 has
+since built both images, and step 1.3 the instances: what its tests showed is marked
+**tested** (Docker 29, on Docker Desktop for the first run). 1.11 tests the design on
+a cloud host. **Still unverified** lists what later steps must show. Design choices are
+Keelson's own and carry no label.
 
 ## Summary
 
@@ -51,7 +50,8 @@ reads requests from the instance is kept small.
 
 ## The backend interface (seam 5)
 
-Everything that creates or touches an instance goes through these seven calls. An
+Everything that creates or touches an instance goes through these calls
+(`src/backend.ts`; `expose` joins them in 2.2). An
 **instance** at this level is a group: the agent's container, its keeper, the test
 environment's services (Phase 2), two private networks and their volumes, all
 carrying the same `keelson.instance` label. The Docker
@@ -66,7 +66,11 @@ machine that runs both containers (1.11 decides).
 | `destroy(id)` | Removes the group and its volumes, and reports anything it couldn't remove |
 | `exec(id, part, command, streams)` | Runs a command in one part (`agent`, `keeper` or a service), with input and output as streams. Files are copied in and out this way, as data |
 | `expose(id, port)` | Returns a URL that reaches a port of the agent's container. The agent's container is on internal networks only, so the URL leads to the keeper, which passes the connection in (see **Network**) |
-| `list(filter)` | Returns each group with its labels and each part's state |
+| `list()` | Returns each group there is anything left of, with its labels and each part's state |
+
+Step 1.3 found two more were needed. `platform()` says which kind of processor images
+run on, so `up` can pick the digest. `exec` is two calls in the code: `exec`, whose
+output Keelson reads, and `attach`, which gives a command the owner's own terminal.
 
 The `spec` carries the image digests, the labels, `limits.cpu` and `limits.memory`,
 the test environment file (as read from the base branch), and **one optional mount,
@@ -131,8 +135,8 @@ only `up` signs in. So:
 
 - A command on an instance (`attach`, `run`, `down`, unlocking a keeper) needs that
   instance's refresh token from the owner's credential store. Having it is the proof
-  of being the owner. On a machine without it, the owner signs in again for that
-  instance.
+  of being the owner. On a machine without it, or to use an instance once it has
+  expired, the owner signs in again for that instance.
 - A command on local data with no instance (`list --saved`, reviewing memory) uses
   the owner the CLI recorded at the last sign-in: a login and an ID in its own
   settings, which is no secret. That is remembered, not proven. It is enough because
@@ -170,10 +174,11 @@ and labels "are static for the lifetime of the object"
 | `keelson.instance` | The instance's ID |
 | `keelson.part` | `agent`, `keeper`, or `service:<name>` |
 | `keelson.owner`, `keelson.owner_id` | As above |
-| `keelson.project` | The manifest's `project.name` |
+| `keelson.project`, `keelson.repo` | The manifest's `project.name` and `project.repo`. A repository's address can't hold a credential (`docs/manifest.md`) |
+| `keelson.commit` | The base branch's commit the instance started from |
 | `keelson.created` | When `up` ran, in UTC |
 | `keelson.version` | The Keelson version that made it |
-| `keelson.fingerprint` | See **Identical instances** |
+| `keelson.fingerprint` | See **Identical instances**. Added by 7.4 |
 
 Labels never hold a secret: anyone who can list containers can read them.
 
@@ -188,7 +193,11 @@ or whose GitHub token has expired, is `locked`, and `list` names which.
 | Running | Running, holding credentials | `running` | |
 | Running | Running, missing a credential or holding an expired one | `locked` (GitHub, the model, or both) | Hands them back or renews them, if the owner ran the command |
 | Running | Stopped or missing | `unguarded` | Stops the agent's container at once |
-| Stopped | Either | `stopped` | Offers `up --resume` or `down` |
+| Stopped, never started or missing | Either | `stopped` | Offers `up --resume` or `down` |
+
+A keeper that Docker is restarting is given two seconds to come back before it counts
+as stopped. One that runs and doesn't answer is `locked`. The CLI stops an `unguarded`
+instance whoever owns it: that only closes something, and costs no work.
 
 An instance that has been torn down no longer exists in the backend. Its saved work
 is in the state store, and `list --saved` reads it from there.
@@ -236,10 +245,18 @@ because no single process sees every instance (6.2).
 
 ### Network
 
-The instance has two networks, both internal. The agent's container and the keeper
-share the first. The agent's container and the test environment's services share the
-second. The keeper also joins an ordinary network, and it is the only part that
-does. **Docs:** on an internal network
+The instance has two private networks, both internal. The agent's container and the
+keeper share the first. The agent's container and the test environment's services share
+the second. The keeper also joins a third, ordinary network, and it is the only part that
+does. That one is the instance's own too, and not Docker's default network, where every
+other container on the machine could reach the keeper. The broker listens only on the
+first network's address. **Tested** (1.3): from the agent's container the keeper answers,
+and an outside host, another instance's keeper and the keeper's outside address don't.
+The cost is three networks for each instance. Docker's default address ranges ran out
+after 29 here, so a machine holds about nine instances; after that `up` fails with
+Docker's "all predefined address pools have been fully subnetted" and removes what it
+made. Docker's `default-address-pools` setting raises the number. **Docs:** on an
+internal network
 containers "may communicate between each other, but not with any other network, as no
 default route is configured and firewall rules are set up to drop all traffic to or
 from other networks"
@@ -280,14 +297,39 @@ front of it.
 
 ### Starting, and handing over credentials
 
+0. `up` checks the lock file against the manifest and this machine's platform, so
+   nobody signs in for an instance that can't be made.
 1. `up` runs the GitHub sign-in, checks that the token reaches the project's
    repository and no other (`docs/credentials.md`), and learns the owner. If the
-   check fails or can't be made, `up` stops here, before `create`.
+   check fails or can't be made, `up` stops here, before `create`. Then it settles
+   the image (**The image an instance starts from**).
 2. `create` makes the group. `start` starts the keeper.
 3. The CLI sends the keeper its credentials over `exec`'s input stream. They are
    never in an environment variable, a label, an image or a file: `docker inspect`
    shows the first three to anyone with access to Docker.
-4. The keeper reports unlocked, and the services and the agent's container start.
+4. The keeper reports unlocked, and the services and the agent's container start. `up`
+   then creates the work branch, `keelson/<instance>`, in the agent's container.
+
+A failure or an interrupt at any point removes the group and the instance's own image.
+A second interrupt ends `up` at once, and `keelson down` removes what is left.
+
+### The image an instance starts from
+
+The lock file's image holds the commit it was built at, and the base branch moves on.
+When the two differ, `up` builds a thin image on top of the locked one
+(`docker/refresh.Dockerfile`, plan D25): it checks out the base branch's commit, runs
+`image.setup` again only if a file in `image.setup_inputs` changed or setup had changed
+a tracked file, and then puts the guardrails back from the locked image, because setup
+runs as root. The tools that do that are in the locked image too
+(`/opt/keelson/busybox`), so `up` needs no other image. It is a build and not a step in the instance because the agent's container
+has no route out, and nothing setup leaves running can outlive a build. The image
+belongs to the instance: it carries the group's labels, and `destroy` removes it.
+
+Its digest differs from one machine to the next. Two instances are still identical by
+the rule below: the lock file and the base branch's commit decide what is in it.
+
+`up` also refuses a locked image whose setup commands or managed settings aren't the
+ones the manifest gives, which is what a manifest edited after the build looks like.
 
 ### After a crash, a restart or a sleep
 
@@ -300,9 +342,10 @@ keeper's other state is in the store or on its volume:
 
 | Event | What happens |
 |---|---|
-| The keeper crashes | The backend restarts it, because it exited with an error (**docs:** the `on-failure` policy; see below). It comes back `locked` |
-| Docker restarts | **Docs:** "By default, when the Docker daemon terminates, it shuts down running containers" ([live restore](https://docs.docker.com/engine/daemon/live-restore/)), and `on-failure` doesn't start them again. The instance is `stopped`, with its volumes intact, and the owner runs `up --resume` (1.4, 1.8). Nothing starts without the owner |
-| The laptop sleeps | Both containers freeze together. On waking, the idle timer compares clock times, so an idle timeout that passed during sleep fires at once. The heartbeat counts with a clock that doesn't advance while frozen, so waking isn't taken for a dead keeper. A token that expired meanwhile leaves the instance `locked`. **Unverified:** Docker Desktop's documentation doesn't describe sleep and wake |
+| The keeper crashes | The backend restarts it, because it exited with an error (**tested**; the `on-failure` policy, see below). It comes back `locked` |
+| Someone runs `docker kill` on the keeper | Docker takes it for a deliberate stop and doesn't restart it (**tested**). The instance is `unguarded`, and the next command stops it |
+| Docker restarts | **Tested** on Docker Desktop, with `docker desktop restart`; CI repeats it on Linux. **Docs:** "By default, when the Docker daemon terminates, it shuts down running containers" ([live restore](https://docs.docker.com/engine/daemon/live-restore/)), and `on-failure` doesn't start them again. The instance is `stopped`, with its volumes intact, and the owner runs `up --resume` (1.4, 1.8). Nothing starts without the owner |
+| The laptop sleeps | Both containers freeze together. On waking, the idle timer compares clock times, so an idle timeout that passed during sleep fires at once. The heartbeat counts with a clock that doesn't advance while frozen, so waking isn't taken for a dead keeper. A token that expired meanwhile leaves the instance `locked`. **Tested** by hand (1.3; Docker Desktop, Docker 29.10.2, macOS on arm64, lid closed for 6 minutes 40 seconds on mains power, with two of macOS's own 45-second background wakes in between): both containers were still `running`, with no restart and the start times they had before, `list` said `running` and not `locked`, so the keeper kept its memory, and the agent's container still reached the broker. Docker Desktop's documentation doesn't describe sleep and wake, and a long sleep on battery wasn't tried |
 | The owner's machine is off, cloud backend | The instance keeps running until its GitHub token expires (`docs/credentials.md`), then it is `locked` (GitHub) |
 
 **The restart policy is `on-failure` for the keeper and none for the agent's
@@ -374,19 +417,16 @@ The plan's steps now say these.
 
 | What | Tested in |
 |---|---|
-| Labels and their filter survive a Docker restart, and `list` is right afterwards | 1.3 |
-| `on-failure` restarts a crashed keeper, leaves a part that exited with success stopped, and starts nothing after a Docker restart | 1.3 |
 | A port published on the keeper reaches the agent's container's preview port, on Linux and on Docker Desktop | 2.2 |
 | The backend can start a Compose file's services on a second internal network as parts of the group | 2.1 |
 | The heartbeat isn't tripped by a laptop waking | 3.7 |
-| What Docker Desktop does to running containers across sleep and wake | 1.3 |
+| What Docker Desktop does to running containers across a long sleep on battery, where macOS goes into standby (a short one on mains power froze and thawed both: 1.3) | 3.7, with the heartbeat's test |
 | The local store's directory mounts into the keeper on Docker Desktop | 1.6 |
 | Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
 | Each internal network's gateway address reaches no host service, from the agent's container and from a service, on Linux and on Docker Desktop | 3.4 |
-| Killing the keeper from outside still counts as a failure that `on-failure` restarts; if not, the tests crash it from inside | 1.3 |
 | One machine can host the group on AWS, and the interface needs no eighth call | 1.11 |
 
 None of these blocks Phase 1: each is the first test of the step that builds the
-part. If the restart or sleep behavior differs from the docs, the keeper's design
-doesn't change, because it already assumes it can lose its memory at any time.
+part. If a long sleep behaves differently from the short one tested, the keeper's design doesn't
+change, because it already assumes it can lose its memory at any time.

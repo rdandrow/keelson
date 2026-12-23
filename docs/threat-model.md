@@ -108,7 +108,7 @@ a gap.
 | A changed image, plugin or runtime version reaches instances unreviewed, or Claude Code updates itself | 1.2 lock file, pinned version with updates off, 7.2 images pulled by digest |
 | The Claude Code binary or its checksum list is changed where it is downloaded from | 1.2 the build checks the list's signature against a key fingerprint held in Keelson, refusing a revoked or expired key, and the binary against the list and the lock file |
 | The managed settings file can't be read, and Claude Code runs without it (its default) | 1.2 the image states the directory's mode, and a test starts a session as an ordinary user; 3.2 the agent's user can't bring it about, and a session doesn't start without it |
-| `image.setup`, or an install script of a dependency it installs, changes the settings, plugins or Claude Code binary while the image is built: it runs as root | 1.2 the guardrails are copied in after setup, over a directory cleaned with the build's own tools, and a test's setup tries to change them. Root can still change the rest of the image (Git, the shell, system libraries), so 3.2 the supervisor compares the settings and the binary with what the build put in before a session, and 3.3 the broker enforces regardless |
+| `image.setup`, or an install script of a dependency it installs, changes the settings, plugins or Claude Code binary while the image is built: it runs as root | 1.2 the guardrails are copied in after setup, over a directory cleaned with the build's own tools, and a test's setup tries to change them. 1.3 when `up` runs setup again, they are put back from the locked image, with the same test. Root can still change the rest of the image (Git, the shell, system libraries), so 3.2 the supervisor compares the settings and the binary with what the build put in before a session, and 3.3 the broker enforces regardless |
 | Usage or cost reported from inside the instance is wrong, so a budget never trips | 3.7 the broker counts usage on the responses it forwards; 1.6 marks each figure's source |
 
 ### Isolation between instances, users and the host
@@ -145,9 +145,14 @@ stands in for them until then:
   the run gets a named list of tools (1.4).
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the
   instance's own scoped access allows.
-- **The network is open.** Until 3.4 an instance can reach any host. Phase 1 and 2
-  instances are for the sample project and for people watching the session. Don't
-  point one at a repo with secrets in it.
+- **The network is closed, not filtered.** The agent's container has no route out
+  except to its keeper, which offers nothing until 1.5 (tested in 1.3), so an instance
+  can't install a package before 3.4's proxy. What stays open until 3.4 is the host: a
+  service listening there can be reached through a network's gateway address. Phase 1
+  and 2 instances are for the sample project and for people watching the session.
+  Don't point one at a repo with secrets in it.
+- **`image.setup` at `up` has a network**, as at the build (plan D25). It runs before
+  any agent does, from the base branch.
 
 ## Known residual risks
 

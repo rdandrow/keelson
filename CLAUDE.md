@@ -23,7 +23,7 @@ current source of work.
   delivers each defence.
 - `docs/architecture.md`: the backend and state store interfaces, where identity
   comes from, and the keeper (the container beside each instance that holds the
-  broker, proxy and log writer). Only the image builds have been run so far.
+  broker, proxy and log writer).
 - `docs/credentials.md`: how each credential is issued, limited, kept and ended, the
   named GitHub actions the broker offers, and what was tested against a local broker.
 - `docs/runtime-claude-code.md`: what Claude Code was checked to do (hooks, settings,
@@ -34,12 +34,24 @@ current source of work.
   no `enum`, `namespace` or parameter properties (`erasableSyntaxOnly` enforces it).
   Tests sit next to the code as `*.test.ts` and use `node:test`.
 - `docker/`: the two Dockerfiles `keelson build` runs (a project's image, and the
-  keeper's) and the script that downloads Claude Code and checks it against its
+  keeper's), the one `keelson up` runs when the base branch has moved
+  (`refresh.Dockerfile`, `refresh.sh`, `restore.sh`), and the script that downloads Claude Code and checks it against its
   signed checksum list. They are fixed files: what a manifest supplies reaches a build
   as arguments and as files `src/image.ts` writes, never as Dockerfile text. Their
   base images are pinned by digest, which Dependabot bumps.
 - `src/runtime.ts`: the one Claude Code version images carry. Changing it means
   re-running the trials in `docs/runtime-claude-code.md` (a test ties the two).
+- `src/lifecycle.ts`: what `up`, `list`, `attach` and `down` do, over the backend interface
+  (`src/backend.ts`), whose Docker implementation is `src/docker-backend.ts`.
+  `src/keeper.ts` runs in the keeper's container, `src/rules.ts` reads a base branch's
+  manifest and lock file, and `src/refresh.ts` settles which image an instance starts
+  from. Signing in is behind `src/identity.ts`; until step 1.5 builds it, the command
+  refuses `up`.
+- `scripts/dev-keelson.ts`: the command with a stand-in for the sign-in, for trying an
+  instance by hand (the `instance-trial` skill). Nothing in `src/cli.ts` may turn that on.
+- `src/lifecycle.docker.test.ts`: runs instances of the sample on a real Docker, under the
+  same conditions as the next file. Its restart test stops everything Docker runs, so it
+  runs only where `KEELSON_RESTART_DOCKER` gives the command: a step of its own in CI.
 - `src/build.docker.test.ts`: builds the sample's image with a real Docker and looks
   inside it. The checks the hook's tests start in throwaway clones skip it. It is skipped where Docker isn't running, except on CI's Linux runner,
   where that fails it. It needs a network and takes a minute or two.
@@ -53,8 +65,9 @@ current source of work.
   a PR or run a workflow, and allows `scripts/check.sh` and `npm test` without asking.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
   to a published format, `design-step` a step whose output is a design page,
-  `image-change` a change to what goes into an image or how it is built, and
-  `runtime-pin` a change of the Claude Code version. The plan names the next ones at
+  `image-change` a change to what goes into an image or how it is built,
+  `instance-trial` a trial against a real instance, and `runtime-pin` a change of the
+  Claude Code version. The plan names the next ones at
   the steps that add them.
 - `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the
@@ -135,7 +148,7 @@ tracking refs can't tell it what's new:
 2. **Check it against the tool.** Every command, flag, API or library behavior the
    branch relies on is confirmed against the tool's `--help`, official docs or
    source. Mark anything you couldn't confirm as "unverified" in the code or docs.
-3. **Trial a behavior change** against a real instance (once Phase 1 exists), and
+3. **Trial a behavior change** against a real instance (the `instance-trial` skill), and
    record what it actually did.
 4. `/code-review` on `origin/main...HEAD`, after a `git fetch` (a stale local `main`
    makes the review read another PR's changes): `high` for code, scripts, CI or policy changes;

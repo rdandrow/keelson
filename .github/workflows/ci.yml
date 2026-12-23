@@ -72,6 +72,13 @@ jobs:
         # author's machine and in the pre-push hook.
         run: scripts/check.sh
 
+      # After the checks, and alone: it restarts Docker, which would stop the images
+      # they build. The images it needs are in the build cache by now.
+      - name: An instance through a restart of Docker
+        env:
+          KEELSON_RESTART_DOCKER: sudo systemctl restart docker
+        run: node --test --test-name-pattern="after Docker restarts" src/lifecycle.docker.test.ts
+
   # The repo's scripts and hook run mostly on macOS (bash 3.2, BSD tools), and until
   # this job only the maintainer's own machine ran the tests there. Not a required
   # check: it runs the tests only, and a runner image change shouldn't block a merge.

@@ -6,8 +6,10 @@ finished project.**
 *A keelson is the beam fastened along a ship's keel to stiffen the hull. Keelson is
 the structure underneath your agents.* Pronounced "KEL-sun".
 
-> Status: **early building**. No instances run yet, but `keelson build` makes a
-> project's image and its lock file. What else exists so far: the
+> Status: **early building**. `keelson build` makes a project's image and its lock file,
+> and `up`, `list`, `attach` and `down` run instances of it on Docker, but only for
+> people working on Keelson: signing in, and with it any access to a model or GitHub,
+> comes next (plan step 1.5). What else exists so far: the
 > [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a record
 > of [what Claude Code was checked to do](docs/runtime-claude-code.md), the
 > [architecture](docs/architecture.md) and [credential design](docs/credentials.md), the
@@ -79,7 +81,7 @@ for type checking; Node's built-in test runner; Bash and ShellCheck for repo scr
 GitHub Actions for CI. Instances will run Claude Code on Docker first, then on AWS
 running the same image (see the plan).
 
-There are no instances to run yet. A quickstart arrives with Phase 1, built
+Instances can't sign in to anything yet. A quickstart arrives at the end of Phase 1, built
 around the [sample project](examples/sample/) (plan steps 1.1 and 1.10). To work on Keelson itself:
 
 ```sh
@@ -88,6 +90,7 @@ scripts/install-hooks.sh   # the pre-push hook: private-name scan, then the chec
 scripts/check.sh           # everything CI runs, plus the private-name scan
 npm run -s keelson -- validate <manifest>   # check a keelson.yaml against the spec
 npm run -s keelson -- build <manifest>      # build its image and write keelson.lock
+node scripts/dev-keelson.ts up <manifest>   # an instance, with a stand-in for the sign-in
 ```
 
 You need Node 26, git, ShellCheck and actionlint, and Docker (with the containerd

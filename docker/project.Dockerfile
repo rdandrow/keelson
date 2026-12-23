@@ -87,6 +87,9 @@ COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-set
 # The setup commands stay in the image so `up` can run them again when one of
 # image.setup_inputs changed (plan step 1.3).
 COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh
+# So do tools setup can't have replaced, for putting all of this back after it
+# (refresh.Dockerfile). Kept here so that `up` needs no other image.
+COPY --from=tools --chown=0:0 --chmod=0755 /bin/busybox /opt/keelson/busybox
 # A claude left earlier on the PATH would run in place of the one checked above.
 RUN --mount=type=bind,from=tools,source=/bin/busybox,target=/busybox \
 	["/busybox", "sh", "-euc", "c=$(command -v claude); if [ \"$c\" != /usr/local/bin/claude ]; then echo \"keelson: claude on the image's PATH is $c, not the one the build checked\" >&2; exit 1; fi"]

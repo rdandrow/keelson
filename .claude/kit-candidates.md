@@ -74,3 +74,58 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
 - KC-34 [covered kit#83] 2026-12-15 (kit-testing:review-tests): Nested whole-check tests need the skip variable from the start: review-tests quick checklist
 - KC-35 [covered kit#86] 2026-12-16 (kit-dev:audit-pr): audit-pr lenses.md: code that records what it built
 - KC-36 [covered kit#83] 2026-12-16 (kit-testing:review-tests): Put an accepted case right before a refusal: review-tests quick checklist
+- KC-37 [open] 2026-12-22 (kit-dev:run-locally): Don't pipe a test run that creates
+  things (containers, databases, servers) into `head`: when `head` has its lines it
+  ends, the run is killed part-way, and its cleanup never happens. Write the output to a
+  file and read that. And a test file that cleans up by label or name should clear an
+  earlier run's leftovers before it starts, not only after. Evidence: here a run cut off
+  this way left an instance, and the next run's four "nothing is left" checks failed on
+  it; a fifth test passed on it by mistake.
+- KC-38 [open] 2026-12-22 (kit-dev:work-step, checking-tools.md): To test what restarts
+  a crashed container, crash the process from inside. Docker treats `docker kill` and
+  `docker stop` as deliberate, so a restart policy doesn't act, and a test that uses them
+  shows the policy "not working". With `--init` the process isn't the first one, so
+  `kill -9` from inside reaches it. Evidence: tried here on Docker 29.10: `docker kill`
+  left the container exited, and a kill from inside restarted it within two seconds.
+- KC-39 [open] 2026-12-22 (kit-dev:work-step, container-image.md): A build that starts
+  `FROM` an image that is only on this machine finds it as `<name>:<tag>@<digest>` and
+  not as `<name>@<digest>`, which goes to the registry and fails, although `docker run`
+  takes both. The digest is still enforced in the first form. Evidence: tried here on
+  Docker 29.10 with the containerd image store.
+- KC-40 [open] 2026-12-22 (kit-dev:run-locally): Restarting a shared service (Docker,
+  a database server) stops other projects' work. `docker ps` being empty doesn't show
+  that nothing is running: an image build isn't listed there. Ask the user about builds
+  too before a restart. Evidence: here Docker Desktop was restarted for a test, with the
+  user's OK and an empty `docker ps`, and the image list then showed that another
+  project had been building images the same hour.
+- KC-41 [open] 2026-12-22 (kit-dev:run-locally): A scratch script named after a standard
+  module (`pty.py`, `json.py`) is imported in its place, by itself first of all. Add it to
+  **Shell traps**, with the use that led there: a command that needs a terminal can be
+  tried from a tool call under Python's `pty.fork()`. Evidence: a trial here failed
+  twice with "module 'pty' has no attribute 'fork'" before it ran anything.
+- KC-42 [open] 2026-12-22 (kit-testing:review-tests): When code checks a value with one
+  lookup and uses it with another, test a spelling the two read differently. Evidence:
+  here a path from a config file was checked with `git cat-file -e <commit>:<path>`,
+  which resolves `./package.json`, and compared with a literal pathspec, which matches
+  nothing for it, so a changed file read as unchanged. The tests only had plain paths;
+  documenting the field found it.
+- KC-43 [open] 2026-12-22 (new: kit-dev:instance-trial): A procedure for trying a change
+  in the real thing a program creates (containers, networks, cloud resources): bring one
+  up from a sample, try each refusal beside an accepted case, look from inside as the
+  least trusted part, then list every kind of object by label and find none left. Local
+  skill: `.claude/skills/instance-trial/`. Evidence: plan step 1.3 here; the stand-in
+  tests all passed before the first real run, and what Docker does on a kill, a restart
+  and a local `FROM` was learned only from real ones.
+- KC-44 [open] 2026-12-22 (kit-dev:work-step): A finding that says "the docs promise X and
+  the code doesn't do it" has two fixes: build X, or move the promise to the step that
+  has what X needs. Check which before building it. Evidence: here a review asked for
+  leftover sign-ins to be deleted, as a design page said; the fix built in answer drew
+  two of the next round's five findings, one of them deleting live instances' sign-ins,
+  because the store that could tell them apart is a later step's.
+- KC-45 [open] 2026-12-22 (kit-testing:review-tests, mutation.md): Read why a mutation
+  was killed, and why it survived, when the test needs anything outside the repo. A test
+  that can't reach a registry fails, which reads as killed, or skips itself, which reads
+  as survived; neither says anything about the mutation. `mutate.sh` could report a run
+  whose tests were all skipped as its own result. Evidence: here one Docker mutation was
+  "killed" by Docker Hub's rate limit, and three "survived" because the test skipped;
+  with the base image pinned to a local digest, all of them failed on their assertions.
