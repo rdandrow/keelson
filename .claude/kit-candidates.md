@@ -122,3 +122,10 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   leftover sign-ins to be deleted, as a design page said; the fix built in answer drew
   two of the next round's five findings, one of them deleting live instances' sign-ins,
   because the store that could tell them apart is a later step's.
+- KC-45 [open] 2026-12-22 (kit-testing:review-tests, mutation.md): Read why a mutation
+  was killed, and why it survived, when the test needs anything outside the repo. A test
+  that can't reach a registry fails, which reads as killed, or skips itself, which reads
+  as survived; neither says anything about the mutation. `mutate.sh` could report a run
+  whose tests were all skipped as its own result. Evidence: here one Docker mutation was
+  "killed" by Docker Hub's rate limit, and three "survived" because the test skipped;
+  with the base image pinned to a local digest, all of them failed on their assertions.
