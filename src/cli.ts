@@ -6,10 +6,11 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, parsePlatform, type Tools } from "./build.ts";
+import { build, parsePlatform } from "./build.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
+import type { Tools } from "./tools.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {
