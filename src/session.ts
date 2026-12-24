@@ -217,10 +217,11 @@ export async function savedContext(labels: Labels, store: StateStore): Promise<n
   }
 }
 
-// Copies the instance's conversations to the owner's store. They come out as names and
-// contents, two lines for each file: an archive would have to be unpacked, and the agent
-// chooses what is in it. A name that isn't plain, or a link, is left behind. So is
-// Claude Code's own memory, which is reviewed before it is kept (plan step 4.2).
+// Copies the instance's conversations to the owner's store, each as one object named by
+// its ID: its file and those in the directory beside it, by name. The agent can make any
+// file there, so no name of its choosing becomes a key, and no archive it could shape is
+// unpacked. Links are left behind, and so is all else that isn't a conversation
+// `openSession` could open, such as Claude Code's own memory (plan step 4.2).
 //
 // A conversation that is no longer in the instance stays saved: Claude Code deletes old
 // ones itself, and the owner's are theirs to delete (plan D30).
@@ -228,20 +229,28 @@ export async function saveSessions(labels: Labels, backend: Backend, store: Stat
   const r = await backend.exec(labels.instance, "agent", script(
     "save",
     `
-[ -d "$history" ] || exit 0
-cd "$history" || exit 1
-files() { $b find . -type f ! -path './*/memory/*'; }
-size=$(files | while IFS= read -r f; do $b stat -c %s "$f"; done | $b awk '{ n += $1 } END { printf "%.0f", n }')
+[ -d "$here" ] || exit 0
+cd "$here" || exit 1
+ids() {
+	for f in *.jsonl; do
+		id=\${f%.jsonl}
+		case $id in *[!0-9a-f-]*) continue ;; esac
+		[ \${#id} = 36 ] && [ -f "$f" ] && [ ! -L "$f" ] && echo "$id"
+	done
+}
+# Runs a command on a conversation's files. Their names are handed over whole, since one
+# may hold a line break. Most have no directory, which find calls an error.
+each() { id=$1; shift; $b find "./$id.jsonl" "./$id" -type f -exec "$@" {} + 2>/dev/null; true; }
+size=$(for id in $(ids); do each "$id" $b stat -c %s; done | $b awk '{ n += $1 } END { printf "%.0f", n }')
 [ "$size" -le "$1" ] || exit ${TOO_LARGE}
-files | while IFS= read -r f; do
-	# A name with a line break arrives as two lines, and the second can be any path.
-	case $f in ./*) ;; *) continue ;; esac
-	case $f in *[!A-Za-z0-9._/-]*) continue ;; esac
-	[ -f "$f" ] || continue
-	printf '%s\\n' "$f"
-	# With its "./": the checkout's own directory starts with "-".
-	$b base64 -w 0 "$f" || exit 1
-	echo
+for id in $(ids); do
+	echo "$id"
+	# A file that can't be read whole leaves a line that isn't base64.
+	each "$id" $b sh -c 'for f; do
+		printf "%s" "$f" | $0 base64 -w 0; printf " "
+		$0 base64 -w 0 "$f" || printf "!"
+		echo
+	done' $b
 done
 `,
     String(MOST_BYTES),
@@ -250,23 +259,27 @@ done
     throw new Failure(`the conversations in ${labels.instance} are over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete some in it (keelson attach --shell ${labels.instance}, then ~/.claude/projects)`);
   }
   if (r.code !== 0) throw new Failure(`can't read the conversations in ${labels.instance}: ${escapeText(firstLine(r.stderr))}`);
-  const prefix = `${sessionPrefix(labels)}${HISTORY}`;
-  const lines = r.stdout.split("\n");
-  const found: [string, string][] = [];
-  for (let i = 0; i + 1 < lines.length; i += 2) {
-    const name = lines[i] as string;
-    if (!name.startsWith("./")) throw new Failure(`the conversations in ${labels.instance} came out garbled, so none were saved`);
-    const key = prefix + name.slice(2);
-    if (validKey(key)) found.push([key, lines[i + 1] as string]);
+  const found = new Map<string, Record<string, string>>();
+  let id = "";
+  for (const line of r.stdout.split("\n").filter(Boolean)) {
+    if (CONVERSATION.test(line)) {
+      found.set((id = line), {});
+      continue;
+    }
+    const [, name, data] = /^([A-Za-z0-9+/]+=*) ([A-Za-z0-9+/]*=*)$/.exec(line) ?? [];
+    const files = found.get(id);
+    if (name === undefined || data === undefined || files === undefined) throw new Failure(`the conversations in ${labels.instance} couldn't be read whole, so none were saved`);
+    const path = Buffer.from(name, "base64").toString("utf8").slice(2);
+    if (ownFile(id, path)) files[path] = data;
   }
-  const saved = await store.list(prefix);
-  for (const [key, data] of found) {
-    // A name can have become a directory since the last save, or a directory a name.
-    if (saved.some((old) => old.startsWith(`${key}/`))) await store.delete(`${key}/`);
-    for (const old of saved) if (key.startsWith(`${old}/`)) await store.delete(old);
-    await store.put(key, Buffer.from(data, "base64"));
+  for (const [name, files] of found) {
+    // One deleted since it was listed.
+    if (files[`${name}.jsonl`] !== undefined) await store.put(`${sessionPrefix(labels)}${HISTORY}${name}.json`, Buffer.from(`${JSON.stringify(files)}\n`));
   }
 }
+
+const CONVERSATION = /^[0-9a-f-]{36}$/;
+const ownFile = (id: string, path: string) => validKey(path) && (path === `${id}.jsonl` || path.startsWith(`${id}/`));
 
 // Puts one instance's saved conversations into another, where `openSession` finds the
 // latest. The new instance has no file of the agent's yet, so a path can't lead through
@@ -274,11 +287,16 @@ done
 export async function restoreSessions(from: Labels, to: string, backend: Backend, store: StateStore): Promise<void> {
   const prefix = `${sessionPrefix(from)}${HISTORY}`;
   for (const key of await store.list(prefix)) {
-    const bytes = (await store.get(key)) ?? Buffer.alloc(0);
-    // Its own last time, or every file would be from now and none the latest.
-    const command = script("restore", `f=$history/$1\n$b mkdir -p "$($b dirname "$f")" && $b base64 -d > "$f" && $b touch -d "@$2" "$f"\n`, key.slice(prefix.length), String(lastTime(bytes)));
-    const r = await backend.exec(to, "agent", command, bytes.toString("base64"));
-    if (r.code !== 0) throw new Failure(`can't put the conversations back in ${to}: ${escapeText(firstLine(r.stderr))}`);
+    const id = key.slice(prefix.length).replace(/\.json$/, "");
+    const files = JSON.parse(String(await store.get(key))) as Record<string, string>;
+    // Its own last time, or every one would be from now and none the latest.
+    const time = String(lastTime(Buffer.from(files[`${id}.jsonl`] ?? "", "base64")));
+    for (const [path, data] of Object.entries(files)) {
+      if (!ownFile(id, path)) throw new Failure(`${escapeText(key)} in the state store holds a file that isn't its own: ${escapeText(path)}`);
+      const command = script("restore", `f=$here/$1\n$b mkdir -p "$($b dirname "$f")" && $b base64 -d > "$f" && $b touch -d "@$2" "$f"\n`, path, time);
+      const r = await backend.exec(to, "agent", command, data);
+      if (r.code !== 0) throw new Failure(`can't put the conversations back in ${to}: ${escapeText(firstLine(r.stderr))}`);
+    }
   }
 }
 

@@ -4,7 +4,7 @@
 // second (plan step 7.2). `append` joins it with the event log (1.6).
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { escapeText } from "./schema.ts";
 import { Failure, message } from "./tools.ts";
 
@@ -40,6 +40,15 @@ export function localStorePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(base !== undefined && isAbsolute(base) ? base : join(homedir(), ".local", "state"), "keelson");
 }
 
+function running(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch (e) {
+    // Someone else's process can't be signalled, and is there.
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 // What it holds is as sensitive as everything the agent read, so only the owner's
 // account on this machine can open it.
 export function localStore(directory: string): StateStore {
@@ -62,6 +71,11 @@ export function localStore(directory: string): StateStore {
         chmodSync(root, 0o700);
         // A key can't hold "~", so this is never another object.
         const partial = `${path}~${process.pid}`;
+        // What a killed command left half written goes, unless its process still runs.
+        for (const name of readdirSync(dirname(path))) {
+          const [own, pid] = name.split("~");
+          if (own === basename(path) && pid !== undefined && !running(Number(pid))) rmSync(join(dirname(path), name), { force: true });
+        }
         try {
           writeFileSync(partial, bytes, { mode: 0o600 });
           renameSync(partial, path);
@@ -102,7 +116,7 @@ export function localStore(directory: string): StateStore {
       // By directory, so what a killed command left half written goes too.
       const recursive = keyOrPrefix.endsWith("/");
       const path = join(root, check(recursive ? keyOrPrefix.slice(0, -1) : keyOrPrefix));
-      attempt("delete", keyOrPrefix, () => rmSync(path, { force: true, recursive }));
+      attempt("delete", keyOrPrefix, () => rmSync(path, { force: true, recursive, maxRetries: 3 }));
     },
   };
 }

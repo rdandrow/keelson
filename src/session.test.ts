@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Backend, Labels } from "./backend.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
-import { parseContext, readOutcome, runLimits, runTask, savedContext, saveContext, saveSessions } from "./session.ts";
+import { parseContext, readOutcome, restoreSessions, runLimits, runTask, savedContext, saveContext, saveSessions } from "./session.ts";
 import { Failure } from "./tools.ts";
 
 const LABELS: Labels = {
@@ -62,35 +62,40 @@ test("a recorded context that can't be read is no figure", async () => {
   }
 });
 
-test("only files with plain names are saved, under this instance's own key", async () => {
+const [A, B] = ["0a11c1de-0000-4000-8000-000000000001", "0a11c1de-0000-4000-8000-000000000002"] as const;
+const b64 = (text: string) => Buffer.from(text).toString("base64");
+const file = (name: string, text: string) => `${b64(`./${name}`)} ${b64(text)}\n`;
+const HISTORY = "7/sample/sessions/sample-1/history/";
+
+test("each conversation is saved as one object that holds only its own files", async () => {
   const objects = new Map<string, Buffer>();
-  const b64 = (text: string) => Buffer.from(text).toString("base64");
-  const stdout = [["-workspace/a.jsonl", "one"], ["../../sample-2/history/x", "out"], ["/etc/x", "out"], ["a b", "out"], ["", "out"], ["-workspace/a/sub.jsonl", ""], ["-workspace/z.jsonl", "last"]]
-    .map(([name, text]) => `./${name}\n${b64(text as string)}\n`).join("");
-  const backend = { exec: async () => reply(0, stdout) } as unknown as Backend;
-  await saveSessions(LABELS, backend, memoryStore(objects));
-  assert.deepEqual([...objects].map(([k, v]) => [k, String(v)]), [
-    ["7/sample/sessions/sample-1/history/-workspace/a.jsonl", "one"],
-    ["7/sample/sessions/sample-1/history/-workspace/a/sub.jsonl", ""],
-    ["7/sample/sessions/sample-1/history/-workspace/z.jsonl", "last"],
+  const others = [`${B}.jsonl`, `${A}.txt`, `${A}/../../x`, "/etc/x", `${A}/a b`, `${A}/a\nb`, ""].map((name) => file(name, "out")).join("");
+  const stdout = `${A}\n${file(`${A}.jsonl`, "one")}${file(`${A}/tool-results/r.txt`, "")}${others}${B}\n${file(`${B}.jsonl`, "two")}`;
+  await saveSessions(LABELS, { exec: async () => reply(0, stdout) } as unknown as Backend, memoryStore(objects));
+  assert.deepEqual([...objects].map(([key, bytes]) => [key, JSON.parse(String(bytes))]), [
+    [`${HISTORY}${A}.json`, { [`${A}.jsonl`]: b64("one"), [`${A}/tool-results/r.txt`]: "" }],
+    [`${HISTORY}${B}.json`, { [`${B}.jsonl`]: b64("two") }],
   ]);
 });
 
-test("a save adds to the last one, and one that is empty, garbled or too large changes nothing", async () => {
-  const P = "7/sample/sessions/sample-1/history/";
-  const objects = new Map(["old", "file", "dir/x", "dir2"].map((name) => [P + name, Buffer.from("x")]));
-  const store = memoryStore(objects);
-  // As a file system does, unlike a Map: one name can't be a file and a directory.
-  const { put } = store;
-  store.put = async (key, bytes) => {
-    for (const other of objects.keys()) assert.ok(!other.startsWith(`${key}/`) && !key.startsWith(`${other}/`), `${key} beside ${other}`);
-    return put(key, bytes);
-  };
-  const save = (r: ReturnType<typeof reply>) => saveSessions(LABELS, { exec: async () => r } as unknown as Backend, store);
+test("a save adds to the last one, and one that is empty, unreadable or too large changes nothing", async () => {
+  const objects = new Map([[`${HISTORY}${A}.json`, Buffer.from("old")]]);
+  const save = (r: ReturnType<typeof reply>) => saveSessions(LABELS, { exec: async () => r } as unknown as Backend, memoryStore(objects));
   await save(reply(0));
-  await assert.rejects(save(reply(0, "./a\neA==\neA==\n./b\n")), /garbled/);
+  const whole = `${B}\n${file(`${B}.jsonl`, "x")}`;
+  for (const broken of [`${b64("./x")} !`, `${b64("./x")} eA==!`, "x", " "]) await assert.rejects(save(reply(0, `${whole}${broken}\n`)), /couldn't be read whole/, broken);
+  await assert.rejects(save(reply(0, file(`${B}.jsonl`, "x"))), /couldn't be read whole/);
   await assert.rejects(save(reply(77)), /over 256 MB/);
-  assert.equal(objects.size, 4);
-  await save(reply(0, "./file/now-a-directory\neQ==\n./dir\neQ==\n"));
-  assert.deepEqual([...objects].map(([key, bytes]) => `${key.slice(P.length)}=${bytes}`).sort(), ["dir2=x", "dir=y", "file/now-a-directory=y", "old=x"]);
+  // Deleted between being listed and being read.
+  await save(reply(0, `${B}\n${file(`${B}/part`, "x")}`));
+  assert.deepEqual([...objects.keys()], [`${HISTORY}${A}.json`]);
+  await save(reply(0, whole));
+  assert.deepEqual([...objects.keys()], [`${HISTORY}${A}.json`, `${HISTORY}${B}.json`]);
+  assert.equal(String(objects.get(`${HISTORY}${A}.json`)), "old");
+});
+
+test("a saved conversation that names another's file isn't put into an instance", async () => {
+  const objects = new Map([[`${HISTORY}${A}.json`, Buffer.from(JSON.stringify({ [`${A}/../x`]: "" }))]]);
+  const none = { exec: async () => assert.fail("ran") } as unknown as Backend;
+  await assert.rejects(restoreSessions(LABELS, "sample-2", none, memoryStore(objects)), /isn't its own/);
 });

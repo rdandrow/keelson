@@ -384,14 +384,17 @@ any shell.
   the agent has no shell to end the timer with. Hooks and plugins of the repository run
   there too, and could: they are the base branch's, or were changed in an attached
   session with the owner watching.
-- **Conversations are copied out as data**, as names and contents. No archive the agent
-  could shape is unpacked, a name that isn't plain is skipped, and links aren't followed.
-  A save adds to the last one and removes nothing the instance no longer has. More than
-  256 MB is refused with what to do, since it
+- **Conversations are copied out as data**, one object for each, named by its ID, with its
+  files and their names inside. The agent can make any file there, so no name of its
+  choosing becomes a key or a path on the owner's machine, no archive it could shape is
+  unpacked, and links are left behind. A save adds to the last one and removes nothing
+  the instance no longer has. More than 256 MB is refused with what to do, since it
   passes through the CLI's memory.
+- **Only the checkout's own conversations are saved**, the ones `attach` can open. A
+  session started by hand in another directory isn't, nor is Claude Code's own memory,
+  which 4.2 collects for review.
 - **`down` checks for unsaved work twice**: before it ends a session, so a refusal leaves
   the session alone, and after, since the session could write until then.
-  Claude Code's own memory isn't copied: 4.2 collects it for review.
 - **A command that never came back saves nothing.** What was said after a closed terminal
   is in the instance until the next `attach`, `run` or `down` saves it.
 

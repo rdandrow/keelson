@@ -18,7 +18,13 @@ test("an object is read back as it was written, replaced whole, and deleted", as
   assert.deepEqual(await store.get("1/p/sessions/i/a.jsonl"), bytes);
   await store.put("1/p/sessions/i/a.jsonl", Buffer.from("x"));
   assert.equal(String(await store.get("1/p/sessions/i/a.jsonl")), "x");
-  // Nothing half written is left beside it.
+  // Nothing half written is left beside it, by this command or by one that was killed
+  // (no process has the second number). One still running keeps its own.
+  const beside = (name: string) => writeFileSync(join(dir, "keelson/1/p/sessions/i", name), "");
+  for (const name of ["a.jsonl~999999999", `a.jsonl~${process.ppid}`, "b~999999999"]) beside(name);
+  await store.put("1/p/sessions/i/a.jsonl", Buffer.from("x"));
+  assert.deepEqual(readdirSync(join(dir, "keelson/1/p/sessions/i")).sort(), ["a.jsonl", `a.jsonl~${process.ppid}`, "b~999999999"]);
+  for (const name of [`a.jsonl~${process.ppid}`, "b~999999999"]) rmSync(join(dir, "keelson/1/p/sessions/i", name));
   assert.deepEqual(readdirSync(join(dir, "keelson/1/p/sessions/i")), ["a.jsonl"]);
   await store.delete("1/p/sessions/i/a.jsonl");
   await store.delete("1/p/sessions/i/a.jsonl");

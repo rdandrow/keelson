@@ -537,12 +537,14 @@ test("an instance whose context can't be measured or recorded still comes up", a
   assert.equal(w.logs.at(-1), "disk full");
 });
 
+const ID = "0a11c1de-0000-4000-8000-000000000001";
+
 test("attach opens the latest conversation, or a new one, and saves what was said", async () => {
-  const w = await running({ answer: (call) => (call.startsWith("agent: keelson-save 268435456") ? { stdout: `./-workspace/a.jsonl\n${Buffer.from("said").toString("base64")}\n` } : undefined) });
+  const w = await running({ answer: (call) => (call.startsWith("agent: keelson-save 268435456") ? { stdout: `${ID}\n${Buffer.from(`./${ID}.jsonl`).toString("base64")} c2FpZA==\n` } : undefined) });
   await attach(w.id, CLAUDE, w.ctx);
   await attach(w.id, { shell: false, fresh: true }, w.ctx);
   assert.deepEqual(w.calls.filter((c) => c.startsWith("attach")), ["attach agent: keelson-open latest", "attach agent: keelson-open new"]);
-  assert.equal(String(w.objects.get(`${saved(w.id)}history/-workspace/a.jsonl`)), "said");
+  assert.deepEqual(JSON.parse(String(w.objects.get(`${saved(w.id)}history/${ID}.json`))), { [`${ID}.jsonl`]: "c2FpZA==" });
   // A save that fails is said, and the session's own exit code still comes back.
   w.ctx.store.put = async () => Promise.reject(new Failure("disk full"));
   assert.equal(await attach(w.id, CLAUDE, w.ctx), 3);
@@ -646,6 +648,15 @@ test("a discard also deletes what another terminal saved while the instance was 
   };
   await down(w.id, { discard: true }, w.ctx);
   assert.equal(await w.ctx.store.get(key), undefined);
+
+  // If that fails, the instance is gone, and so is its sign-in.
+  const again = await running();
+  const forgotten: string[] = [];
+  again.ctx.identity.forget = async (id) => void forgotten.push(id);
+  const { delete: remove } = again.ctx.store;
+  again.ctx.store.delete = async (k) => (again.groups.size === 0 ? Promise.reject(new Failure("still there")) : remove(k));
+  await assert.rejects(down(again.id, { discard: true }, again.ctx), failure(/^still there$/));
+  assert.deepEqual(forgotten, [again.id]);
 });
 
 test("conversations that can't be deleted stop a discard, so it can be tried again", async () => {

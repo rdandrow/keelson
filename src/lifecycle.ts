@@ -351,10 +351,11 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     }
   }
   await ctx.backend.destroy(id);
-  // Again: an attach or a run that was ending in another terminal may have saved since.
-  if (options.discard) await discardSaved();
-  // Last, so a removal that failed can be tried again.
+  // After it, so a removal that failed can be tried again.
   await ctx.identity.forget(id);
+  // Again: an attach or a run that was ending in another terminal may have saved since.
+  // If this fails, its message says what is left where.
+  if (options.discard) await discardSaved();
 }
 
 const neverRan = (agent: PartState) => agent === "created" || agent === "missing";

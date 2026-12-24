@@ -104,7 +104,7 @@ a gap.
 | The keeper restarts and comes back without its credentials | 1.3 and 1.5: it is `locked` and the broker refuses until the owner's CLI hands them back |
 | The agent loosens its next instance, or changes a CI workflow, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
 | Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
-| A file name or link the agent makes leads a saved conversation out of its place, on the owner's machine or in the next instance | 1.4 names are checked before they are paths, links are skipped, and nothing is unpacked |
+| A file name or link the agent makes leads a saved conversation out of its place, on the owner's machine or in the next instance | 1.4 a conversation is stored under its ID, the names in it are checked before they are paths, links are skipped, and nothing is unpacked |
 | A user override loosens a team guardrail | 7.3 floor |
 | A changed image, plugin or runtime version reaches instances unreviewed, or Claude Code updates itself | 1.2 lock file, pinned version with updates off, 7.2 images pulled by digest |
 | The Claude Code binary or its checksum list is changed where it is downloaded from | 1.2 the build checks the list's signature against a key fingerprint held in Keelson, refusing a revoked or expired key, and the binary against the list and the lock file |

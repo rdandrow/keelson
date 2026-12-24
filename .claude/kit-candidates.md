@@ -178,3 +178,14 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   there on, with exit code 0. Use `printf '%s\n'`, and give each name line a mark the
   reader checks (`./`). Evidence: a review found it here in a script that saves files from
   a container; the names are the container's to choose.
+- KC-55 [open] 2026-12-23 (kit-testing:review-tests, untrusted-input.md): Code that copies a
+  directory tree whose names someone else chooses into another file system has a long tail
+  of defects (a leading "-", a line break, a file that becomes a directory, letter case,
+  links). Store it as one object under a name the program makes, with the original names as
+  data inside, instead of handling them one at a time. Evidence: here two review rounds
+  after the first found nine defects in one such function, most of them in the fixes
+  before; the redesign removed the tree.
+- KC-56 [open] 2026-12-23 (kit-dev:work-step step 5): A test whose stub answers for a shell
+  script can't show that the script runs. After changing the script, run it once for real
+  before committing. Evidence: here 83 unit tests passed on a save script that failed on
+  every ordinary input, because `find` exits 1 for a starting path that isn't there.

@@ -371,7 +371,8 @@ test("a session a closed terminal left is found, keeps a run out, and is taken o
   // `down` ends it and keeps what was said since the last command.
   await down(id);
   const [key] = (await stateStore.list(`1/${NAME}/sessions/${id}/history/`));
-  assert.match(String(await stateStore.get(key as string)), /HEARD heron otter/);
+  const files = JSON.parse(String(await stateStore.get(key as string))) as Record<string, string>;
+  assert.match(Buffer.from(Object.values(files)[0] as string, "base64").toString("utf8"), /HEARD heron otter/);
   assert.deepEqual(leftovers(), []);
 });
 
@@ -382,23 +383,30 @@ test("a removed instance's conversation carries on in a new one", { skip }, asyn
   await keelson(["run", id, "REMEMBER first"]);
   await new Promise((r) => setTimeout(r, 1100));
   await keelson(["run", id, "REMEMBER second"]);
-  // Neither a link nor Claude Code's own memory comes along.
-  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; echo x > ../-n; mkdir -p ../'y\n/etc'; echo x > ../'y\n/etc/passwd'; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
+  // What else the agent can make there: files beside a conversation come along, and
+  // links, awkward names and Claude Code's own memory don't.
+  inPart(id, "agent", `cd ~/.claude/projects/-workspace; c=$(ls *.jsonl | head -1); c=\${c%.jsonl}; mkdir -p memory $c/tool-results "$c/y
+." ; echo x > memory/MEMORY.md; echo x > "$c/a b"; echo x > ../-n; echo x > ./-n.jsonl
+echo x > "$c/y
+./a.jsonl"; ln -s /etc/passwd $c/a.jsonl; ln -s /etc $c/etc; ln -s /etc/passwd 0a11c1de-0000-4000-8000-000000000001.jsonl; echo part > $c/tool-results/one.txt`);
   const group = (await dockerBackend(createTools({ write() {} })).list()).find((g) => g.labels.instance === id);
   assert.ok(group);
   await down(id);
   const names = (await stateStore.list(`1/${NAME}/sessions/${id}/`)).map((k) => k.split(`/${id}/`)[1]?.replace(/[0-9a-f-]{36}/, "ID"));
-  assert.deepEqual(names, ["context.json", "history/-n", "history/-workspace/ID.jsonl", "history/-workspace/ID.jsonl", "history/-workspace/sub/tool-results/one.txt"]);
+  assert.deepEqual(names, ["context.json", "history/ID.json", "history/ID.json"]);
+  const paths = [];
+  for (const key of await stateStore.list(`1/${NAME}/sessions/${id}/history/`)) paths.push(...Object.keys(JSON.parse(String(await stateStore.get(key))) as object));
+  assert.deepEqual(paths.map((path) => path.replace(/[0-9a-f-]{36}/, "ID")).sort(), ["ID.jsonl", "ID.jsonl", "ID/tool-results/one.txt"]);
 
   const next = await up();
   withModel(next);
   assert.match((await keelson(["run", "--continue", next, "again"])).stderr, /has no conversation to continue yet/);
   await restoreSessions(group.labels, next, dockerBackend(createTools({ write() {} })), stateStore);
   assert.equal((await keelson(["run", "--continue", next, "again"])).stdout, "HEARD second\n");
-  assert.equal(inPart(next, "agent", "cat ~/.claude/projects/-workspace/sub/tool-results/one.txt").out, "part");
+  assert.equal(inPart(next, "agent", "cat ~/.claude/projects/-workspace/*/tool-results/one.txt").out, "part");
   await down(next, "--discard");
   assert.deepEqual(await stateStore.list(`1/${NAME}/sessions/${next}/`), []);
-  assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 5);
+  assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 3);
 });
 
 test("a run that is interrupted leaves nothing running in the instance", { skip }, async (t) => {
@@ -421,9 +429,9 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   await new Promise((r) => setTimeout(r, 4000));
   assert.equal(inPart(id, "agent", "ls /tmp/started 2>/dev/null; true").out, "");
   // More than is saved, in a file that takes no room.
-  inPart(id, "agent", "truncate -s 300M ~/.claude/projects/-workspace/large.jsonl");
+  inPart(id, "agent", "cd ~/.claude/projects/-workspace; c=$(ls *.jsonl | head -1); mkdir -p ${c%.jsonl}; truncate -s 300M ${c%.jsonl}/large");
   assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell/);
-  inPart(id, "agent", "rm ~/.claude/projects/-workspace/large.jsonl");
+  inPart(id, "agent", "rm ~/.claude/projects/-workspace/*/large");
   await down(id);
 });
 
