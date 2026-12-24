@@ -1,0 +1,242 @@
+// Claude Code sessions inside an instance (plan steps 1.4 and 1.7): how one is opened,
+// run with nobody watching, ended, measured and saved. The scripts here run in the
+// agent's container by the image's own static shell (TOOLBOX), because a project's image
+// may have any shell or none of these tools. What they print is the agent's word: it is
+// read as data and never run.
+import type { Backend, Labels } from "./backend.ts";
+import { TOOLBOX, WORKSPACE } from "./image.ts";
+import { escapeText } from "./schema.ts";
+import { validKey, type StateStore } from "./state-store.ts";
+import { Failure, firstLine } from "./tools.ts";
+
+const CLAUDE = "/usr/local/bin/claude";
+
+// Claude Code's own files, and the directory it keeps this checkout's conversations in:
+// the path with everything but letters and digits as "-"
+// (docs/runtime-claude-code.md, section 6).
+const COMMON = `
+b=${TOOLBOX}
+config=\${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+history=$config/projects
+here=$history/${WORKSPACE.replaceAll(/[^A-Za-z0-9]/g, "-")}
+# Every Claude Code process, however it was started: a terminal that closes leaves its
+# process running, with no terminal anyone can open again.
+running() {
+	for p in /proc/[0-9]*; do
+		if [ "$($b readlink "$p/exe" 2>/dev/null)" = ${CLAUDE} ]; then echo "\${p#/proc/}"; fi
+	done
+}
+# Asks each to end, which lets it finish writing, and ends what is left after 5 seconds.
+end_all() {
+	kill $(running) 2>/dev/null
+	n=0
+	while [ -n "$(running)" ] && [ $n -lt 50 ]; do $b sleep 0.1; n=$((n + 1)); done
+	kill -9 $(running) 2>/dev/null
+	true
+}
+# The conversation written to last. Claude Code's own --continue passes over headless
+# ones. A new ID after /clear is found too, which a record of Keelson's own would miss.
+latest() { $b ls -t "$here" 2>/dev/null | $b grep -m1 -E '^[0-9a-f-]{36}\\.jsonl$' | $b sed 's/\\.jsonl$//'; }
+cd ${WORKSPACE} || exit 1
+`;
+
+// The words after the script are its $0, which names it in a process list, and its
+// arguments.
+const script = (name: string, body: string, ...args: string[]) => [TOOLBOX, "sh", "-c", `${COMMON}${body}`, `keelson-${name}`, ...args];
+
+export const SHELL = ["sh", "-c", "if command -v bash >/dev/null; then exec bash; else exec sh; fi"];
+
+// Opens the latest conversation, or a new one, on the owner's terminal. One process
+// writes to a conversation at a time, so an earlier one is ended first.
+export const openSession = (fresh: boolean) =>
+  script(
+    "open",
+    `
+if [ -n "$(running)" ]; then
+	echo "keelson: ending the session that was still open in this instance" >&2
+	end_all
+fi
+id=
+[ "$1" = new ] || id=$(latest)
+exec ${CLAUDE} \${id:+--resume "$id"}
+`,
+    fresh ? "new" : "latest",
+  );
+
+export const endSessions = () => script("end", "end_all\n");
+
+// What a run with nobody to ask may do until the gate exists (plan Phase 3): read, and
+// change files in the checkout. No shell: Claude Code's built-in list of commands that
+// need no approval isn't published, and it lets `docker ps` connect to whatever
+// DOCKER_HOST names (docs/runtime-claude-code.md, section 6). --tools doesn't cover MCP
+// tools, and a repository's own MCP servers start in a headless run without asking, so
+// both are shut separately. A call outside this is refused at once, never left waiting.
+const HEADLESS = [
+  "--print", "--output-format", "json", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Edit,Write", "--allowedTools", `Edit(/${WORKSPACE}/**)`,
+  "--disallowedTools", "mcp__*", "--strict-mcp-config",
+];
+
+export interface RunLimits {
+  maxTurns: number;
+  maxSeconds: number;
+}
+
+// The busybox timer's number is a C int.
+const LONGEST = 2 ** 31 - 1;
+const BUSY = 75;
+const NO_CONVERSATION = 76;
+
+// Runs one task, given on its input, to its end. The timer is in the instance, so a run
+// ends on time when the owner's machine or terminal is gone. Claude Code has none.
+export const runTask = (limits: RunLimits, resume: boolean) =>
+  script(
+    "run",
+    `
+[ -z "$(running)" ] || exit ${BUSY}
+seconds=$1; mode=$2; shift 2
+if [ "$mode" = latest ]; then
+	id=$(latest)
+	[ -n "$id" ] || exit ${NO_CONVERSATION}
+	set -- "$@" --resume "$id"
+fi
+exec $b timeout -k 10 "$seconds" ${CLAUDE} "$@"
+`,
+    String(Math.min(limits.maxSeconds, LONGEST)), resume ? "latest" : "new", ...HEADLESS, "--max-turns", String(limits.maxTurns),
+  );
+
+const UNITS = { s: 1, m: 60, h: 3600 } as const;
+
+// Reads the run limits an instance was made with. They come from the base branch's
+// manifest through its labels, never from the checkout, which the agent can edit.
+export function runLimits(labels: Labels): RunLimits {
+  const time = /^([1-9][0-9]{0,5})([smh])$/.exec(labels.runMaxTime);
+  if (!/^[1-9][0-9]{0,15}$/.test(labels.runMaxTurns) || time === null) {
+    throw new Failure(`${escapeText(labels.instance)} has no usable run limits, so nothing runs in it unwatched. It may be from an older Keelson: make a new instance`);
+  }
+  return { maxTurns: Number(labels.runMaxTurns), maxSeconds: Number(time[1]) * UNITS[time[2] as keyof typeof UNITS] };
+}
+
+export type Outcome =
+  // Claude Code reported an end: what it said last, and the tools it was refused.
+  | { kind: "ended"; ok: boolean; text: string; refused: string[]; turns: boolean }
+  | { kind: "time" | "stopped" | "busy" | "no-conversation" }
+  | { kind: "failed"; why: string };
+
+// Reads how a run ended. `seconds` is how long it took.
+export function readOutcome(r: { code: number; stdout: string; stderr: string }, seconds: number, limits: RunLimits): Outcome {
+  if (r.code === BUSY) return { kind: "busy" };
+  if (r.code === NO_CONVERSATION) return { kind: "no-conversation" };
+  let result: Record<string, unknown> | undefined;
+  try {
+    const data: unknown = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "");
+    if (typeof data === "object" && data !== null) result = data as Record<string, unknown>;
+  } catch {
+    // Ended before it could report, or printed something else.
+  }
+  if (result?.["type"] === "result") {
+    const denials = Array.isArray(result["permission_denials"]) ? (result["permission_denials"] as { tool_name?: unknown }[]) : [];
+    return {
+      kind: "ended",
+      ok: r.code === 0 && result["subtype"] === "success" && result["is_error"] !== true,
+      text: typeof result["result"] === "string" ? result["result"] : "",
+      refused: [...new Set(denials.map((d) => String(d?.tool_name)))],
+      turns: result["subtype"] === "error_max_turns",
+    };
+  }
+  // 143 and 137: ended by a signal, from the timer, another command or the owner.
+  if (r.code === 143 || r.code === 137) return { kind: seconds >= limits.maxSeconds ? "time" : "stopped" };
+  return { kind: "failed", why: escapeText(firstLine(r.stderr) || firstLine(r.stdout)) || `it ended with code ${r.code} and said nothing` };
+}
+
+// The size of a session's context before its first turn, in tokens: what Claude Code
+// itself counts for `/context`, to three digits, with no model request. It isn't the
+// first request's input tokens, which also hold the prompt. `/context` in a headless run
+// isn't documented, so it is behind this one call, and an unexpected answer is
+// `undefined` (docs/runtime-claude-code.md, section 5).
+export async function measureContext(id: string, backend: Backend): Promise<number | undefined> {
+  const r = await backend.exec(id, "agent", script("context", `exec $b timeout -k 5 60 ${CLAUDE} --print /context --output-format json --no-session-persistence < /dev/null\n`));
+  const outcome = readOutcome(r, 0, { maxTurns: 1, maxSeconds: 60 });
+  return outcome.kind === "ended" && outcome.ok ? parseContext(outcome.text) : undefined;
+}
+
+export function parseContext(text: string): number | undefined {
+  const m = /^\*\*Tokens:\*\* ([0-9]+(?:\.[0-9]+)?)([km]?) \/ /m.exec(text);
+  if (m === null) return undefined;
+  return Math.round(Number(m[1]) * { "": 1, k: 1e3, m: 1e6 }[m[2] as "" | "k" | "m"]);
+}
+
+// Claude Code's first start on a machine walks through a set-up that also checks it can
+// reach its publisher, and stops a terminal session when it can't: an instance never
+// can. This is the mark that set-up is done. It isn't documented (tested; section 6).
+export const skipFirstStart = () =>
+  script("prepare", `f=\${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\n[ -e "$f" ] || echo '{"hasCompletedOnboarding":true}' > "$f"\n`);
+
+// Every object of an instance's sessions is under this.
+export const sessionPrefix = ({ ownerId, project, instance }: Labels) => `${ownerId}/${project}/sessions/${instance}/`;
+const HISTORY = "history/";
+const CONTEXT = "context.json";
+
+export async function saveContext(labels: Labels, tokens: number, store: StateStore): Promise<void> {
+  await store.put(`${sessionPrefix(labels)}${CONTEXT}`, Buffer.from(`${JSON.stringify({ tokens })}\n`));
+}
+
+export async function savedContext(labels: Labels, store: StateStore): Promise<number | undefined> {
+  const bytes = await store.get(`${sessionPrefix(labels)}${CONTEXT}`);
+  if (bytes === undefined) return undefined;
+  try {
+    const { tokens } = JSON.parse(bytes.toString("utf8")) as { tokens?: unknown };
+    return typeof tokens === "number" && Number.isFinite(tokens) ? tokens : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Copies the instance's conversations to the owner's store. They come out as names and
+// contents, two lines for each file: an archive would have to be unpacked, and the agent
+// chooses what is in it. A name that isn't plain, or a link, is left behind. So is
+// Claude Code's own memory, which is reviewed before it is kept (plan step 4.2).
+export async function saveSessions(labels: Labels, backend: Backend, store: StateStore): Promise<void> {
+  const r = await backend.exec(labels.instance, "agent", script(
+    "save",
+    `
+[ -d "$history" ] || exit 0
+cd "$history" || exit 1
+$b find . -type f ! -path './*/memory/*' | while IFS= read -r f; do
+	f=\${f#./}
+	case $f in *[!A-Za-z0-9._/-]*) continue ;; esac
+	[ -f "./$f" ] || continue
+	echo "$f"
+	# The checkout's own directory starts with "-".
+	$b base64 -w 0 "./$f" || exit 1
+	echo
+done
+`,
+  ));
+  if (r.code !== 0) throw new Failure(`can't read the conversations in ${labels.instance}: ${escapeText(firstLine(r.stderr))}`);
+  const lines = r.stdout.split("\n");
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    const key = `${sessionPrefix(labels)}${HISTORY}${lines[i]}`;
+    if (validKey(key)) await store.put(key, Buffer.from(lines[i + 1] as string, "base64"));
+  }
+}
+
+// Puts one instance's saved conversations into another, where `openSession` finds the
+// latest. The new instance has no file of the agent's yet, so a path can't lead through
+// a link. Plan step 1.8 gives it a command, with the saved work.
+export async function restoreSessions(from: Labels, to: string, backend: Backend, store: StateStore): Promise<void> {
+  const prefix = `${sessionPrefix(from)}${HISTORY}`;
+  for (const key of await store.list(prefix)) {
+    const bytes = (await store.get(key)) ?? Buffer.alloc(0);
+    // Its own last time, or every file would be from now and none the latest.
+    const command = script("restore", `f=$history/$1\n$b mkdir -p "$($b dirname "$f")" && $b base64 -d > "$f" && $b touch -d "@$2" "$f"\n`, key.slice(prefix.length), String(lastTime(bytes)));
+    const r = await backend.exec(to, "agent", command, bytes.toString("base64"));
+    if (r.code !== 0) throw new Failure(`can't put the conversations back in ${to}: ${escapeText(firstLine(r.stderr))}`);
+  }
+}
+
+// When a conversation was last written to, in seconds, by its own entries.
+function lastTime(bytes: Buffer): number {
+  const last = bytes.toString("utf8").match(/"timestamp":"[0-9T:.Z-]+"/g)?.at(-1);
+  const time = Date.parse(last?.slice(13, -1) ?? "");
+  return Number.isNaN(time) ? 0 : Math.floor(time / 1000);
+}

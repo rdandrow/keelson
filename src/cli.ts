@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The keelson command. `validate` checks a manifest, `build` builds its image, and
-// `up`, `list`, `attach` and `down` run instances of it (plan steps 1.2 and 1.3,
+// `up`, `list`, `attach`, `run` and `down` run instances of it (plan steps 1.2 to 1.4,
 // docs/plans/keelson-v1.md).
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,11 +12,13 @@ import { build, parsePlatform } from "./build.ts";
 import { dockerBackend } from "./docker-backend.ts";
 import { noSignInYet, type Identity } from "./identity.ts";
 import type { CredentialName } from "./keeper.ts";
-import { attach, down, list, resume, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
+import { attach, down, list, resume, run as runInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
 import { readRules, type Rules } from "./rules.ts";
+import type { Outcome } from "./session.ts";
+import { localStore, localStorePath, type StateStore } from "./state-store.ts";
 import { Failure, message, type Tools } from "./tools.ts";
 import pkg from "../package.json" with { type: "json" };
 
@@ -44,12 +46,19 @@ Usage:
                                   keelson.lock next to it
       --source <directory>        With a manifest: use the commit checked out in this
                                   directory as the app's code
-  keelson up --resume <instance>  Start a stopped instance again
-  keelson list                    Show every instance: its owner, age and status
-  keelson attach <instance>       Open Claude Code in an instance, on this terminal
+  keelson up --resume <instance>  Start a stopped or paused instance again
+  keelson list                    Show every instance: its owner, age, the size of its
+                                  starting context, and status
+  keelson attach <instance>       Open Claude Code in an instance, on this terminal, at
+                                  its latest conversation. Ends a session left open
+      --new                       Start a new conversation
       --shell                     Open a shell instead
+  keelson run <instance> <task>   Give Claude Code one task and print its answer. It can
+                                  read, and edit files in the checkout, and nothing else
+      --continue                  Carry on the latest conversation
   keelson down <instance>         Remove an instance
-      --discard                   Even if it holds work that is nowhere else
+      --discard                   Even if it holds work that is nowhere else, and
+                                  delete its saved conversations
   keelson --version               Print the version
   keelson --help                  Show this help
 
@@ -124,6 +133,7 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
 export interface InstanceIo {
   backend: Backend;
   identity: Identity;
+  store: StateStore;
   signal: AbortSignal;
   now(): Date;
   sleep(ms: number): Promise<void>;
@@ -213,6 +223,7 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     tools,
     backend: io.backend ?? dockerBackend(tools),
     identity: io.identity ?? noSignInYet,
+    store: io.store ?? localStore(localStorePath()),
     keelsonRoot: KEELSON_ROOT,
     keelsonVersion: pkg.version,
     now: io.now ?? (() => new Date()),
@@ -227,26 +238,29 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
   }
 }
 
-const INSTANCE_COMMANDS = new Map([["up", upCommand], ["list", listCommand], ["attach", attachCommand], ["down", downCommand]]);
+const INSTANCE_COMMANDS = new Map([["up", upCommand], ["list", listCommand], ["attach", attachCommand], ["run", runCommand], ["down", downCommand]]);
 
-// An instance command's options and its one argument. `values` names the options that
-// take a value, and `flags` those that don't.
-function parse(args: readonly string[], values: readonly string[], flags: readonly string[]) {
+// An instance command's options and its arguments. `values` names the options that
+// take a value, and `flags` those that don't. What follows `--` is never an option, so a
+// task can start with "-".
+function parse(args: readonly string[], values: readonly string[], flags: readonly string[], most = 1) {
   const options = new Map<string, string>();
-  let argument: string | undefined;
+  const given: string[] = [];
+  let plain = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
-    if (values.includes(arg)) {
+    if (!plain && arg === "--") plain = true;
+    else if (!plain && values.includes(arg)) {
       const value = args[++i];
       if (value === undefined || value === "") return { error: `${arg} needs a value` };
       if (options.has(arg)) return { error: `${arg} was given twice` };
       options.set(arg, value);
-    } else if (flags.includes(arg)) options.set(arg, "");
-    else if (arg.startsWith("-")) return { error: `unknown option: ${escapeText(arg)}` };
-    else if (argument !== undefined) return { error: `unexpected argument: ${escapeText(arg)}` };
-    else argument = arg;
+    } else if (!plain && flags.includes(arg)) options.set(arg, "");
+    else if (!plain && arg.startsWith("-")) return { error: `unknown option: ${escapeText(arg)}` };
+    else if (given.length === most) return { error: `unexpected argument: ${escapeText(arg)}` };
+    else given.push(arg);
   }
-  return { options, argument };
+  return { options, argument: given[0], second: given[1] };
 }
 
 async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Promise<RunResult> {
@@ -290,18 +304,22 @@ async function listCommand(args: readonly string[], ctx: Context): Promise<RunRe
   if (p.argument !== undefined) return usageError(`unexpected argument: ${escapeText(p.argument)}`);
   const instances = await list(ctx);
   if (instances.length === 0) return { code: 0, stdout: "No instances.\n", stderr: "" };
-  const rows = [["INSTANCE", "OWNER", "AGE", "STATUS"], ...instances.map((i) => row(i, ctx.now()))];
-  const widths = [0, 1, 2].map((column) => Math.max(...rows.map((r) => (r[column] as string).length)));
-  const lines = rows.map((r) => r.map((cell, i) => (i < 3 ? cell.padEnd(widths[i] as number) : cell)).join("  "));
+  const rows = [["INSTANCE", "OWNER", "AGE", "CONTEXT", "STATUS"], ...instances.map((i) => row(i, ctx.now()))];
+  const widths = [0, 1, 2, 3].map((column) => Math.max(...rows.map((r) => (r[column] as string).length)));
+  const lines = rows.map((r) => r.map((cell, i) => (i < 4 ? cell.padEnd(widths[i] as number) : cell)).join("  "));
   return { code: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
 }
 
 const CREDENTIAL_NAMES: Record<CredentialName, string> = { github: "GitHub", model: "the model" };
 
-function row({ group, status, locked }: Instance, now: Date): string[] {
+function row({ group, status, locked, context }: Instance, now: Date): string[] {
   const { instance, owner, created } = group.labels;
   const names = locked.map((name) => CREDENTIAL_NAMES[name]).join(", ");
-  return [escapeText(instance), escapeText(owner), age(created, now), status === "locked" ? `locked (${names})` : status];
+  const shown = {
+    running: "running", unguarded: "unguarded", stopped: "stopped", locked: `locked (${names})`,
+    paused: `paused (keelson up --resume ${escapeText(instance)} starts it again)`,
+  }[status];
+  return [escapeText(instance), escapeText(owner), age(created, now), context === undefined ? "?" : `${(context / 1000).toFixed(1)}k`, shown];
 }
 
 export function age(created: string, now: Date): string {
@@ -314,10 +332,49 @@ export function age(created: string, now: Date): string {
 }
 
 async function attachCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
-  const p = parse(args, [], ["--shell"]);
+  const p = parse(args, [], ["--shell", "--new"]);
   if ("error" in p) return usageError(p.error as string);
   if (p.argument === undefined) return usageError("attach needs an instance");
-  return { code: await attach(p.argument, { shell: p.options.has("--shell") }, ctx), stdout: "", stderr: "" };
+  const options = { shell: p.options.has("--shell"), fresh: p.options.has("--new") };
+  if (options.shell && options.fresh) return usageError("--new starts a conversation, and --shell opens none");
+  return { code: await attach(p.argument, options, ctx), stdout: "", stderr: "" };
+}
+
+async function runCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
+  const p = parse(args, [], ["--continue"], 2);
+  if ("error" in p) return usageError(p.error as string);
+  const { argument: id, second: task } = p;
+  if (id === undefined || task === undefined || task.trim() === "") return usageError("run needs an instance and a task, as one quoted argument");
+  const outcome = await runInstance(id, task, { resume: p.options.has("--continue") }, ctx);
+  const { text, notes, ok } = describe(outcome, escapeText(id));
+  return { code: ok ? 0 : 1, stdout: text, stderr: notes.map((note) => `keelson: ${note}\n`).join("") };
+}
+
+// What a run's end means for its owner. The answer is the agent's text: its lines are
+// kept, and nothing in it can send the terminal a control code.
+function describe(outcome: Outcome, id: string): { ok: boolean; text: string; notes: string[] } {
+  const goOn = `keelson run --continue ${id} "..." carries it on, and keelson attach ${id} opens it`;
+  const no = (note: string) => ({ ok: false, text: "", notes: [note] });
+  switch (outcome.kind) {
+    case "busy":
+      return no(`a session is open in ${id}, or was left open by a terminal that closed. keelson attach ${id} takes it over; leave it there, then run the task`);
+    case "no-conversation":
+      return no(`${id} has no conversation to continue yet`);
+    case "time":
+      return no(`stopped at the manifest's limits.run.max_time. ${goOn}`);
+    case "stopped":
+      return no(`the run was ended before it finished. ${goOn}`);
+    case "failed":
+      return no(`Claude Code didn't finish the task: ${outcome.why}`);
+    case "ended": {
+      const notes: string[] = [];
+      if (outcome.turns) notes.push(`stopped at the manifest's limits.run.max_turns. ${goOn}`);
+      else if (!outcome.ok) notes.push("Claude Code reported that the task failed");
+      if (outcome.refused.length > 0) notes.push(`refused, because nobody was there to ask: ${outcome.refused.map(escapeText).join(", ")}`);
+      const text = outcome.text.replaceAll("\r\n", "\n").trimEnd().replace(/[^\n\t]+/g, escapeControls);
+      return { ok: outcome.ok, text: text === "" ? "" : `${text}\n`, notes };
+    }
+  }
 }
 
 async function downCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
@@ -415,11 +472,12 @@ function usageError(message: string): RunResult {
 }
 
 // Runs the command line and leaves its exit code. The first interrupt of an `up` lets
-// it remove what it made (Docker's own commands get the terminal's interrupt too, and
-// end early); a second ends it at once. Any other command ends at the first.
+// it remove what it made, and of a `run` lets it end the task in the instance (Docker's
+// own commands get the terminal's interrupt too, and end early); a second ends it at
+// once. Any other command ends at the first.
 export async function runCli(argv: readonly string[], more: Partial<InstanceIo> = {}): Promise<void> {
   const interrupt = new AbortController();
-  if (argv[0] === "up") for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => interrupt.abort());
+  if (argv[0] === "up" || argv[0] === "run") for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => interrupt.abort());
   const result = await main(argv, { ...realBuildIo, signal: interrupt.signal, ...more });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);

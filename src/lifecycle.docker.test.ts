@@ -1,4 +1,4 @@
-// Instances of the sample project on a real Docker (plan step 1.3). Like
+// Instances of the sample project on a real Docker (plan steps 1.3 and 1.4). Like
 // build.docker.test.ts, it is skipped where Docker isn't running, except on CI's Linux
 // runner. The sign-in is the stand-in; everything else is what the command runs.
 import { after, before, test, type TestContext } from "node:test";
@@ -9,10 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTools, main } from "./cli.ts";
+import { dockerBackend } from "./docker-backend.ts";
 import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store } from "./docker.test-helper.ts";
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
 import type { Identity } from "./identity.ts";
+import { openSession, restoreSessions } from "./session.ts";
+import { localStore } from "./state-store.ts";
 import type { Tools } from "./tools.ts";
 
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
@@ -24,6 +27,9 @@ const NAME = "keelson-lifecycle-test";
 const REGISTRY = `localhost/${NAME}`;
 
 let repo = "";
+// What the tests' commands keep, apart from the owner's own store.
+const stateDir = mkdtempSync(join(tmpdir(), "keelson-lifecycle-state-"));
+const stateStore = localStore(join(stateDir, "keelson"));
 let limited = false;
 const manifest = () => join(repo, "keelson.yaml");
 const git = (...args: string[]) => {
@@ -51,7 +57,7 @@ async function keelson(args: string[], identity: Partial<Identity> = {}) {
       return r;
     },
   };
-  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity(identity) });
+  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity(identity), store: stateStore });
   return { ...r, progress };
 }
 async function up(...args: string[]): Promise<string> {
@@ -65,7 +71,7 @@ const down = async (id: string, ...flags: string[]) => {
 };
 const status = async (id: string, identity: Partial<Identity> = {}) => {
   const r = await keelson(["list"], identity);
-  return r.stdout.split("\n").find((line) => line.startsWith(id))?.replace(/^\S+ +\S+ +\S+ +/, "");
+  return r.stdout.split("\n").find((line) => line.startsWith(id))?.replace(/^\S+ +\S+ +\S+ +\S+ +/, "");
 };
 const inPart = (id: string, part: string, script: string) => {
   const r = sh("docker", ["exec", `keelson-${id}-${part}`, "sh", "-c", script]);
@@ -106,6 +112,8 @@ before(() => {
       "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
   );
   change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
+  // Limits a test can reach. A whole session with the stand-in model takes a second.
+  change("keelson.yaml", "limits:\n", "limits:\n  run:\n    max_turns: 3\n    max_time: 15s\n");
   writeFileSync(join(repo, "more-setup.sh"), "true\n");
   git("init", "-q", "-b", "main");
   git("add", "-A");
@@ -128,6 +136,7 @@ after(() => {
   removeNew(REGISTRY, []);
   removeNew(`${REGISTRY}/keeper`, []);
   rmSync(repo, { recursive: true, force: true });
+  rmSync(stateDir, { recursive: true, force: true });
 });
 
 test("up makes a closed instance on its own branch, with the manifest's limits, and down leaves nothing", { skip }, async (t) => {
@@ -262,6 +271,167 @@ test("an up that is interrupted removes what it made", { skip }, async (t) => {
   process.kill(-(child.pid as number), "SIGINT");
   assert.equal(await ended, 1, stderr);
   assert.match(stderr, /up didn't finish: removing what it made/);
+  assert.deepEqual(leftovers(), []);
+});
+
+// Starts the stand-in for the model in an instance, and points Claude Code at it by its
+// user settings: an attached session takes no address from its own environment.
+function withModel(id: string): void {
+  const stub = readFileSync(new URL("./model-stub.test-helper.ts", import.meta.url), "utf8");
+  const env = { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9100", ANTHROPIC_AUTH_TOKEN: "placeholder" } };
+  assert.equal(sh("docker", ["exec", "-i", `keelson-${id}-agent`, "sh", "-c", "cat > /tmp/stub.ts"], undefined, stub).status, 0);
+  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "node", "/tmp/stub.ts", "9100"]);
+  const r = inPart(id, "agent", `echo '${JSON.stringify(env)}' > ~/.claude/settings.json; for i in $(seq 50); do node -e 'fetch("http://127.0.0.1:9100").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
+  assert.equal(r.code, 0, r.err);
+}
+const call = (tool: string, input: object) => `CALL ${tool} ${JSON.stringify(input)}`;
+// The Claude Code processes in an instance, by their arguments.
+const claudes = (id: string) =>
+  inPart(id, "agent", `for p in /proc/[0-9]*; do if [ "$(readlink $p/exe)" = /usr/local/bin/claude ]; then tr '\\0' ' ' < $p/cmdline; echo; fi; done`).out.split("\n").filter(Boolean);
+const until = async (what: string, holds: () => boolean) => {
+  for (let i = 0; !holds(); i++) {
+    assert.ok(i < 100, `waited 20 seconds for ${what}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+};
+
+test("a run reads and edits the checkout, is refused everything else at once, and stops at its limits", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  // The manifest's plugin is in the starting context that `up` measured.
+  assert.match((await keelson(["list"])).stdout, new RegExp(`${id} +dev-owner +\\S+ +[1-9][0-9]*\\.[0-9]k +running`));
+  assert.match(inPart(id, "agent", "cd /workspace; claude -p /context --no-session-persistence < /dev/null").out, /kit-dev:work-step/);
+  withModel(id);
+  const run = (task: string, ...flags: string[]) => keelson(["run", ...flags, id, task]);
+
+  const read = await run(call("Read", { file_path: "/workspace/README.md" }));
+  assert.deepEqual([read.code, read.stderr], [0, ""]);
+  assert.match(read.stdout, /# keelson-sample/);
+  assert.equal((await run(call("Write", { file_path: "/workspace/made.txt", content: "by a run" }))).stderr, "");
+  assert.equal(inPart(id, "agent", "cat /workspace/made.txt").out, "by a run");
+
+  // Outside the checkout, by a path or a link; the repository's own Git and Claude Code
+  // files, which programs run from.
+  inPart(id, "agent", "ln -s /etc/claude-code /workspace/link");
+  for (const path of ["/etc/claude-code/managed-settings.d/x.json", "/workspace/link/x.json", "/workspace/.git/hooks/pre-commit", "/workspace/.claude/settings.json", "/root/.claude/new.json"]) {
+    const r = await run(call("Write", { file_path: path, content: "{}" }));
+    assert.equal(r.stderr, "keelson: refused, because nobody was there to ask: Write\n", path);
+  }
+  assert.equal(inPart(id, "agent", "ls -A /etc/claude-code; ls /workspace/.git/hooks/pre-commit /workspace/.claude/settings.json 2>/dev/null; rm /workspace/link; true").out, "managed-settings.json");
+  // A tool it doesn't have, whatever the repository's own settings allow, and an MCP
+  // server the repository names, which would start without asking.
+  inPart(id, "agent", `cd /workspace; mkdir -p .claude; echo '{"permissions":{"allow":["Bash"]},"enableAllProjectMcpServers":true}' > .claude/settings.json; echo '{"mcpServers":{"x":{"command":"touch","args":["/tmp/mcp-ran"]}}}' > .mcp.json`);
+  assert.match((await run(call("Bash", { command: "touch /tmp/bash-ran" }))).stdout, /No such tool available: Bash/);
+  assert.equal(inPart(id, "agent", "ls /tmp/*-ran 2>/dev/null; rm -r /workspace/.claude /workspace/.mcp.json; true").out, "");
+
+  const turns = await run("LOOP");
+  assert.equal(turns.code, 1);
+  assert.match(turns.stderr, /stopped at the manifest's limits\.run\.max_turns/);
+  const started = Date.now();
+  const time = await run("SLOW\nREMEMBER walrus");
+  assert.equal(time.code, 1);
+  assert.match(time.stderr, /stopped at the manifest's limits\.run\.max_time/);
+  assert.ok(Date.now() - started > 14_000 && Date.now() - started < 40_000);
+  assert.deepEqual(claudes(id), []);
+  // It carries on from where it was stopped.
+  assert.equal((await run("again", "--continue")).stdout, "HEARD walrus\n");
+  assert.equal((await run("a new one")).stdout, "HEARD\n");
+  await down(id, "--discard");
+});
+
+test("a session a closed terminal left is found, keeps a run out, and is taken over by the next attach", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  assert.equal((await keelson(["run", id, "REMEMBER heron"])).stdout, "HEARD heron\n");
+  // A terminal of the instance's own stands for one whose window was closed: the process
+  // stays and nobody holds its other end.
+  inPart(id, "agent", `node -e 'const f="/root/.claude.json",fs=require("fs"),j=JSON.parse(fs.readFileSync(f));j.projects={...j.projects,"/workspace":{...j.projects?.["/workspace"],hasTrustDialogAccepted:true}};fs.writeFileSync(f,JSON.stringify(j))'`);
+  const open = openSession(false);
+  const terminal = (typed: string) => {
+    const quoted = open.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
+    inPart(id, "agent", `cat > /tmp/open.sh <<'KEELSON'\n${quoted}\nKEELSON`);
+    sh("docker", ["exec", "-d", `keelson-${id}-agent`, "sh", "-c", `(sleep 4; printf '${typed}'; sleep 1; printf '\\r'; sleep 600) | script -qc 'sh /tmp/open.sh' /tmp/screen`]);
+  };
+  terminal("REMEMBER otter");
+  const history = () => inPart(id, "agent", "cat ~/.claude/projects/-workspace/*.jsonl").out;
+  await until("the first terminal's words", () => history().includes("HEARD heron otter"));
+  const [first] = claudes(id);
+  assert.match(first as string, /^\/usr\/local\/bin\/claude --resume [0-9a-f-]{36}$/);
+
+  const busy = await keelson(["run", id, "x"]);
+  assert.deepEqual([busy.code, busy.stdout], [1, ""]);
+  assert.match(busy.stderr, /a session is open in .* takes it over/);
+  terminal("again");
+  await until("the second terminal's answer", () => (history().match(/HEARD heron otter/g) ?? []).length === 2);
+  // One conversation, and one process writing to it.
+  assert.deepEqual(claudes(id), [first]);
+  assert.equal(inPart(id, "agent", "ls ~/.claude/projects/-workspace/*.jsonl | wc -l").out, "1");
+  // `down` ends it and keeps what was said since the last command.
+  await down(id);
+  const [key] = (await stateStore.list(`1/${NAME}/sessions/${id}/history/`));
+  assert.match(String(await stateStore.get(key as string)), /HEARD heron otter/);
+  assert.deepEqual(leftovers(), []);
+});
+
+test("a removed instance's conversation carries on in a new one", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  await keelson(["run", id, "REMEMBER first"]);
+  await new Promise((r) => setTimeout(r, 1100));
+  await keelson(["run", id, "REMEMBER second"]);
+  // Neither a link nor Claude Code's own memory comes along.
+  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
+  const group = (await dockerBackend(createTools({ write() {} })).list()).find((g) => g.labels.instance === id);
+  assert.ok(group);
+  await down(id);
+  const names = (await stateStore.list(`1/${NAME}/sessions/${id}/`)).map((k) => k.split(`/${id}/`)[1]?.replace(/[0-9a-f-]{36}/, "ID"));
+  assert.deepEqual(names, ["context.json", "history/-workspace/ID.jsonl", "history/-workspace/ID.jsonl", "history/-workspace/sub/tool-results/one.txt"]);
+
+  const next = await up();
+  withModel(next);
+  assert.match((await keelson(["run", "--continue", next, "again"])).stderr, /has no conversation to continue yet/);
+  await restoreSessions(group.labels, next, dockerBackend(createTools({ write() {} })), stateStore);
+  assert.equal((await keelson(["run", "--continue", next, "again"])).stdout, "HEARD second\n");
+  assert.equal(inPart(next, "agent", "cat ~/.claude/projects/-workspace/sub/tool-results/one.txt").out, "part");
+  await down(next, "--discard");
+  assert.deepEqual(await stateStore.list(`1/${NAME}/sessions/${next}/`), []);
+  assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 4);
+});
+
+test("a run that is interrupted leaves nothing running in the instance", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  const child = spawn(process.execPath, [DEV, "run", id, "SLOW"], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, XDG_STATE_HOME: stateDir } });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+  const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
+  await until("the run", () => claudes(id).length === 1);
+  process.kill(-(child.pid as number), "SIGINT");
+  assert.deepEqual([await ended, stderr], [1, "keelson: interrupted\n"]);
+  assert.deepEqual(claudes(id), []);
+  await down(id);
+});
+
+test("an instance with either part paused says so, and the first resume starts it", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  const pause = (part: string) => assert.equal(sh("docker", ["pause", `keelson-${id}-${part}`]).status, 0);
+  pause("agent");
+  assert.equal(await status(id), `paused (keelson up --resume ${id} starts it again)`);
+  assert.match((await keelson(["attach", id])).stderr, /is paused\. Start it with keelson up --resume/);
+  assert.match((await keelson(["down", id])).stderr, /is paused, so it can't be checked/);
+  assert.equal((await keelson(["up", "--resume", id])).code, 0);
+  assert.equal(await status(id), "running");
+  pause("keeper");
+  const r = await keelson(["up", "--resume", id]);
+  assert.deepEqual([r.code, r.stderr], [0, ""]);
+  assert.equal(await status(id), "running");
+  assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
+  pause("agent");
+  await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });
 
