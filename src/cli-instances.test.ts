@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 import type { Backend, Group, PartState } from "./backend.ts";
 import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
+import { TOOLBOX } from "./image.ts";
+import { memoryStore } from "./memory-store.test-helper.ts";
 import { Failure } from "./tools.ts";
 
 const MANIFEST = 'version: 0\nkeelson: ">=0.1"\nproject:\n  name: sample\n  repo: https://github.com/example/sample\nruntime: claude-code\nimage:\n  base: node:24-bookworm\n';
 
-function io(groups: Group[] = [], files: Record<string, string> = {}, locked: string[] = []): BuildIo & Partial<InstanceIo> & { calls: string[] } {
+function io(groups: Group[] = [], files: Record<string, string> = {}, locked: string[] = [], ran = ""): BuildIo & Partial<InstanceIo> & { calls: string[] } {
   const calls: string[] = [];
   const backend: Backend = {
     platform: async () => "linux/arm64",
@@ -19,9 +21,9 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
     async destroy(id) {
       calls.push(`destroy ${id}`);
     },
-    exec: async (_id, _part, command) => ({ code: 0, stdout: command[0] === "node" ? JSON.stringify({ locked }) : command.includes("rev-list") ? "0" : "", stderr: "" }),
+    exec: async (_id, _part, command) => ({ code: 0, stdout: command[0] === "node" ? JSON.stringify({ locked }) : command.includes("rev-list") ? "0" : command[4] === "keelson-run" ? ran : "", stderr: "" }),
     async attach(_id, _part, command) {
-      calls.push(`attach ${command[0]}`);
+      calls.push(`attach ${command[0] === TOOLBOX ? command.slice(4).join(" ") : command[0]}`);
       return 5;
     },
     list: async () => groups,
@@ -29,6 +31,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   return {
     calls,
     backend,
+    store: memoryStore(new Map([["1/p/sessions/sample-1/context.json", Buffer.from('{"tokens":13149}')]])),
     identity: fakeIdentity({ stored: async () => (locked.length > 0 ? undefined : { github: null, model: null }) }),
     now: () => new Date("2026-01-03T00:00:00Z"),
     readFile(path) {
@@ -41,20 +44,21 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   };
 }
 const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
-  labels: { instance, owner, ownerId: "1", project: "p", repo: "r", commit: "c", created, version: "v" },
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "r", commit: "c", created, version: "v", runMaxTurns: "100", runMaxTime: "1h" },
   parts: { agent, keeper: "running" },
 });
 
 test("list prints a row for each instance, with what a locked one needs", async () => {
   const groups = [group("sample-1", "2026-01-02T23:30:00Z"), group("a-longer-name-2", "2026-01-01T00:00:00Z", "stopped", "x\u001b[2J")];
   assert.equal((await main(["list"], io(groups))).stdout, [
-    "INSTANCE         OWNER       AGE  STATUS",
-    "sample-1         someone     30m  running",
-    "a-longer-name-2  x\\u001b[2J  2d   stopped",
+    "INSTANCE         OWNER       AGE  CONTEXT  STATUS",
+    "sample-1         someone     30m  13.1k    running",
+    "a-longer-name-2  x\\u001b[2J  2d   ?        stopped",
     "",
   ].join("\n"));
-  assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["github", "model"]))).stdout, /24h +locked \(GitHub, the model\)\n$/);
+  assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["github", "model"]))).stdout, /24h +13\.1k +locked \(GitHub, the model\)\n$/);
   assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["model"]))).stdout, / locked \(the model\)\n$/);
+  assert.match((await main(["list"], io([group("sample-1", "2026-01-02T00:00:00Z", "paused")]))).stdout, / paused \(keelson up --resume sample-1 starts it again\)\n$/);
   assert.deepEqual(await main(["list"], io()), { code: 0, stdout: "No instances.\n", stderr: "" });
 });
 
@@ -82,6 +86,12 @@ test("wrong arguments are usage errors, and nothing is looked at", async () => {
     [["list", "a"], /unexpected argument: a/],
     [["list", "--all"], /unknown option: --all/],
     [["attach"], /attach needs an instance/],
+    [["attach", "a", "--shell", "--new"], /--shell opens none/],
+    [["run"], /run needs an instance and a task/],
+    [["run", "a"], /run needs an instance and a task/],
+    [["run", "a", " "], /run needs an instance and a task/],
+    [["run", "a", "fix", "it"], /unexpected argument: it/],
+    [["run", "a", "-fix"], /unknown option: -fix/],
     [["attach", "--resume", "a"], /unknown option: --resume/],
     [["down"], /down needs an instance/],
     [["down", "a", "b"], /unexpected argument: b/],
@@ -117,9 +127,10 @@ test("the released command can't sign anyone in yet, and says so before making a
 test("attach passes on the exit code of what it ran, and down says what it removed", async () => {
   const f = io([group("sample-1", "")]);
   assert.equal((await main(["attach", "sample-1"], f)).code, 5);
+  assert.equal((await main(["attach", "--new", "sample-1"], f)).code, 5);
   assert.equal((await main(["attach", "--shell", "sample-1"], f)).code, 5);
   assert.deepEqual(await main(["down", "sample-1"], f), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
-  assert.deepEqual(f.calls, ["attach claude", "attach sh", "destroy sample-1"]);
+  assert.deepEqual(f.calls, ["attach keelson-open latest", "attach keelson-open new", "attach sh", "destroy sample-1"]);
   assert.deepEqual(await main(["down", "x\u001b[2J"], f), { code: 1, stdout: "", stderr: "keelson: there is no instance x\\u001b[2J. keelson list shows them. If it was removed without Keelson, keelson down --discard x\\u001b[2J deletes its sign-in from this machine\n" });
 });
 
@@ -133,4 +144,18 @@ test("a progress line can't send control codes to the terminal, whatever Docker 
   assert.equal((await main(["list"], i)).code, 0);
   assert.equal(lines.length, 1);
   assert.match(lines[0] as string, /couldn't be stopped: no\\u001b\[2Jway/);
+});
+
+test("run prints the answer's own lines, and what its owner has to know apart from them", async () => {
+  const say = (more: object, args = ["run", "sample-1", "x"]) => main(args, io([group("sample-1", "")], {}, [], JSON.stringify({ type: "result", subtype: "success", result: "", ...more })));
+  assert.deepEqual(await say({ result: "one\r\n\ttwo \u001b[2J\n" }), { code: 0, stdout: "one\n\ttwo \\u001b[2J\n", stderr: "" });
+  assert.deepEqual(await say({ result: "ok" }, ["run", "--continue", "sample-1", "--", "- a list"]), { code: 0, stdout: "ok\n", stderr: "" });
+  const refused = await say({ result: "ok", permission_denials: [{ tool_name: "Write" }] });
+  assert.deepEqual([refused.code, refused.stderr], [0, "keelson: refused, because nobody was there to ask: Write\n"]);
+  const turns = await say({ subtype: "error_max_turns" });
+  assert.deepEqual([turns.code, turns.stdout], [1, ""]);
+  assert.match(turns.stderr, /^keelson: stopped at the manifest's limits\.run\.max_turns\. keelson run --continue sample-1/);
+  assert.match((await say({ is_error: true, result: "API Error" })).stderr, /reported that the task failed/);
+  const nothing = await main(["run", "sample-1", "x"], io([group("sample-1", "")]));
+  assert.deepEqual([nothing.code, nothing.stderr], [1, "keelson: Claude Code didn't finish the task: it ended with code 0 and said nothing\n"]);
 });

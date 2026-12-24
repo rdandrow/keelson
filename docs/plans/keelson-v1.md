@@ -1,8 +1,8 @@
 # Plan: Keelson v1
 
-Status: **Phase 1 under way (1.1 to 1.3 done).** Phase 0's exit check isn't met yet:
-two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
-terms question), though not 1.4. Created 2026-12-05. Revised 2026-12-08 after an
+Status: **Phase 1 under way (1.1 to 1.4 and 1.7 done).** Phase 0's exit check isn't met
+yet: two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
+terms question), though not 1.6 or 1.8. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
 end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
 it. Build it with `kit-dev:work-step` (once the kit is enabled here in step 0.5), one
@@ -196,7 +196,9 @@ question that blocks Phase 1.
   signed checksum list. Every update path is off (`DISABLE_UPDATES`, which also stops
   a manual update; `DISABLE_AUTOUPDATER` doesn't), and so is its non-essential
   traffic. Prompt-free mode is disabled in the image's managed settings
-  (`permissions.disableBypassPermissionsMode`) until 3.7.
+  (`permissions.disableBypassPermissionsMode`) until 3.7, and so is auto mode
+  (`permissions.disableAutoMode`, added in 1.4, which found a terminal session starts
+  in it).
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
@@ -270,7 +272,7 @@ question that blocks Phase 1.
   a behavior change against a real instance (`CLAUDE.md`, **Before opening a PR**, step
   3). Later steps add to it as they add things to check (1.8 saved work, 2.3
   leftovers, 8.6 the sweep).
-- [ ] **1.4 Sessions.** Define and build the three ways to use an instance:
+- [x] **1.4 Sessions.** Define and build the three ways to use an instance:
   `attach` (an interactive terminal on the agent's session), `keelson run
   <instance> "<task>"` (headless, returns when the task ends), and a shell. Session
   history is kept in the state store, so a session resumes after a detach or a stop.
@@ -303,6 +305,20 @@ question that blocks Phase 1.
     unsaved work. Nothing is lost and nothing runs unguarded. Before this step relies
     on `attach` and `--resume`: `resume` stops a paused keeper before starting it,
     `list` shows a paused agent as such with what to do, and a test pauses each part.
+
+  Done: `src/session.ts`, `keelson run`, and the first state store
+  (`src/state-store.ts`, a directory on the owner's machine). `attach` reopens the
+  latest conversation and `run` starts a new one (D29). A closed terminal leaves Claude
+  Code running in the instance with no way back to it, so the next `attach` ends that
+  process and carries the conversation on (D28). A run has the file tools only, and edits
+  only the checkout: the shell's built-in read-only commands include `docker ps`, which
+  connects to whatever `DOCKER_HOST` names. It stops at the manifest's limits, by a timer
+  inside the instance, so it ends on time with the owner's machine gone. The limits are
+  read at `up` and kept in the instance's labels. Conversations are saved after each
+  `attach` and `run` and at `down`, and `down --discard` deletes them (D30). Putting them
+  into a new instance works and is tested, and has no command until 1.8. Until 1.5 an
+  instance has no model, so all of this was tested against a stand-in for its API
+  (`src/model-stub.test-helper.ts`), attached sessions included.
 - [ ] **1.5 Credential broker.** Build the mechanism from 0.7. Credentials are handed
   to a broker outside the instance at `up`, limited to the instance there, and gone
   from the broker at `down`. (0.7 found that GitHub issues one per instance but Keelson doesn't
@@ -355,7 +371,13 @@ question that blocks Phase 1.
     rules (`src/rules.ts`) and the code (`docker/refresh.Dockerfile`, as a build secret).
     Interactive Claude Code in an instance stopped at its start with "Failed to connect
     to api.anthropic.com": test that it starts with `ANTHROPIC_BASE_URL` on the broker,
-    and doesn't need that host for a check of its own.
+    and doesn't need that host for a check of its own. From 1.4: that stop is Claude
+    Code's first-start set-up, and `up` now marks it done, so a session starts with no
+    route out. An attached session said "Not logged in" with `ANTHROPIC_BASE_URL` and a
+    key or token in its process's environment, and worked with the same two in the `env` of
+    a settings file: put them in managed settings, and test `attach` as well as `run`.
+    Decide too whether `up` answers Claude Code's "do you trust this folder?", which every
+    new instance's first `attach` asks.
 - [ ] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
   to the state store by a process the agent can't write to, so the agent can't edit
   or delete its own log. The redaction rules from 0.4 run before each line is
@@ -369,12 +391,19 @@ question that blocks Phase 1.
   directories and the owner's reviewed memory (read-only) are mounted into the
   keeper, and nothing into the agent's container. Tests show the mount works on
   Docker Desktop, and that a keeper can't read another instance's directories.
-- [ ] **1.7 Measure starting context.** Record the context size at the start of the
+- [x] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
   `/context` in a headless run gives the breakdown without a model request, but
   isn't documented for that use; the Agent SDK's `getContextUsage()` is. Put the
   choice behind one function, test it against the pinned version, and say which
   figure is shown (it differs from the first request's input tokens).
+
+  Done, with 1.4: `measureContext` in `src/session.ts` runs `/context` in a headless
+  session at `up`, which takes under a second and needs no model. The SDK's call would add
+  a dependency to every image for the same count. The figure is Claude Code's own estimate
+  to three digits. `up` prints it, `list` shows it from the state store, and `up` warns when
+  it is over `agent.context_budget_tokens`. An instance comes up without it if Claude Code's
+  answer can't be read.
 - [ ] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
   changes and unpushed commits are saved to the state store. `keelson up --resume
   <instance>` restores them into a new instance. A test kills an instance mid-edit
@@ -382,6 +411,8 @@ question that blocks Phase 1.
   shows that saving and restoring never run them outside the instance. An instance that
   died can't run Git, so its files are copied out as data, and Git runs on the copy in a
   fresh container with no network and no credentials.
+  From 1.4: the state store exists, conversations are in it, and `restoreSessions` in
+  `src/session.ts` puts them into a new instance: call it here from `up --resume`.
   From 1.3: `down` refuses while an instance holds unsaved work, or can't be checked for
   it. Saving replaces that refusal, and `--discard` stays for work the owner doesn't
   want. This step also records who last signed in, for `list --saved`.
@@ -397,6 +428,8 @@ question that blocks Phase 1.
   clones without a credential.
   From 1.3: `src/lifecycle.docker.test.ts` already runs `up`, `list` and `down` on the
   sample in CI and checks that nothing is left. This step adds the session.
+  From 1.4: the same file now runs whole sessions there, against a stand-in for the model.
+  What is left is one script that goes from `build` to `down` as a user would.
 - [ ] **1.10 Quickstart and `keelson doctor`.** `doctor` checks Docker, disk, the
   registry and credentials, and says how to fix what's wrong. The README quickstart
   takes a new user from clone to an attached instance of the sample project, building
@@ -555,7 +588,8 @@ owner opens the preview URL.
 
   Prompt-free mode starts only when the gate, the broker, the egress allowlist, the
   spending limit, the checks from 3.2 and the hardening from 3.6 are all active, and
-  startup refuses it otherwise. If any of them stops working while the instance runs, the
+  startup refuses it otherwise. Decide then whether auto mode, which both settings keep
+  off until this step (1.2), stays off. If any of them stops working while the instance runs, the
   instance pauses. A test kills the keeper during a task and shows the supervisor in the
   instance stops the agent when the heartbeat is missed (0.6).
 - [ ] **3.8 Ship through the gate.** Pushing the work branch and opening a PR are
@@ -822,6 +856,9 @@ step, check that real use still calls for it.
 | D25 | How does `up` bring in a base branch that has moved, and who runs setup again? | A build on top of the locked image: it checks out the new commit, runs setup only if a file in `image.setup_inputs` changed, and copies the guardrails back from the locked image, since setup runs as root. The alternatives: running setup in the agent's container, which has no route out and would keep whatever setup left running; or refusing until someone rebuilds, which makes every dependency change wait for a new lock file. Cost: a short build at `up`, and image digests that differ between machines (the fingerprint in 7.4 doesn't use them) | **As recommended** (2026-12-22) |
 | D26 | How does the owner say where `up` reads the rules from? | A repository's URL means its base branch, and a path means files on this machine. With neither, `up` prints how it is used: `./keelson.yaml` as a default would let a checked-out agent branch set its own instance's rules. Cost: more to type | **As recommended** (2026-12-22) |
 | D27 | What does `down` do with unsaved work before 1.8 can save it? | Refuse, and name `--discard`. It also refuses when it can't check, because the instance is stopped. Unsaved work is what Git shows in `/workspace`: ignored files, and files anywhere else, aren't checked. Cost: a project whose setup leaves changes in the checkout needs the flag every time until 1.8 | **As recommended** (2026-12-22) |
+| D28 | What happens to an attached session when its terminal closes? | Claude Code carries on in the instance until its turn ends or it asks something. The next `attach` ends that process and reopens the conversation, and a second terminal takes over from the first. The alternatives: a terminal multiplexer in every image, to return to the live process, which is one more pinned tool per architecture; or refusing without a flag, which every closed lid would then need. Cost: taking over interrupts a turn that is still running | **As recommended** (2026-12-23) |
+| D29 | Which conversation do `attach` and `run` use? | `attach` continues the instance's latest, one a run left included, and `--new` starts another. `run` starts a new one, so unrelated tasks don't share a growing context, and `--continue` carries on the latest. `run` refuses while another session is open | **As recommended** (2026-12-23) |
+| D30 | How long are saved conversations kept? | Until someone deletes them, as event logs are. They are unredacted, so only the owner's account can read the directory. `down --discard` deletes the instance's. Cost: they add up until the owner clears them | **As recommended** (2026-12-23) |
 
 ## 7. Progress log
 
@@ -838,6 +875,8 @@ step, check that real use still calls for it.
 | 1.2 | #10 | 2026-12-15 | `keelson build`, `keelson.lock` (`docs/lock.md`, `schemas/lock.v0.schema.json`) and `docker/`. Built and run for amd64 and arm64 on Docker Desktop; pushed to and pulled from a local registry by digest. Claude Code 2.1.332 is verified against its signed checksum list in the build. Plugins are installed at a pinned commit into a root-owned seed. Found on the way: Claude Code runs without a managed settings file it can't read, and a first headless run starts without plugins unless told to wait. Steps 1.3, 1.4, 1.5, 3.2 and 7.2 changed |
 | 1.1 | #10 | 2026-12-15 | `examples/sample/`: a to-do API on Node's standard library with nine tests, a manifest (a base image, `npm ci`, one plugin) and the kit's profile. Keelson's tests validate the manifest and run the sample's tests. In this repository for now; 1.10 publishes it |
 | 1.3 | #14 | 2026-12-22 | `up`, `list`, `attach` and `down` on Docker, with the keeper's lock, D25 to D27 and the `instance-trial` skill. Tested against real Docker: a closed network, a keeper crash, a keeper killed from outside, setup run again with its changes to the guardrails undone, an interrupted `up`, and a restart of Docker. Sleep and wake was tested by hand the next day, as a short sleep on mains power: both containers came back running and unlocked. Found on the way: Docker takes `docker kill` for a deliberate stop, so the restart policy doesn't act; a build finds a local image only by a reference with a tag in it; Docker's default address ranges allow about nine instances at once. The instance has had no network of its own since this step, so the threat model's "the network is open until 3.4" was wrong. Steps 1.4, 1.5, 1.8, 1.9 and 3.4 changed |
+| 1.4 | #15 | 2026-12-23 | `keelson run`, `attach` on the latest conversation, the local state store, and D28 to D30. Tested in instances against a stand-in for the model. Found on the way: a terminal session started in auto mode, now off in managed settings; a closed terminal leaves Claude Code running; a repository's own MCP servers start in a headless run without asking, so a run loads none; and an amd64 image built on an arm64 machine held an arm64 toolbox, which would have failed `up` on a real amd64 machine. Steps 1.2, 1.5, 1.8, 1.9 and 3.7 changed |
+| 1.7 | #15 | 2026-12-23 | `up` measures the starting context with `/context` and `list` shows it. The sample starts at about 13,100 tokens |
 
 ## 8. Revision notes
 

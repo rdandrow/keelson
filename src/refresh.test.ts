@@ -71,7 +71,7 @@ const options = (more: Partial<ImageOptions> = {}): ImageOptions => ({
   manifest: manifest(),
   lock: lock(),
   platform: "linux/arm64",
-  labels: { instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", created: "2026-01-01T00:00:00Z", version: "0.1.0" },
+  labels: { instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", created: "2026-01-01T00:00:00Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h" },
   keelsonRoot: fileURLToPath(new URL("..", import.meta.url)),
   ...more,
 });

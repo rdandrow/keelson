@@ -169,10 +169,11 @@ integrations catalog exists (step 3.3): the build refuses it.
 keelson up https://github.com/<owner>/<repo>   # the base branch's rules and code
 keelson up <manifest>                          # this manifest and the lock file next to it
 keelson up <manifest> --source .               # and the commit checked out here
-keelson list                                   # every instance: owner, age, status
-keelson attach <instance>                      # Claude Code in it; --shell for a shell
+keelson list                                   # every instance: owner, age, context, status
+keelson attach <instance>                      # Claude Code in it; --new, or --shell for a shell
+keelson run <instance> "<task>"                # one task with nobody watching; --continue
 keelson down <instance>                        # remove it; --discard if it holds work
-keelson up --resume <instance>                 # start a stopped one again
+keelson up --resume <instance>                 # start a stopped or paused one again
 ```
 
 `keelson up` (plan step 1.3) makes an instance from the image `keelson.lock` names for
@@ -187,12 +188,34 @@ named `keelson/<instance>`.
 `image.base` or list of marketplaces, or an image built with other setup commands,
 plugins or settings. The answer is `keelson build`.
 
+`up` prints how large a session's context is before its first turn, by Claude Code's own
+estimate: its instructions, tools, skills and plugins. `list` shows it as `CONTEXT`.
+
+`attach` opens the instance's latest conversation, or a new one with `--new`. If your
+terminal closes, Claude Code carries on until its turn ends or it asks something, and the
+next `attach` takes over from it. So does an `attach` in a second terminal.
+
+`run` starts a new conversation, or carries on the latest with `--continue`, and prints
+the answer when the task ends. There is nobody to ask, so until plan Phase 3 it can only
+read files and edit the ones in the checkout: it has no shell, and can't run tests. It says
+which tools it was refused, and stops at `limits.run`. It exits with 0 only when Claude
+Code reports success, and it refuses to start while another session is open.
+
+Conversations are saved on your machine after each `attach` and `run` and at `down`, in
+`~/.local/state/keelson` (or under `$XDG_STATE_HOME`), readable by your account only. They
+hold everything the agent read, secrets included, and stay until you delete them;
+`down --discard` deletes that instance's, and must be given while the instance exists:
+afterwards, delete its directory there by hand. Over 256 MB of them can't be saved, and
+`down` says so instead of removing the instance. No command puts them into a new instance until
+step 1.8.
+
 Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
 Until step 1.8 saves work, `down` refuses to remove an instance with uncommitted
 changes or new commits, or a stopped one it can't check, without `--discard`. The check
 is Git's, in `/workspace`, and it sees nothing else: a file Git ignores (a `.env`,
 anything under `node_modules`), a commit no branch or tag leads to any more, and every
-file outside `/workspace`, the agent's memory among them, are removed without a word.
+file outside `/workspace`, the agent's memory among them but not its conversations, are
+removed without a word.
 
 ## Fields
 
@@ -215,7 +238,7 @@ with no default and "no" under Required is simply absent when left out.
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
 | `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |
 | `agent.model.endpoint` | no | `default` | 1.2, 1.5 | One of the seams (plan §3). `default` is the provider's own API. The instance reaches it through the broker |
-| `agent.context_budget_tokens` | no | | 1.7, 6.3 | Warn when the starting context grows past this. No warning when absent |
+| `agent.context_budget_tokens` | no | | 1.7, 6.3 | `up` warns when the starting context is larger than this. No warning when absent |
 | `test_env.compose` | with `test_env` | | 2.1 | The Compose file for the test environment's services. Leave `test_env` out for a project with none |
 | `test_env.seed` | no | | 2.1 | A command that loads test data once the services are up |
 | `test_env.ready_check` | no | | 2.1 | A URL that answers once the app is ready |
@@ -226,7 +249,7 @@ with no default and "no" under Required is simply absent when left out.
 | `limits.memory` | no | `4g` | 1.3 | Memory the instance may use |
 | `limits.idle_timeout` | no | `30m` | 2.4 | An instance idle this long is saved and stopped. Its work is saved first, and `up --resume` brings it back |
 | `limits.run.max_turns` | no | `100` | 1.4 | A headless run stops at this many turns, or at `max_time`, whichever comes first |
-| `limits.run.max_time` | no | `1h` | 1.4 | |
+| `limits.run.max_time` | no | `1h` | 1.4 | An instance keeps the limits it was made with |
 | `limits.max_lifetime` | no | `24h` | 8.6 | The longest a cloud instance lives |
 | `limits.budget.warn_usd` | no | | 6.2 | Warn the owner when the instance has spent this much. Must be less than `pause_usd` |
 | `limits.budget.pause_usd` | no | | 3.7, 6.2 | The broker refuses model requests once the instance has spent this much. There is no default, and prompt-free mode is refused without it |

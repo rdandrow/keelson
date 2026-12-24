@@ -173,7 +173,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
   assert.deepEqual(settings.enabledPlugins, { "kit-dev@agent-skills-kit": true });
-  assert.deepEqual(settings.permissions, { disableBypassPermissionsMode: "disable" });
+  assert.deepEqual(settings.permissions, { disableBypassPermissionsMode: "disable", disableAutoMode: "disable" });
 
   // The plugin's recorded commit is the lock file's.
   const recorded = inImage(`grep -o '"gitCommitSha": *"[0-9a-f]*"' ${PLUGIN_SEED}/installed_plugins.json`);
@@ -183,15 +183,19 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   // settings file sets taken out of the environment: its init line still has the
   // plugin from the seed, and prompt-free mode is refused. The model's address is a
   // dead port, so no request is made.
-  const session = inImage(
-    "timeout 60 claude -p hi --permission-mode bypassPermissions --output-format stream-json --verbose --no-session-persistence 2>/dev/null | grep -m1 '\"subtype\":\"init\"'",
-    ["--user", "1000:1000", "-e", "HOME=/tmp"],
-  );
-  const init = JSON.parse(session.out) as { plugins: { name: string; path: string }[]; skills: string[]; permissionMode: string; claude_code_version?: string };
+  const session = (mode: string) =>
+    JSON.parse(inImage(
+      `timeout 60 claude -p hi --permission-mode ${mode} --output-format stream-json --verbose --no-session-persistence 2>/dev/null | grep -m1 '"subtype":"init"'`,
+      ["--user", "1000:1000", "-e", "HOME=/tmp"],
+    ).out) as { plugins: { name: string; path: string }[]; skills: string[]; permissionMode: string };
+  const init = session("bypassPermissions");
   const plugin = init.plugins.find((p) => p.name === "kit-dev");
   assert.ok(plugin?.path.startsWith(`${PLUGIN_SEED}/cache/`), JSON.stringify(init.plugins));
   assert.ok(init.skills.some((s) => s.startsWith("kit-dev:")), "the plugin's skills are loaded on the first run");
   assert.equal(init.permissionMode, "default");
+  // So is auto mode; a mode that isn't turned off is taken.
+  assert.equal(session("auto").permissionMode, "default");
+  assert.equal(session("acceptEdits").permissionMode, "acceptEdits");
 
   // No update path works, and the agent's user can't write the guardrails.
   const update = inImage("claude update 2>&1; claude install latest 2>&1; claude --version");
@@ -294,6 +298,23 @@ test("--source refuses a repository with submodules, whose files its .git direct
   if (rateLimited(built)) return t.skip(RATE_LIMIT);
   assert.equal(built.status, 1, built.stderr);
   assert.match(built.stderr, /keelson: the repository has submodules \(vendor\/lib\), which --source can't build/);
+});
+
+// The rest of these tests build for this machine's platform only, where a tool of the
+// builder's kind is also the image's kind.
+test("the toolbox is for the platform the image is for, whatever machine builds it", { skip }, (t) => {
+  const out = mkdtempSync(join(tmpdir(), "keelson-toolbox-test-"));
+  try {
+    // Bytes 18 and 19 of a program name the processor it is for.
+    for (const [target, machine] of [["linux/amd64", 0x3e], ["linux/arm64", 0xb7]] as const) {
+      const r = sh("docker", ["buildx", "build", "--target", "toolbox", "--platform", target, "--output", `type=local,dest=${out}`, "--file", fileURLToPath(new URL("../docker/project.Dockerfile", import.meta.url)), out]);
+      if (rateLimited(r)) return t.skip(RATE_LIMIT);
+      assert.equal(r.status, 0, r.stderr.slice(-2000));
+      assert.equal(readFileSync(join(out, "busybox")).readUInt16LE(18), machine, target);
+    }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip }, async () => {

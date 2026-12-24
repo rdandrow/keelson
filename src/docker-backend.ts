@@ -19,6 +19,8 @@ const LABELS: Record<keyof Labels, string> = {
   commit: "keelson.commit",
   created: "keelson.created",
   version: "keelson.version",
+  runMaxTurns: "keelson.run_max_turns",
+  runMaxTime: "keelson.run_max_time",
 };
 
 // `--label` arguments for every object of a group, the instance's own image included.
