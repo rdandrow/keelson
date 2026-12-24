@@ -3,7 +3,7 @@
 # seed-plugins.sh, setup.sh; see src/image.ts) and the build arguments below. It
 # isn't meant to be run by hand.
 #
-# The digest pins the tools stage. Dependabot bumps it (.github/dependabot.yml).
+# The digest pins the tools and toolbox stages. Dependabot bumps it (.github/dependabot.yml).
 
 # The project's base image, by digest. keelson build always names one.
 ARG BASE=scratch
@@ -12,12 +12,27 @@ ARG BASE=scratch
 # machine, whose .git directory is the build context named "app").
 ARG SOURCE_KIND=git
 
-# Runs on the machine's own platform whatever platform is being built, so nothing
-# here is emulated. Its output is the same files for every platform, apart from
-# which Claude Code binary is handed on.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
+# These run on the machine's own platform whatever platform is being built, so nothing
+# in them is emulated.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS builder
+
+# The static tools that stay in the image, so they are the ones for the image's own
+# platform and not the builder's. apt checks the package as it does any other.
+FROM builder AS toolbox-package
+ARG TARGETARCH
+WORKDIR /package
+RUN dpkg --add-architecture "$TARGETARCH" \
+	&& apt-get update \
+	&& apt-get download "busybox-static:$TARGETARCH" \
+	&& dpkg-deb --extract busybox-static_*.deb /package/files
+FROM scratch AS toolbox
+COPY --from=toolbox-package /package/files/bin/busybox /busybox
+
+# Its output is the same files for every platform, apart from which Claude Code binary
+# is handed on.
+FROM builder AS tools
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends busybox-static ca-certificates curl git gnupg \
+	&& apt-get install -y --no-install-recommends ca-certificates curl git gnupg \
 	&& rm -rf /var/lib/apt/lists/*
 ARG BUILDARCH
 ARG TARGETARCH
@@ -77,9 +92,9 @@ RUN /opt/keelson/setup.sh
 # The directories are made first, with their mode stated: a COPY that makes one gives
 # it the file's mode, which no user but root can then look inside, and Claude Code
 # carries on without managed settings it can't read (docs/runtime-claude-code.md,
-# section 2). The tools come from the tools stage, static and named by path: setup
+# section 2). The tools come from the toolbox stage, static and named by path: setup
 # could have replaced the image's own rm, or its shell.
-RUN --mount=type=bind,from=tools,source=/bin/busybox,target=/busybox \
+RUN --mount=type=bind,from=toolbox,source=/busybox,target=/busybox \
 	["/busybox", "sh", "-euc", "b=/busybox; d='/etc/claude-code /opt/keelson'; $b rm -rf $d /usr/local/bin/claude; $b mkdir -p $d; $b chmod 0755 $d"]
 COPY --from=tools --chown=0:0 /claude-target /usr/local/bin/claude
 COPY --from=tools --chown=0:0 /seed /opt/keelson/plugins
@@ -89,7 +104,7 @@ COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-set
 COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh
 # So do tools setup can't have replaced, for putting all of this back after it
 # (refresh.Dockerfile). Kept here so that `up` needs no other image.
-COPY --from=tools --chown=0:0 --chmod=0755 /bin/busybox /opt/keelson/busybox
+COPY --from=toolbox --chown=0:0 --chmod=0755 /busybox /opt/keelson/busybox
 # A claude left earlier on the PATH would run in place of the one checked above.
-RUN --mount=type=bind,from=tools,source=/bin/busybox,target=/busybox \
+RUN --mount=type=bind,from=toolbox,source=/busybox,target=/busybox \
 	["/busybox", "sh", "-euc", "c=$(command -v claude); if [ \"$c\" != /usr/local/bin/claude ]; then echo \"keelson: claude on the image's PATH is $c, not the one the build checked\" >&2; exit 1; fi"]

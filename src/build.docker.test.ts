@@ -296,6 +296,23 @@ test("--source refuses a repository with submodules, whose files its .git direct
   assert.match(built.stderr, /keelson: the repository has submodules \(vendor\/lib\), which --source can't build/);
 });
 
+// The rest of these tests build for this machine's platform only, where a tool of the
+// builder's kind is also the image's kind.
+test("the toolbox is for the platform the image is for, whatever machine builds it", { skip }, (t) => {
+  const out = mkdtempSync(join(tmpdir(), "keelson-toolbox-test-"));
+  try {
+    // Bytes 18 and 19 of a program name the processor it is for.
+    for (const [target, machine] of [["linux/amd64", 0x3e], ["linux/arm64", 0xb7]] as const) {
+      const r = sh("docker", ["buildx", "build", "--target", "toolbox", "--platform", target, "--output", `type=local,dest=${out}`, "--file", fileURLToPath(new URL("../docker/project.Dockerfile", import.meta.url)), out]);
+      if (rateLimited(r)) return t.skip(RATE_LIMIT);
+      assert.equal(r.status, 0, r.stderr.slice(-2000));
+      assert.equal(readFileSync(join(out, "busybox")).readUInt16LE(18), machine, target);
+    }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test("the image build stops at a checksum the signed list doesn't give, and at another signing key", { skip }, async () => {
   assert.ok(dockerRuns, `CI must run this test, and Docker isn't running with the containerd image store: ${docker.stderr}${store.stdout}`);
   const { SIGNING_KEY, releaseChecksums, releaseManifestUrl } = await import("./runtime.ts");
