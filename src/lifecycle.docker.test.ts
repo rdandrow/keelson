@@ -432,10 +432,12 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   sh("docker", ["exec", `keelson-${id}-agent`, ...endSessions()]);
   await new Promise((r) => setTimeout(r, 4000));
   assert.equal(inPart(id, "agent", "ls /tmp/started 2>/dev/null; true").out, "");
-  // More than is saved, in a file that takes no room.
-  inPart(id, "agent", "cd ~/.claude/projects/-workspace; c=$(ls *.jsonl | head -1); mkdir -p ${c%.jsonl}; truncate -s 300M ${c%.jsonl}/large");
+  // More than is saved, in a file that takes no room. The conversation is this test's own:
+  // a run interrupted early leaves none.
+  const conversation = "~/.claude/projects/-workspace/0a11c1de-0000-4000-8000-000000000001";
+  inPart(id, "agent", `mkdir -p ${conversation}; echo '{}' > ${conversation}.jsonl; truncate -s 300M ${conversation}/large`);
   assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell/);
-  inPart(id, "agent", "rm ~/.claude/projects/-workspace/*/large");
+  inPart(id, "agent", `rm ${conversation}/large`);
   await down(id);
 });
 
