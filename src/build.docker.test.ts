@@ -173,7 +173,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
   assert.deepEqual(settings.enabledPlugins, { "kit-dev@agent-skills-kit": true });
-  assert.deepEqual(settings.permissions, { disableBypassPermissionsMode: "disable" });
+  assert.deepEqual(settings.permissions, { disableBypassPermissionsMode: "disable", disableAutoMode: "disable" });
 
   // The plugin's recorded commit is the lock file's.
   const recorded = inImage(`grep -o '"gitCommitSha": *"[0-9a-f]*"' ${PLUGIN_SEED}/installed_plugins.json`);
@@ -183,15 +183,19 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   // settings file sets taken out of the environment: its init line still has the
   // plugin from the seed, and prompt-free mode is refused. The model's address is a
   // dead port, so no request is made.
-  const session = inImage(
-    "timeout 60 claude -p hi --permission-mode bypassPermissions --output-format stream-json --verbose --no-session-persistence 2>/dev/null | grep -m1 '\"subtype\":\"init\"'",
-    ["--user", "1000:1000", "-e", "HOME=/tmp"],
-  );
-  const init = JSON.parse(session.out) as { plugins: { name: string; path: string }[]; skills: string[]; permissionMode: string; claude_code_version?: string };
+  const session = (mode: string) =>
+    JSON.parse(inImage(
+      `timeout 60 claude -p hi --permission-mode ${mode} --output-format stream-json --verbose --no-session-persistence 2>/dev/null | grep -m1 '"subtype":"init"'`,
+      ["--user", "1000:1000", "-e", "HOME=/tmp"],
+    ).out) as { plugins: { name: string; path: string }[]; skills: string[]; permissionMode: string };
+  const init = session("bypassPermissions");
   const plugin = init.plugins.find((p) => p.name === "kit-dev");
   assert.ok(plugin?.path.startsWith(`${PLUGIN_SEED}/cache/`), JSON.stringify(init.plugins));
   assert.ok(init.skills.some((s) => s.startsWith("kit-dev:")), "the plugin's skills are loaded on the first run");
   assert.equal(init.permissionMode, "default");
+  // So is auto mode; a mode that isn't turned off is taken.
+  assert.equal(session("auto").permissionMode, "default");
+  assert.equal(session("acceptEdits").permissionMode, "acceptEdits");
 
   // No update path works, and the agent's user can't write the guardrails.
   const update = inImage("claude update 2>&1; claude install latest 2>&1; claude --version");

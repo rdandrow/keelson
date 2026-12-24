@@ -131,6 +131,7 @@ The managed settings that matter to Keelson, all **docs**
 | `allowManagedMcpServersOnly` | Only the managed list of MCP servers applies |
 | `permissions.deny` | Refused in every mode, prompt-free included |
 | `permissions.disableBypassPermissionsMode` | Set to the text `"disable"`, nobody can enter prompt-free mode ([permissions](https://code.claude.com/docs/en/permissions)). Keelson sets it until step 3.7's conditions hold |
+| `permissions.disableAutoMode` | Set to the text `"disable"`, nobody can select auto mode ([permission modes](https://code.claude.com/docs/en/permission-modes)). Keelson sets it until step 3.7, see below |
 | `requiredMinimumVersion`, `requiredMaximumVersion` | Claude Code refuses to start outside the range |
 | `env` | Environment variables for every session and its child processes |
 
@@ -159,6 +160,16 @@ set to `"disable"` there, an ordinary user's session asked for
 the managed file removed, the same command started in `bypassPermissions`. And the
 variables in the managed file's `env` took effect with none of them in the process's
 environment: updates stayed blocked and the plugin seed was found.
+
+**A terminal session starts in auto mode unless that is turned off.** **Docs:** "auto
+mode is the built-in starting permission mode for interactive terminal and VS Code
+sessions" ([permission modes](https://code.claude.com/docs/en/permission-modes)). In it
+a classifier answers most of the questions a person would be asked, which plan §3
+rules out before the gate exists. **Tested (2026-12-23, in an instance):** an attached
+session showed "auto mode on". With `permissions.disableAutoMode` set to `"disable"` in
+the managed file it showed "manual mode on", and a headless session asked for
+`--permission-mode auto` started in `default`. A headless session that names no mode
+starts in `default` either way.
 
 **Docs don't say** who must own the managed file or which permissions it needs.
 Keelson makes it owned by root and not writable by the agent's user (step 3.2), and
@@ -453,8 +464,8 @@ the changes, and the plan's steps now say them.
   file doesn't remove the gate; `--bare`, `--safe-mode`, `--settings` and
   `--setting-sources` on a second `claude` process don't either, or if one does, that it gets nowhere without
   the broker.
-- **3.7 Prompt-free mode.** `permissions.disableBypassPermissionsMode` stays
-  `"disable"` in managed settings until every condition holds. The spending limit is the broker's, counted
+- **3.7 Prompt-free mode.** `permissions.disableBypassPermissionsMode` and
+  `permissions.disableAutoMode` stay `"disable"` in managed settings until every condition holds. The spending limit is the broker's, counted
   from provider responses; `--max-budget-usd` is a second, weaker limit for headless
   runs.
 - **3.3, 3.4 and 3.6** each gain one test from the table below: provider-side

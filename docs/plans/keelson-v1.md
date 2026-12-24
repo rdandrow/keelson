@@ -196,7 +196,9 @@ question that blocks Phase 1.
   signed checksum list. Every update path is off (`DISABLE_UPDATES`, which also stops
   a manual update; `DISABLE_AUTOUPDATER` doesn't), and so is its non-essential
   traffic. Prompt-free mode is disabled in the image's managed settings
-  (`permissions.disableBypassPermissionsMode`) until 3.7.
+  (`permissions.disableBypassPermissionsMode`) until 3.7, and so is auto mode
+  (`permissions.disableAutoMode`, added in 1.4, which found a terminal session starts
+  in it).
   `up` runs a digest from the lock file, never a tag. It uses the base branch's lock
   file. When the owner passes a manifest path on the host, it uses the lock file next to
   that manifest, which is how an image built locally is run before its lock is merged.
@@ -555,7 +557,8 @@ owner opens the preview URL.
 
   Prompt-free mode starts only when the gate, the broker, the egress allowlist, the
   spending limit, the checks from 3.2 and the hardening from 3.6 are all active, and
-  startup refuses it otherwise. If any of them stops working while the instance runs, the
+  startup refuses it otherwise. Decide then whether auto mode, which both settings keep
+  off until this step (1.2), stays off. If any of them stops working while the instance runs, the
   instance pauses. A test kills the keeper during a task and shows the supervisor in the
   instance stops the agent when the heartbeat is missed (0.6).
 - [ ] **3.8 Ship through the gate.** Pushing the work branch and opening a PR are

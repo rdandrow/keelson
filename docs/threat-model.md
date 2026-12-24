@@ -139,8 +139,9 @@ a gap.
 Phases 1 and 2 ship instances with no gate, broker policy or egress allowlist. What
 stands in for them until then:
 
-- **Claude Code's own permission prompts stay on** (plan §3). Prompt-free mode is
-  turned off in settings until step 3.7's conditions hold.
+- **Claude Code's own permission prompts stay on** (plan §3). Prompt-free mode, and the
+  auto mode a terminal session would otherwise start in, are turned off in settings
+  until step 3.7's conditions hold.
 - **A headless run can't ask anyone**, so a call that would prompt is refused, and
   the run gets a named list of tools (1.4).
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the
