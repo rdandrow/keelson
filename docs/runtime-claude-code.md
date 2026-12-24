@@ -22,7 +22,8 @@ Each answer says where it comes from:
 The trials of 2026-12-14 weren't run inside a container, as an unprivileged user, or
 with settings in the managed location. Those are the conditions an instance runs
 under, so step 3.2 repeats the hook trials there. Step 1.2's trials on 2026-12-15 were
-run in the image it builds (Linux, in Docker), and say so.
+run in the image it builds (Linux, in Docker), and say so. Step 1.4's, on 2026-12-23,
+were run in an instance, as root, against a stand-in for the model's API.
 
 ## Summary
 
@@ -273,6 +274,11 @@ work in `-p` doesn't include it. The documented route is the Agent SDK's
 `getContextUsage()`, which returns the same breakdown
 ([TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript)).
 
+**Tested again in an instance (1.4, 1.7):** the same command answered in half a second with
+no network, no key and no model. The `**Tokens:**` line of its text gives the total to
+three digits (`13.1k`). With `--no-session-persistence` it leaves no session behind. Step
+1.7 uses it, and not the SDK's call, which would add a package to every image.
+
 A third figure needs neither: the first model request's input tokens (new, cache
 read and cache creation together), which the broker sees. In one trial that came to
 about 19,700 tokens; `/context` in another, without the MCP server, said 14,400, and
@@ -313,8 +319,26 @@ paths) without sizes. It is a cheap way to compare two instances (step 7.4).
   to a transcript on disk: file contents, command output, pasted text", and
   "Transcripts and history are not encrypted at rest." A saved session is as
   sensitive as everything the agent read. See `docs/threat-model.md`.
-- **Unverified:** that a session copied into a new container at the same working
-  directory resumes there. Step 1.4 tests it; it is how a session survives `down`.
+- **A copied session resumes elsewhere.** **Tested (1.4):** the files under
+  `~/.claude/projects/`, copied into a new container with the same working directory,
+  were resumed there with `--resume <id>`. It is how a session survives `down`.
+- **`--continue` isn't "the latest".** **Docs:** it "Skips sessions created with `claude
+  -p` or the Agent SDK" ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
+  Keelson passes the ID of the newest file instead.
+- **A closed terminal doesn't end a session in a container.** **Tested (1.4):** with
+  `docker exec -it`, closing the terminal, and ending or killing Docker's command, each
+  left the `claude` process running. A signal to that process (`SIGTERM`) ended it, and
+  its conversation could be resumed.
+- **A first start needs the publisher's API, and a mark skips it.** **Tested (1.4):** in a
+  new configuration directory a terminal session stopped with "Failed to connect to
+  api.anthropic.com", with `ANTHROPIC_BASE_URL` pointing at a server that answered. With
+  `"hasCompletedOnboarding": true` in `~/.claude.json` it started. No page documents that
+  field. It then asks once for each folder whether to trust it; a headless run doesn't.
+- **An attached session takes the model's address and key from settings.** **Tested
+  (1.4):** with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, or an API key, in the
+  process's environment, it said "Not logged in" and sent nothing. With the address and
+  the token in the `env` of `~/.claude/settings.json` it worked. A headless run took
+  either. Why is **unverified**; 1.5 puts them in managed settings and tests both.
 - **Before Phase 3** a headless run has nobody to answer a prompt. **Tested:** with
   `--permission-mode manual --permission-prompts none`, and with
   `--permission-mode dontAsk`, a call that would have asked was refused at once and
@@ -327,9 +351,21 @@ paths) without sizes. It is a cheap way to compare two instances (step 7.4).
   confirm a list of tools that "can't reach outside", as step 1.4 expected, and 1.4
   doesn't rely on the defaults. It names the tools a run may use with `--tools`:
   the file tools (`Read`, `Grep`, `Glob`, `Edit`, `Write`), which act only on the
-  instance's files, and no web tool. The shell is included only if 1.4's own test
-  shows that no command in the built-in read-only set makes a network connection;
-  otherwise a headless run has no shell until Phase 3.
+  instance's files, and no web tool.
+- **What a headless run has until Phase 3.** **Tested (1.4), in an instance:**
+  - **No shell.** Of about twenty commands tried with `dontAsk`, `ls`, `date`, `git status`,
+    `git log`, `man` and `docker ps` ran. `docker ps` connects to whatever `DOCKER_HOST` names, so
+    the built-in set does reach the network. `curl`, `git fetch`, `git ls-remote`, `gh`,
+    `ping` and a redirect to `/dev/tcp` were refused.
+  - **Edits in the checkout only.** `--allowedTools "Edit(//workspace/**)"` let `Write`
+    and `Edit` work there. A path outside, or through a link that leads outside, was
+    refused, and so were `.git/` and `.claude/` inside. Claude Code's own memory directory
+    (`~/.claude/projects/<project>/memory/`) could still be written.
+  - **No MCP servers.** `--tools` covers built-in tools only (**docs**), and a server named
+    in the repository's `.mcp.json` started without asking. `--strict-mcp-config` stopped
+    it.
+  - **Hooks still run**, from the repository's settings and plugins, with whatever network
+    the instance has. The broker is what limits them (1.5, 3.3).
 
 ## 7. Limits on a headless run
 
@@ -337,7 +373,7 @@ paths) without sizes. It is a cheap way to compare two instances (step 7.4).
 |---|---|---|
 | Turns | `--max-turns <n>`. Result: `subtype: "error_max_turns"`, exit code 1 | Tested. The flag is in the docs but not in `--help` |
 | Spend | `--max-budget-usd <amount>`. Result: `subtype: "error_max_budget_usd"`, exit code 1. Sub-agents count | Tested |
-| Time | **None.** No flag or variable limits a run's wall-clock time | Docs searched, help read |
+| Time | **None.** No flag or variable limits a run's wall-clock time. Keelson runs it under a timer (1.4) | Docs searched, help read |
 | One shell command | `BASH_DEFAULT_TIMEOUT_MS` (2 minutes), `BASH_MAX_TIMEOUT_MS` (10 minutes) | Docs |
 | One MCP call | `MCP_TOOL_TIMEOUT`, very long by default | Docs |
 
@@ -437,7 +473,7 @@ the changes, and the plan's steps now say them.
   each marketplace pinned to the full commit the lock file records, and enabled in
   managed settings. The image sets `CLAUDE_CODE_PLUGIN_SEED_DIR` and
   `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` (section 9).
-- **1.4 Sessions.** Keelson enforces `limits.run.max_time` itself, by stopping the
+- **1.4 Sessions** (done; section 6 has what it found). Keelson enforces `limits.run.max_time` itself, by stopping the
   run, because Claude Code has no time limit. `max_turns` maps to `--max-turns`.
   Before Phase 3 a headless run uses `--permission-prompts none` and an explicit
   `--tools` list: the file tools, and the shell only if a test shows its read-only
@@ -449,7 +485,7 @@ the changes, and the plan's steps now say them.
   telemetry's per-request events and are the agent's word. Test that the export
   works with non-essential traffic off. A headless run's total isn't a `usage`
   event. Never read the session file for usage.
-- **1.7 Starting context.** Use `/context` in a headless run or the SDK's
+- **1.7 Starting context** (done; section 5). Use `/context` in a headless run or the SDK's
   `getContextUsage()`, behind one function, and test it against the pinned version,
   since the first is undocumented. Say which figure is shown.
 - **3.1 Gate.** The hook is registered with `onFailure: "block"` and a short
@@ -486,9 +522,8 @@ the changes, and the plan's steps now say them.
 | Whether provider-side tools pass through `PreToolUse` | 3.3 |
 | Which hosts Claude Code needs with the broker as its only route | 3.4 |
 | Whether the OpenTelemetry export works with non-essential traffic off | 1.6 |
-| Whether any command in the shell's built-in read-only set reaches the network | 1.4 |
-| A session copied to a new container resumes | 1.4 |
-| `/context` in `-p` keeps working across versions | 1.7, at each change of pin |
+| Why an attached session ignores the model's address and key in its environment | 1.5 |
+| `/context` in `-p`, and the field that marks the first start done, keep working across versions | At each change of pin (`src/lifecycle.docker.test.ts` fails if either stops) |
 | Claude Code refuses prompt-free mode as root | 3.6 |
 | The agent's user can't make the managed settings unreadable, and Keelson notices unreadable ones before a session starts | 3.2 |
 | A plugin kept outside its marketplace's repository is pinned by the marketplace's entry | 1.2, when a project first lists one |

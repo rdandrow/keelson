@@ -7,7 +7,7 @@ finished project.**
 the structure underneath your agents.* Pronounced "KEL-sun".
 
 > Status: **early building**. `keelson build` makes a project's image and its lock file,
-> and `up`, `list`, `attach` and `down` run instances of it on Docker, but only for
+> and `up`, `list`, `attach`, `run` and `down` run instances of it on Docker, but only for
 > people working on Keelson: signing in, and with it any access to a model or GitHub,
 > comes next (plan step 1.5). What else exists so far: the
 > [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a record

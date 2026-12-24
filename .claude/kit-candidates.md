@@ -129,3 +129,37 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   whose tests were all skipped as its own result. Evidence: here one Docker mutation was
   "killed" by Docker Hub's rate limit, and three "survived" because the test skipped;
   with the base image pinned to a local digest, all of them failed on their assertions.
+- KC-46 [open] 2026-12-23 (kit-dev:work-step, container-image.md): In a build for several
+  platforms, a stage marked `--platform=$BUILDPLATFORM` produces programs for the
+  builder. Copy from it only what was fetched for `$TARGETARCH`, and test by reading the
+  program's ELF header (bytes 18 and 19), not by running it. Evidence: here a static
+  busybox of the builder's kind sat in images of the other kind from one PR to the next;
+  every trial passed, because the machine that built the image could also run the tool in it.
+- KC-47 [open] 2026-12-23 (kit-dev:work-step, checking-tools.md): `docker exec` doesn't end
+  what it started when its own client goes: closing the terminal, or a signal to the
+  client, leaves the process running in the container with no terminal anyone can reach. A
+  tool that opens sessions this way must find and end the earlier one, and a trial of it
+  should list the processes left after the terminal closes. Evidence: tried here three ways
+  on Docker 29.10; each `attach` had been leaving one behind since the step before.
+- KC-48 [open] 2026-12-23 (kit-dev:work-step, checking-tools.md): Check an agent CLI's
+  defaults in a terminal session as well as a headless one: they differ. Under Python's
+  `pty.fork()` a script can start one, type, and read the screen. Evidence: every check of
+  "the permission prompts stay on" here had been headless, where that was the default; a
+  terminal session of the same version started in auto mode. The model's address and key
+  were also taken from the environment headless, and ignored in a terminal.
+- KC-49 [open] 2026-12-23 (new: kit-testing:agent-cli-stub): A procedure for testing a
+  program that runs an agent CLI, with no credential and no cost: a stand-in for the model's
+  API on loopback whose answer is chosen by the prompt (make this tool call, loop, never
+  answer, repeat what was remembered). It shows permissions, limits, resume and history
+  end to end. Local code: `src/model-stub.test-helper.ts`, and
+  `.claude/skills/instance-trial/`. Evidence: plan steps 1.4 and 1.7 here were built and
+  tested before any model was reachable.
+- KC-50 [open] 2026-12-23 (kit-testing:review-tests): A test that expects a refusal should
+  read the refusal itself, not only that the thing didn't happen. Evidence: here a write to
+  a settings file "didn't happen" because the tool wants a file read first; the permission
+  rule under test had never been asked.
+- KC-51 [open] 2026-12-23 (kit-dev:run-locally, Shell traps): A file name that starts with
+  "-" is an option to the tool it is passed to. Agent CLIs make such names (Claude Code keeps
+  a project's sessions in a directory named after its path, `-workspace`): write
+  `./<name>` in a loop over found files. Evidence: `base64 -w 0 -workspace/x` failed here
+  with "invalid number 'orkspace/x'".

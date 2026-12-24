@@ -41,7 +41,11 @@ current source of work.
   base images are pinned by digest, which Dependabot bumps.
 - `src/runtime.ts`: the one Claude Code version images carry. Changing it means
   re-running the trials in `docs/runtime-claude-code.md` (a test ties the two).
-- `src/lifecycle.ts`: what `up`, `list`, `attach` and `down` do, over the backend interface
+- `src/session.ts`: the scripts that open, run, end, measure and save Claude Code's
+  sessions in an instance, and what is read from their output. `src/state-store.ts` is
+  where what outlives an instance is kept. `src/model-stub.test-helper.ts` stands in for the
+  model's API in an instance: no test or trial needs a key.
+- `src/lifecycle.ts`: what `up`, `list`, `attach`, `run` and `down` do, over the backend interface
   (`src/backend.ts`), whose Docker implementation is `src/docker-backend.ts`.
   `src/keeper.ts` runs in the keeper's container, `src/rules.ts` reads a base branch's
   manifest and lock file, and `src/refresh.ts` settles which image an instance starts

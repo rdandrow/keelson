@@ -104,6 +104,7 @@ a gap.
 | The keeper restarts and comes back without its credentials | 1.3 and 1.5: it is `locked` and the broker refuses until the owner's CLI hands them back |
 | The agent loosens its next instance, or changes a CI workflow, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
 | Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
+| A file name or link the agent makes leads a saved conversation out of its place, on the owner's machine or in the next instance | 1.4 names are checked before they are paths, links are skipped, and nothing is unpacked |
 | A user override loosens a team guardrail | 7.3 floor |
 | A changed image, plugin or runtime version reaches instances unreviewed, or Claude Code updates itself | 1.2 lock file, pinned version with updates off, 7.2 images pulled by digest |
 | The Claude Code binary or its checksum list is changed where it is downloaded from | 1.2 the build checks the list's signature against a key fingerprint held in Keelson, refusing a revoked or expired key, and the binary against the list and the lock file |
@@ -123,14 +124,14 @@ a gap.
 | A credential is read from a label, an environment variable or `inspect` output | 1.5 credentials reach the keeper over `exec`'s input only, with a test |
 | Memory poisoning, or memory leaking between projects or users | 4.2 review before keeping, 4.4 separation |
 | Reviewed memory is edited by the agent before the next session loads it | 4.1 it reaches the session by a route the agent's user can't write |
-| Session history, which holds what the agent read, is read by someone other than the owner | 1.4 kept in the state store under the owner; 7.2 readable by its owner only in the shared store |
+| Session history, which holds what the agent read, is read by someone other than the owner | 1.4 kept in the state store under the owner, in a directory only their account can open; 7.2 readable by its owner only in the shared store |
 
 ### Cost and loss
 
 | Threat | Addressed by |
 |---|---|
 | Runaway cost | 1.4 run limits, 2.4 idle timeout, 3.7 spending limit, 6.2 budgets, 8.6 cloud limits |
-| A headless run never ends: Claude Code has no time limit of its own | 1.4 Keelson stops the run at `limits.run.max_time` |
+| A headless run never ends: Claude Code has no time limit of its own | 1.4 a timer in the instance stops the run at `limits.run.max_time`, whatever happens to the owner's machine |
 | Work lost when an instance stops or crashes | 1.8 saved work, 4.2 memory checkpoints |
 | Resources left behind after teardown | 2.3 leftover check, 8.6 sweep for orphans |
 
@@ -143,7 +144,8 @@ stands in for them until then:
   auto mode a terminal session would otherwise start in, are turned off in settings
   until step 3.7's conditions hold.
 - **A headless run can't ask anyone**, so a call that would prompt is refused, and
-  the run gets a named list of tools (1.4).
+  the run gets the file tools only, edits only the checkout, and loads no MCP server
+  (1.4). The repository's own hooks and plugins still run in it.
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the
   instance's own scoped access allows.
 - **The network is closed, not filtered.** The agent's container has no route out
@@ -189,7 +191,7 @@ Accepted for V1.
   never enters the instance.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept
-  for its owner only, and a secret the agent read is in it.
+  for its owner only, until they delete it, and a secret the agent read is in it.
 - **Event logs are kept until someone deletes them.** A log holds the owner's
   identity, file paths and command lines, and Keelson deletes none on its own in V1
   (`docs/event-log.md`).

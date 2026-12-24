@@ -84,7 +84,8 @@ group made for it, and 1.8 adds the part.
 
 ## The state store interface (seam 6)
 
-Everything that must outlive an instance goes through five calls on keys of the form
+Everything that must outlive an instance goes through five calls (`src/state-store.ts`;
+`append` joins them in 1.6) on keys of the form
 `<owner id>/<project>/<kind>/<name>`. The kinds are `events`, `memory`, `pending` (memory not
 yet reviewed), `work` and `sessions`. Under every kind but `memory`, a name has the
 form `<instance id>/<rest>`, so each instance's objects sit under a prefix of their
@@ -97,16 +98,22 @@ objects and no other's.
 | `append(key, bytes)` | Adds to the end of an object. Only event logs use it |
 | `get(key)` | Reads an object as a stream |
 | `list(prefix)` | Names the keys under a prefix |
-| `delete(key)` | Removes one object |
+| `delete(key or prefix)` | Removes one object, or everything under a prefix |
 
 A key starts with the owner's numeric ID, so the remote store can limit each member
 to their own prefix (7.2), and a renamed login keeps its data. Every such limit, and
 every `list`, uses the prefix with its trailing `/` (`12/`, never `12`), or member
 12's limit would also cover member 123's keys. The same goes for an instance's ID.
 
+**The local store** is `$XDG_STATE_HOME/keelson`, or `~/.local/state/keelson`, on macOS
+too. Only the owner's account can open it. A key holds letters, digits, `.`, `_`, `-` and
+`/` only, because an instance names some of its objects and a key becomes a path here.
+
 **Who writes.** While an instance runs, its keeper appends the event log and writes
 memory checkpoints and saved work. At `down` the CLI checks that the last of them
-arrived before it destroys anything.
+arrived before it destroys anything. The CLI itself writes the `sessions` kind: the
+conversations, after each `attach` and `run` and at `down`, and the size of the starting
+context, at `up` (**Sessions**).
 
 **How the keeper reaches the store.** A store implementation says how a keeper is
 connected to it, and the CLI puts that in the `spec`. The local directory answers
@@ -178,6 +185,7 @@ and labels "are static for the lifetime of the object"
 | `keelson.commit` | The base branch's commit the instance started from |
 | `keelson.created` | When `up` ran, in UTC |
 | `keelson.version` | The Keelson version that made it |
+| `keelson.run_max_turns`, `keelson.run_max_time` | The manifest's `limits.run`. Later commands have no manifest to read, and the checkout's copy is the agent's to edit |
 | `keelson.fingerprint` | See **Identical instances**. Added by 7.4 |
 
 Labels never hold a secret: anyone who can list containers can read them.
@@ -192,7 +200,8 @@ or whose GitHub token has expired, is `locked`, and `list` names which.
 |---|---|---|---|
 | Running | Running, holding credentials | `running` | |
 | Running | Running, missing a credential or holding an expired one | `locked` (GitHub, the model, or both) | Hands them back or renews them, if the owner ran the command |
-| Running | Stopped or missing | `unguarded` | Stops the agent's container at once |
+| Running or paused | Stopped, paused or missing | `unguarded` | Stops the agent's container at once |
+| Paused, or in a state Keelson doesn't know | Running | `paused` | Offers `up --resume`, which stops the container and starts it again: files are kept, and what was running isn't |
 | Stopped, never started or missing | Either | `stopped` | Offers `up --resume` or `down` |
 
 A keeper that Docker is restarting is given two seconds to come back before it counts
@@ -226,7 +235,7 @@ The plan called this the host process. It is everything that must keep running
 between CLI commands, and there is **one per instance**.
 
 **What it runs:** the credential broker (1.5), the egress proxy (3.4), the event log
-writer (1.6), the idle timer (2.4), a headless run's time limit (1.4), approval
+writer (1.6), the idle timer (2.4), approval
 timeouts (3.5), memory checkpoints (4.2), and the spending limit (3.7).
 
 **Why a container per instance, and not one process per host:**
@@ -355,6 +364,31 @@ start it again: `always` will "Always restart the container if it stops". **Docs
 ([start containers automatically](https://docs.docker.com/engine/containers/start-containers-automatically/)):
 `on-failure` "doesn't restart the container if the daemon restarts". If the agent's
 container crashes, it stays down, `list` shows `stopped`, and the owner resumes.
+
+### Sessions
+
+A session is a Claude Code process in the agent's container, and a conversation is the
+file it writes. `src/session.ts` holds the scripts that open, run, end and save them, run
+by the image's own static shell (`/opt/keelson/busybox`), since a project's image may hold
+any shell.
+
+- **One process writes to a conversation at a time.** **Tested** (1.4): when the owner's
+  terminal closes, is killed or is ended, Docker leaves the process it started running in
+  the instance, and nothing can open its terminal again. So a session is found by looking
+  for Claude Code's processes, not by a record of who started one. `attach` ends what it
+  finds and carries the conversation on; `run` refuses (plan D28, D29). Two commands
+  started in the same instant could both find nothing: the owner is one person, and the
+  cost is a conversation with mixed lines.
+- **A run's time limit is a timer in the instance**, not in the keeper, which can't reach
+  into the agent's container, nor in the CLI, whose machine may be off. In a headless run
+  the agent has no shell to end the timer with. Hooks and plugins of the repository run
+  there too, and could: they are the base branch's, or were changed in an attached
+  session with the owner watching.
+- **Conversations are copied out as data**, as names and contents. No archive the agent
+  could shape is unpacked, a name that isn't plain is skipped, and links aren't followed.
+  Claude Code's own memory isn't copied: 4.2 collects it for review.
+- **A command that never came back saves nothing.** What was said after a closed terminal
+  is in the instance until the next `attach`, `run` or `down` saves it.
 
 ### What notices a dead keeper
 

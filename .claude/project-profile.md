@@ -12,7 +12,7 @@ rather than deleting the section, so skills can tell "not applicable" from
 
 TypeScript on Node 26 (`.nvmrc`), run directly by stripping types, with no build step;
 Bash for the repo scripts and the git hook. A command-line tool (`src/cli.ts`), one
-package, npm: `validate`, `build`, `up`, `list`, `attach`, `down`. Two runtime
+package, npm: `validate`, `build`, `up`, `list`, `attach`, `run`, `down`. Two runtime
 dependencies: `ajv` (JSON Schema) and `yaml`. `build` and `up` run Docker (buildx, with
 the containerd image store) and read a remote with Git; the other instance commands run
 Docker only.
@@ -213,6 +213,10 @@ Docker only.
     where the check doesn't look (an ignored file, outside the directory it reads, a
     commit no branch has), and run the command. Finding behind it: PR #14, `down` with
     no `--discard` removed an instance holding a `.env` and files outside `/workspace`
+  - A binary copied from one build stage to another: read its ELF header in an image built
+    for the other platform. Finding behind it: PR #10's toolbox came from a stage that
+    runs on the builder's platform, and worked wherever it was tried, on the machine that
+    built it (found in PR #15)
   - A container state nobody put there on purpose: `docker pause` each part, then run
     every command. Finding behind it: PR #14, a paused keeper made the first
     `up --resume` fail and the second work

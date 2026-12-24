@@ -273,7 +273,10 @@ and `ANTHROPIC_API_KEY` set to a placeholder, Claude Code 2.1.332 sent
 `POST <base>/v1/messages?beta=true` with the placeholder in `x-api-key`. The broker
 replaces that header. Plain HTTP was accepted for a loopback address. **Unverified:**
 that it is accepted for the keeper's name on the instance's network; 1.5 tests it
-first, and the fallback is a relay on the instance's loopback address.
+first, and the fallback is a relay on the instance's loopback address. **Tested in an
+instance (1.4):** an attached session ignored both variables in its environment and took
+them from a settings file's `env` (`docs/runtime-claude-code.md`, section 6), so 1.5 sets
+them there.
 
 **Tested, and the reason the instance must hold no sign-in.** With no API key set,
 the same command sent the machine's Claude subscription sign-in, as
