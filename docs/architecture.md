@@ -386,7 +386,8 @@ any shell.
   session with the owner watching.
 - **Conversations are copied out as data**, as names and contents. No archive the agent
   could shape is unpacked, a name that isn't plain is skipped, and links aren't followed.
-  Each save replaces the last, and more than 256 MB is refused with what to do, since it
+  A save adds to the last one and removes nothing the instance no longer has. More than
+  256 MB is refused with what to do, since it
   passes through the CLI's memory.
 - **`down` checks for unsaved work twice**: before it ends a session, so a refusal leaves
   the session alone, and after, since the session could write until then.

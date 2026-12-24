@@ -12,6 +12,7 @@ import type { Lock } from "./lock.ts";
 import { validateManifest } from "./manifest.ts";
 import type { Rules } from "./rules.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
+import { sessionPrefix } from "./session.ts";
 import { Failure, type ExecResult, type Tools } from "./tools.ts";
 
 const hex = (c: string, n = 64) => c.repeat(n);
@@ -633,6 +634,18 @@ test("down refuses what a session wrote while it was being ended", async () => {
   const w = await running({ answer: (call) => (call === "agent: keelson-end" ? void (ended = true) : ended && call.startsWith("agent: status") ? { stdout: "?? new\n" } : undefined) });
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/has uncommitted changes/));
   assert.equal(w.groups.size, 1);
+});
+
+test("a discard also deletes what another terminal saved while the instance was being removed", async () => {
+  const w = await running();
+  const { destroy } = w.ctx.backend;
+  const key = `${sessionPrefix((w.groups.get(w.id) as Group).labels)}history/late`;
+  w.ctx.backend.destroy = async (id) => {
+    await w.ctx.store.put(key, Buffer.from("x"));
+    return destroy(id);
+  };
+  await down(w.id, { discard: true }, w.ctx);
+  assert.equal(await w.ctx.store.get(key), undefined);
 });
 
 test("conversations that can't be deleted stop a discard, so it can be tried again", async () => {

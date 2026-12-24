@@ -362,7 +362,7 @@ test("a session a closed terminal left is found, keeps a run out, and is taken o
 
   const busy = await keelson(["run", id, "x"]);
   assert.deepEqual([busy.code, busy.stdout], [1, ""]);
-  assert.match(busy.stderr, /a session is open in .* takes it over/);
+  assert.match(busy.stderr, /a session is open in .* opens it/);
   terminal("again");
   await until("the second terminal's answer", () => (history().match(/HEARD heron otter/g) ?? []).length === 2);
   // One conversation, and one process writing to it.
@@ -383,7 +383,7 @@ test("a removed instance's conversation carries on in a new one", { skip }, asyn
   await new Promise((r) => setTimeout(r, 1100));
   await keelson(["run", id, "REMEMBER second"]);
   // Neither a link nor Claude Code's own memory comes along.
-  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; echo x > ../-n; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
+  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; echo x > ../-n; mkdir -p ../'y\n/etc'; echo x > ../'y\n/etc/passwd'; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
   const group = (await dockerBackend(createTools({ write() {} })).list()).find((g) => g.labels.instance === id);
   assert.ok(group);
   await down(id);

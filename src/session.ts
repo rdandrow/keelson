@@ -222,8 +222,8 @@ export async function savedContext(labels: Labels, store: StateStore): Promise<n
 // chooses what is in it. A name that isn't plain, or a link, is left behind. So is
 // Claude Code's own memory, which is reviewed before it is kept (plan step 4.2).
 //
-// What is saved replaces what was: a name can have become a directory since. An instance
-// with none left is taken to have lost them, and the saved ones are kept.
+// A conversation that is no longer in the instance stays saved: Claude Code deletes old
+// ones itself, and the owner's are theirs to delete (plan D30).
 export async function saveSessions(labels: Labels, backend: Backend, store: StateStore): Promise<void> {
   const r = await backend.exec(labels.instance, "agent", script(
     "save",
@@ -234,6 +234,8 @@ files() { $b find . -type f ! -path './*/memory/*'; }
 size=$(files | while IFS= read -r f; do $b stat -c %s "$f"; done | $b awk '{ n += $1 } END { printf "%.0f", n }')
 [ "$size" -le "$1" ] || exit ${TOO_LARGE}
 files | while IFS= read -r f; do
+	# A name with a line break arrives as two lines, and the second can be any path.
+	case $f in ./*) ;; *) continue ;; esac
 	case $f in *[!A-Za-z0-9._/-]*) continue ;; esac
 	[ -f "$f" ] || continue
 	printf '%s\\n' "$f"
@@ -257,9 +259,13 @@ done
     const key = prefix + name.slice(2);
     if (validKey(key)) found.push([key, lines[i + 1] as string]);
   }
-  if (found.length === 0) return;
-  await store.delete(prefix);
-  for (const [key, data] of found) await store.put(key, Buffer.from(data, "base64"));
+  const saved = await store.list(prefix);
+  for (const [key, data] of found) {
+    // A name can have become a directory since the last save, or a directory a name.
+    if (saved.some((old) => old.startsWith(`${key}/`))) await store.delete(`${key}/`);
+    for (const old of saved) if (key.startsWith(`${old}/`)) await store.delete(old);
+    await store.put(key, Buffer.from(data, "base64"));
+  }
 }
 
 // Puts one instance's saved conversations into another, where `openSession` finds the

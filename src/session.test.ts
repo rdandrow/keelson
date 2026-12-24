@@ -76,13 +76,21 @@ test("only files with plain names are saved, under this instance's own key", asy
   ]);
 });
 
-test("a save replaces the last one, and one that is empty, garbled or too large changes nothing", async () => {
-  const objects = new Map([["7/sample/sessions/sample-1/history/old", Buffer.from("x")], ["7/sample/sessions/sample-1/context.json", Buffer.from("x")]]);
-  const save = (r: ReturnType<typeof reply>) => saveSessions(LABELS, { exec: async () => r } as unknown as Backend, memoryStore(objects));
+test("a save adds to the last one, and one that is empty, garbled or too large changes nothing", async () => {
+  const P = "7/sample/sessions/sample-1/history/";
+  const objects = new Map(["old", "file", "dir/x", "dir2"].map((name) => [P + name, Buffer.from("x")]));
+  const store = memoryStore(objects);
+  // As a file system does, unlike a Map: one name can't be a file and a directory.
+  const { put } = store;
+  store.put = async (key, bytes) => {
+    for (const other of objects.keys()) assert.ok(!other.startsWith(`${key}/`) && !key.startsWith(`${other}/`), `${key} beside ${other}`);
+    return put(key, bytes);
+  };
+  const save = (r: ReturnType<typeof reply>) => saveSessions(LABELS, { exec: async () => r } as unknown as Backend, store);
   await save(reply(0));
   await assert.rejects(save(reply(0, "./a\neA==\neA==\n./b\n")), /garbled/);
   await assert.rejects(save(reply(77)), /over 256 MB/);
-  assert.equal(objects.size, 2);
-  await save(reply(0, "./old/now-a-directory\neA==\n"));
-  assert.deepEqual([...objects.keys()].sort(), ["7/sample/sessions/sample-1/context.json", "7/sample/sessions/sample-1/history/old/now-a-directory"]);
+  assert.equal(objects.size, 4);
+  await save(reply(0, "./file/now-a-directory\neQ==\n./dir\neQ==\n"));
+  assert.deepEqual([...objects].map(([key, bytes]) => `${key.slice(P.length)}=${bytes}`).sort(), ["dir2=x", "dir=y", "file/now-a-directory=y", "old=x"]);
 });

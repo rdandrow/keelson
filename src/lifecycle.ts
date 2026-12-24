@@ -328,11 +328,14 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
   });
   await authorize(instance, ctx, false);
   const { labels, parts } = instance.group;
+  const discardSaved = async () => {
+    const prefix = sessionPrefix(labels);
+    if (validKey(prefix.slice(0, -1))) await ctx.store.delete(prefix);
+  };
   if (options.discard) {
     // The conversations go with it (plan D30), and first: once the instance is gone
     // nothing says where they are. Labels that aren't Keelson's own name none.
-    const prefix = sessionPrefix(labels);
-    if (validKey(prefix.slice(0, -1))) await ctx.store.delete(prefix);
+    await discardSaved();
   } else {
     if (instance.problem !== undefined) throw new Failure(instance.problem);
     const check = async () => {
@@ -348,6 +351,8 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     }
   }
   await ctx.backend.destroy(id);
+  // Again: an attach or a run that was ending in another terminal may have saved since.
+  if (options.discard) await discardSaved();
   // Last, so a removal that failed can be tried again.
   await ctx.identity.forget(id);
 }
