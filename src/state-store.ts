@@ -9,6 +9,8 @@ import { escapeText } from "./schema.ts";
 import { Failure, message } from "./tools.ts";
 
 export interface StateStore {
+  // Where it is, for a person.
+  place: string;
   // Writes an object whole: a reader gets the old one or the new one.
   put(key: string, bytes: Buffer): Promise<void>;
   get(key: string): Promise<Buffer | undefined>;
@@ -51,6 +53,7 @@ export function localStore(directory: string): StateStore {
   };
   const absent = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
   return {
+    place: root,
     async put(key, bytes) {
       const path = join(root, check(key));
       attempt("write", key, () => {

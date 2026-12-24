@@ -357,7 +357,7 @@ function describe(outcome: Outcome, id: string): { ok: boolean; text: string; no
   const no = (note: string) => ({ ok: false, text: "", notes: [note] });
   switch (outcome.kind) {
     case "busy":
-      return no(`a session is open in ${id}, or was left open by a terminal that closed. keelson attach ${id} takes it over; leave it there, then run the task`);
+      return no(`a session is open in ${id}, or was left open by a terminal that closed. keelson attach ${id} opens it: end it there with /exit, then run the task`);
     case "no-conversation":
       return no(`${id} has no conversation to continue yet`);
     case "time":

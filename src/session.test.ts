@@ -66,7 +66,7 @@ test("only files with plain names are saved, under this instance's own key", asy
   const objects = new Map<string, Buffer>();
   const b64 = (text: string) => Buffer.from(text).toString("base64");
   const stdout = [["-workspace/a.jsonl", "one"], ["../../sample-2/history/x", "out"], ["/etc/x", "out"], ["a b", "out"], ["", "out"], ["-workspace/a/sub.jsonl", ""], ["-workspace/z.jsonl", "last"]]
-    .map(([name, text]) => `${name}\n${b64(text as string)}\n`).join("");
+    .map(([name, text]) => `./${name}\n${b64(text as string)}\n`).join("");
   const backend = { exec: async () => reply(0, stdout) } as unknown as Backend;
   await saveSessions(LABELS, backend, memoryStore(objects));
   assert.deepEqual([...objects].map(([k, v]) => [k, String(v)]), [
@@ -74,4 +74,15 @@ test("only files with plain names are saved, under this instance's own key", asy
     ["7/sample/sessions/sample-1/history/-workspace/a/sub.jsonl", ""],
     ["7/sample/sessions/sample-1/history/-workspace/z.jsonl", "last"],
   ]);
+});
+
+test("a save replaces the last one, and one that is empty, garbled or too large changes nothing", async () => {
+  const objects = new Map([["7/sample/sessions/sample-1/history/old", Buffer.from("x")], ["7/sample/sessions/sample-1/context.json", Buffer.from("x")]]);
+  const save = (r: ReturnType<typeof reply>) => saveSessions(LABELS, { exec: async () => r } as unknown as Backend, memoryStore(objects));
+  await save(reply(0));
+  await assert.rejects(save(reply(0, "./a\neA==\neA==\n./b\n")), /garbled/);
+  await assert.rejects(save(reply(77)), /over 256 MB/);
+  assert.equal(objects.size, 2);
+  await save(reply(0, "./old/now-a-directory\neA==\n"));
+  assert.deepEqual([...objects.keys()].sort(), ["7/sample/sessions/sample-1/context.json", "7/sample/sessions/sample-1/history/old/now-a-directory"]);
 });

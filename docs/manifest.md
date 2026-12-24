@@ -204,7 +204,9 @@ Code reports success, and it refuses to start while another session is open.
 Conversations are saved on your machine after each `attach` and `run` and at `down`, in
 `~/.local/state/keelson` (or under `$XDG_STATE_HOME`), readable by your account only. They
 hold everything the agent read, secrets included, and stay until you delete them;
-`down --discard` deletes that instance's. No command puts them into a new instance until
+`down --discard` deletes that instance's, and must be given while the instance exists:
+afterwards, delete its directory there by hand. Over 256 MB of them can't be saved, and
+`down` says so instead of removing the instance. No command puts them into a new instance until
 step 1.8.
 
 Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.

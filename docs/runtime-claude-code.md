@@ -275,7 +275,8 @@ work in `-p` doesn't include it. The documented route is the Agent SDK's
 ([TypeScript SDK](https://code.claude.com/docs/en/agent-sdk/typescript)).
 
 **Tested again in an instance (1.4, 1.7):** the same command answered in half a second with
-no network, no key and no model. The `**Tokens:**` line of its text gives the total to
+no network, no key and no model. It started a server from the repository's `.mcp.json`
+until given `--strict-mcp-config`, with the same total either way. The `**Tokens:**` line of its text gives the total to
 three digits (`13.1k`). With `--no-session-persistence` it leaves no session behind. Step
 1.7 uses it, and not the SDK's call, which would add a package to every image.
 
@@ -324,7 +325,9 @@ paths) without sizes. It is a cheap way to compare two instances (step 7.4).
   were resumed there with `--resume <id>`. It is how a session survives `down`.
 - **`--continue` isn't "the latest".** **Docs:** it "Skips sessions created with `claude
   -p` or the Agent SDK" ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
-  Keelson passes the ID of the newest file instead.
+  Keelson passes the ID of the newest file instead. **Tested (1.4):** a session closed
+  before anything was typed leaves no file, and one that only ran a command such as
+  `/model` or `/clear` leaves one that can be resumed.
 - **A closed terminal doesn't end a session in a container.** **Tested (1.4):** with
   `docker exec -it`, closing the terminal, and ending or killing Docker's command, each
   left the `claude` process running. A signal to that process (`SIGTERM`) ended it, and

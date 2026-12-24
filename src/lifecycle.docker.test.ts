@@ -14,7 +14,7 @@ import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, s
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
 import type { Identity } from "./identity.ts";
-import { openSession, restoreSessions } from "./session.ts";
+import { endSessions, openSession, restoreSessions } from "./session.ts";
 import { localStore } from "./state-store.ts";
 import type { Tools } from "./tools.ts";
 
@@ -316,6 +316,7 @@ test("a run reads and edits the checkout, is refused everything else at once, an
   for (const path of ["/etc/claude-code/managed-settings.d/x.json", "/workspace/link/x.json", "/workspace/.git/hooks/pre-commit", "/workspace/.claude/settings.json", "/root/.claude/new.json"]) {
     const r = await run(call("Write", { file_path: path, content: "{}" }));
     assert.equal(r.stderr, "keelson: refused, because nobody was there to ask: Write\n", path);
+    assert.match(r.stdout, /running in don't/, path);
   }
   assert.equal(inPart(id, "agent", "ls -A /etc/claude-code; ls /workspace/.git/hooks/pre-commit /workspace/.claude/settings.json 2>/dev/null; rm /workspace/link; true").out, "managed-settings.json");
   // A tool it doesn't have, whatever the repository's own settings allow, and an MCP
@@ -382,12 +383,12 @@ test("a removed instance's conversation carries on in a new one", { skip }, asyn
   await new Promise((r) => setTimeout(r, 1100));
   await keelson(["run", id, "REMEMBER second"]);
   // Neither a link nor Claude Code's own memory comes along.
-  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
+  inPart(id, "agent", "cd ~/.claude/projects/-workspace; mkdir -p memory sub/tool-results; echo x > memory/MEMORY.md; echo x > 'a b'; echo x > ../-n; ln -s /etc/passwd link.jsonl; echo part > sub/tool-results/one.txt");
   const group = (await dockerBackend(createTools({ write() {} })).list()).find((g) => g.labels.instance === id);
   assert.ok(group);
   await down(id);
   const names = (await stateStore.list(`1/${NAME}/sessions/${id}/`)).map((k) => k.split(`/${id}/`)[1]?.replace(/[0-9a-f-]{36}/, "ID"));
-  assert.deepEqual(names, ["context.json", "history/-workspace/ID.jsonl", "history/-workspace/ID.jsonl", "history/-workspace/sub/tool-results/one.txt"]);
+  assert.deepEqual(names, ["context.json", "history/-n", "history/-workspace/ID.jsonl", "history/-workspace/ID.jsonl", "history/-workspace/sub/tool-results/one.txt"]);
 
   const next = await up();
   withModel(next);
@@ -397,7 +398,7 @@ test("a removed instance's conversation carries on in a new one", { skip }, asyn
   assert.equal(inPart(next, "agent", "cat ~/.claude/projects/-workspace/sub/tool-results/one.txt").out, "part");
   await down(next, "--discard");
   assert.deepEqual(await stateStore.list(`1/${NAME}/sessions/${next}/`), []);
-  assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 4);
+  assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 5);
 });
 
 test("a run that is interrupted leaves nothing running in the instance", { skip }, async (t) => {
@@ -412,6 +413,17 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   process.kill(-(child.pid as number), "SIGINT");
   assert.deepEqual([await ended, stderr], [1, "keelson: interrupted\n"]);
   assert.deepEqual(claudes(id), []);
+
+  // One caught before it has started Claude Code, which stays a shell until then.
+  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "/opt/keelson/busybox", "sh", "-c", "sleep 3; touch /tmp/started", "keelson-run"]);
+  await until("the shell", () => inPart(id, "agent", "grep -lsxz 'keelson-ru[n]' /proc/[0-9]*/cmdline").out !== "");
+  sh("docker", ["exec", `keelson-${id}-agent`, ...endSessions()]);
+  await new Promise((r) => setTimeout(r, 4000));
+  assert.equal(inPart(id, "agent", "ls /tmp/started 2>/dev/null; true").out, "");
+  // More than is saved, in a file that takes no room.
+  inPart(id, "agent", "truncate -s 300M ~/.claude/projects/-workspace/large.jsonl");
+  assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell/);
+  inPart(id, "agent", "rm ~/.claude/projects/-workspace/large.jsonl");
   await down(id);
 });
 

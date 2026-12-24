@@ -386,6 +386,10 @@ any shell.
   session with the owner watching.
 - **Conversations are copied out as data**, as names and contents. No archive the agent
   could shape is unpacked, a name that isn't plain is skipped, and links aren't followed.
+  Each save replaces the last, and more than 256 MB is refused with what to do, since it
+  passes through the CLI's memory.
+- **`down` checks for unsaved work twice**: before it ends a session, so a refusal leaves
+  the session alone, and after, since the session could write until then.
   Claude Code's own memory isn't copied: 4.2 collects it for review.
 - **A command that never came back saves nothing.** What was said after a closed terminal
   is in the instance until the next `attach`, `run` or `down` saves it.

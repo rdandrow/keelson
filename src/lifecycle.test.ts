@@ -143,7 +143,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
   assert.match(labels.instance, /^sample-[0-9a-f]{8}$/);
   assert.deepEqual(w.calls, [
     "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "start agent",
-    `agent: switch --quiet --create keelson/${labels.instance}`, "agent: keelson-prepare", "agent: keelson-context",
+    `agent: switch --quiet --create keelson/${labels.instance}`, "agent: keelson-settings", "agent: keelson-prepare", "agent: keelson-context",
   ]);
   assert.deepEqual(w.specs, [
     {
@@ -177,7 +177,7 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
   // Each call a whole `up` makes, failed in turn.
   const whole = world();
   await up(RULES, {}, whole.ctx);
-  assert.equal(whole.calls.length, 9);
+  assert.equal(whole.calls.length, 10);
   for (const [i, call] of whole.calls.entries()) {
     let n = 0;
     const w = world({
@@ -298,7 +298,7 @@ test("a locked keeper gets its credentials back from the owner's next command, a
   await w.ctx.backend.start(w.id, "keeper");
   w.calls.length = 0;
   assert.equal(await attach(w.id, CLAUDE, w.ctx), 3);
-  assert.deepEqual(w.calls, ["keeper: status", "keeper: status", "keeper: unlock", "keeper: status", "attach agent: keelson-open latest", "agent: keelson-save"]);
+  assert.deepEqual(w.calls, ["keeper: status", "keeper: status", "keeper: unlock", "keeper: status", "attach agent: keelson-open latest", "agent: keelson-save 268435456"]);
 });
 
 test("a keeper that doesn't answer, or answers nonsense, is shown locked and never running", async () => {
@@ -399,7 +399,9 @@ test("down removes an instance with nothing unsaved, and forgets its sign-in", a
   const w = await running();
   await down(w.id, { discard: false }, w.ctx);
   assert.deepEqual([w.groups.size, w.kept.size], [0, 0]);
-  assert.deepEqual(w.calls, ["keeper: status", "agent: status --porcelain", `agent: rev-list --count HEAD --all --not ${COMMIT}`, "agent: keelson-end", "agent: keelson-save", "destroy"]);
+  // Checked again once no session can write.
+  const checked = ["agent: status --porcelain", `agent: rev-list --count HEAD --all --not ${COMMIT}`];
+  assert.deepEqual(w.calls, ["keeper: status", ...checked, "agent: keelson-end", ...checked, "agent: keelson-save 268435456", "destroy"]);
 });
 
 test("down refuses unsaved work, and work it can't check, until told to discard it", async () => {
@@ -485,7 +487,7 @@ test("down forgets the sign-in of an instance that is already gone only when tol
   assert.equal(w.kept.size, 2);
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance .*down --discard/));
   assert.equal(w.kept.size, 2);
-  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/there is no instance .*is deleted/));
+  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/there is no instance .*is deleted\. Conversations saved from it stay in \/the\/store/));
   assert.deepEqual([...w.kept.keys()], [other]);
 });
 
@@ -535,7 +537,7 @@ test("an instance whose context can't be measured or recorded still comes up", a
 });
 
 test("attach opens the latest conversation, or a new one, and saves what was said", async () => {
-  const w = await running({ answer: (call) => (call === "agent: keelson-save" ? { stdout: `-workspace/a.jsonl\n${Buffer.from("said").toString("base64")}\n` } : undefined) });
+  const w = await running({ answer: (call) => (call.startsWith("agent: keelson-save 268435456") ? { stdout: `./-workspace/a.jsonl\n${Buffer.from("said").toString("base64")}\n` } : undefined) });
   await attach(w.id, CLAUDE, w.ctx);
   await attach(w.id, { shell: false, fresh: true }, w.ctx);
   assert.deepEqual(w.calls.filter((c) => c.startsWith("attach")), ["attach agent: keelson-open latest", "attach agent: keelson-open new"]);
@@ -554,8 +556,8 @@ test("run gives the task on the input, under the limits the instance was made wi
   assert.match(runs[0] as string, /^agent: keelson-run 3600 new --print .*--max-turns 100$/);
   assert.match(runs[1] as string, /^agent: keelson-run 3600 latest --print .*--max-turns 100$/);
   assert.ok(!runs.some((c) => c.includes("do it")));
-  assert.deepEqual(w.inputs, ["--do it", "more"]);
-  assert.equal(w.calls.at(-1), "agent: keelson-save");
+  assert.deepEqual(w.inputs.slice(-2), ["--do it", "more"]);
+  assert.equal(w.calls.at(-1), "agent: keelson-save 268435456");
 });
 
 test("a run needs an instance that is up and has limits", async () => {
@@ -578,7 +580,7 @@ test("an interrupted run is ended in the instance, and what it said is saved", a
     return exec(id, part, command, input);
   };
   await assert.rejects(run(w.id, "x", { resume: false }, w.ctx), failure(/^interrupted$/));
-  assert.deepEqual(w.calls.slice(-2), ["agent: keelson-end", "agent: keelson-save"]);
+  assert.deepEqual(w.calls.slice(-2), ["agent: keelson-end", "agent: keelson-save 268435456"]);
 });
 
 test("a run that ends by a signal is out of time only when its time was up", async () => {
@@ -626,8 +628,38 @@ test("down keeps the conversations, and --discard deletes them with the instance
   assert.ok(w.objects.has(theirs));
 });
 
+test("down refuses what a session wrote while it was being ended", async () => {
+  let ended = false;
+  const w = await running({ answer: (call) => (call === "agent: keelson-end" ? void (ended = true) : ended && call.startsWith("agent: status") ? { stdout: "?? new\n" } : undefined) });
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/has uncommitted changes/));
+  assert.equal(w.groups.size, 1);
+});
+
+test("conversations that can't be deleted stop a discard, so it can be tried again", async () => {
+  const w = await running();
+  const { delete: remove } = w.ctx.store;
+  w.ctx.store.delete = async () => Promise.reject(new Failure("read-only"));
+  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/^read-only$/));
+  assert.equal(w.groups.size, 1);
+  w.ctx.store.delete = remove;
+  // A group whose labels name nothing in the store can still be removed.
+  (w.groups.get(w.id) as Group).labels.project = "../..";
+  await down(w.id, { discard: true }, w.ctx);
+  assert.equal(w.groups.size, 0);
+});
+
+test("up marks the first start done beside what the image already set, and stops at a file it can't read", async () => {
+  const settings = (stdout: string) => world({ answer: (call) => (call === "agent: keelson-settings" ? { stdout } : undefined) });
+  for (const [had, wrote] of [["", { hasCompletedOnboarding: true }], ['{"a":1,"hasCompletedOnboarding":false}\n', { a: 1, hasCompletedOnboarding: true }]] as const) {
+    const w = settings(had);
+    await up(RULES, {}, w.ctx);
+    assert.deepEqual(w.inputs.map((text) => JSON.parse(text)), [wrote]);
+  }
+  for (const had of ["{", "[]", "null"]) await assert.rejects(up(RULES, {}, settings(had).ctx), failure(/\.claude\.json can't be read/));
+});
+
 test("down removes nothing when the conversations can't be saved", async () => {
-  const w = await running({ answer: (call) => (call === "agent: keelson-save" ? { code: 1, stderr: "gone wrong" } : undefined) });
+  const w = await running({ answer: (call) => (call.startsWith("agent: keelson-save 268435456") ? { code: 1, stderr: "gone wrong" } : undefined) });
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/can't read the conversations .*gone wrong/));
   assert.equal(w.groups.size, 1);
   await down(w.id, { discard: true }, w.ctx);

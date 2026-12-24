@@ -163,3 +163,18 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   a project's sessions in a directory named after its path, `-workspace`): write
   `./<name>` in a loop over found files. Evidence: `base64 -w 0 -workspace/x` failed here
   with "invalid number 'orkspace/x'".
+- KC-52 [open] 2026-12-23 (kit-testing:review-tests, mutate.sh and mutation.md): A test that
+  skips itself exits 0, so under `mutate.sh` its mutant reads `SURVIVED`, and its unmutated
+  run and final rerun read as green. Compare the run's skip count with the unmutated run's,
+  and mark a row whose test was skipped as "not run". Evidence: here 14 of 19 rows said
+  `SURVIVED` because Docker Hub's rate limit, probably used up by the mutation runs, made the
+  test skip; the next full run of that file then exited 0 with every test skipped.
+- KC-53 [open] 2026-12-23 (kit-testing:review-tests, mutation.md): Before mutating behind a
+  test that builds an image, count what each run asks a registry for. Docker Hub's answer
+  carries it (`ratelimit-limit`, `ratelimit-remaining`).
+  Run several mutations against one built image, or fewer per hour. Evidence: as KC-52.
+- KC-54 [open] 2026-12-23 (kit-dev:run-locally, Shell traps): `echo "$name"` prints nothing
+  for a file named `-n`, so a list of names and contents read in pairs shifts by one from
+  there on, with exit code 0. Use `printf '%s\n'`, and give each name line a mark the
+  reader checks (`./`). Evidence: a review found it here in a script that saves files from
+  a container; the names are the container's to choose.

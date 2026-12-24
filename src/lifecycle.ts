@@ -10,7 +10,7 @@ import { checkLock, instanceImages } from "./refresh.ts";
 import type { Rules } from "./rules.ts";
 import { escapeText } from "./schema.ts";
 import { endSessions, measureContext, openSession, readOutcome, runLimits, runTask, savedContext, saveContext, saveSessions, sessionPrefix, SHELL, skipFirstStart, type Outcome } from "./session.ts";
-import type { StateStore } from "./state-store.ts";
+import { validKey, type StateStore } from "./state-store.ts";
 import { Failure, firstLine, type Tools } from "./tools.ts";
 
 export interface Context {
@@ -100,8 +100,7 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
 // instance works without the figure, so failing to get it is said and isn't fatal.
 async function firstContext(labels: Labels, budget: number | undefined, ctx: Context): Promise<void> {
   const { instance: id } = labels;
-  const r = await ctx.backend.exec(id, "agent", skipFirstStart());
-  if (r.code !== 0) throw new Failure(`can't prepare Claude Code in ${id}: ${escapeText(firstLine(r.stderr))}`);
+  await skipFirstStart(id, ctx.backend);
   const tokens = await measureContext(id, ctx.backend);
   interrupted(ctx.signal);
   if (tokens === undefined) return ctx.tools.log("Claude Code didn't say how large a session's starting context is");
@@ -324,23 +323,31 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     if (!(e instanceof NoInstance)) throw e;
     if (!options.discard) throw new Failure(`${e.message}. If it was removed without Keelson, keelson down --discard ${escapeText(id)} deletes its sign-in from this machine`);
     await ctx.identity.forget(id);
-    throw new Failure(`${e.message}. Any sign-in this machine held for it is deleted`);
+    // Whose it was, and so where they are, went with its labels.
+    throw new Failure(`${e.message}. Any sign-in this machine held for it is deleted. Conversations saved from it stay in ${escapeText(ctx.store.place)}, in a directory named ${escapeText(id)}`);
   });
   await authorize(instance, ctx, false);
-  if (!options.discard) {
-    if (instance.problem !== undefined) throw new Failure(instance.problem);
-    const why = await unsaved(instance, ctx);
-    if (why !== undefined) throw new Failure(`${id} ${why}. Keelson can't save work yet (plan step 1.8): run keelson down --discard ${id} to delete it`);
-  }
   const { labels, parts } = instance.group;
-  if (!options.discard && !neverRan(parts.agent)) {
-    await ctx.backend.exec(id, "agent", endSessions());
-    await saveSessions(labels, ctx.backend, ctx.store);
+  if (options.discard) {
+    // The conversations go with it (plan D30), and first: once the instance is gone
+    // nothing says where they are. Labels that aren't Keelson's own name none.
+    const prefix = sessionPrefix(labels);
+    if (validKey(prefix.slice(0, -1))) await ctx.store.delete(prefix);
+  } else {
+    if (instance.problem !== undefined) throw new Failure(instance.problem);
+    const check = async () => {
+      const why = await unsaved(instance, ctx);
+      if (why !== undefined) throw new Failure(`${id} ${why}. Keelson can't save work yet (plan step 1.8): run keelson down --discard ${id} to delete it`);
+    };
+    await check();
+    if (!neverRan(parts.agent)) {
+      await ctx.backend.exec(id, "agent", endSessions());
+      // A session a closed terminal left can have written since. Nothing does now.
+      await check();
+      await saveSessions(labels, ctx.backend, ctx.store);
+    }
   }
   await ctx.backend.destroy(id);
-  // The conversations of a discarded instance go with it (plan D30). A group whose
-  // labels aren't Keelson's own has none.
-  if (options.discard) await ctx.store.delete(sessionPrefix(labels)).catch(logged(ctx));
   // Last, so a removal that failed can be tried again.
   await ctx.identity.forget(id);
 }

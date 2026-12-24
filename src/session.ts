@@ -26,8 +26,15 @@ running() {
 		if [ "$($b readlink "$p/exe" 2>/dev/null)" = ${CLAUDE} ]; then echo "\${p#/proc/}"; fi
 	done
 }
+# A run that hasn't started Claude Code yet: it is still this shell, named by its $0.
+starting() {
+	for p in /proc/[0-9]*; do
+		if $b tr '\\0' '\\n' < "$p/cmdline" 2>/dev/null | $b grep -qx keelson-run; then echo "\${p#/proc/}"; fi
+	done
+}
 # Asks each to end, which lets it finish writing, and ends what is left after 5 seconds.
 end_all() {
+	kill -9 $(starting) 2>/dev/null
 	kill $(running) 2>/dev/null
 	n=0
 	while [ -n "$(running)" ] && [ $n -lt 50 ]; do $b sleep 0.1; n=$((n + 1)); done
@@ -150,11 +157,12 @@ export function readOutcome(r: { code: number; stdout: string; stderr: string },
 
 // The size of a session's context before its first turn, in tokens: what Claude Code
 // itself counts for `/context`, to three digits, with no model request. It isn't the
-// first request's input tokens, which also hold the prompt. `/context` in a headless run
+// first request's input tokens, which also hold the prompt. The repository's MCP servers
+// aren't started for it: nobody has been asked about them. `/context` in a headless run
 // isn't documented, so it is behind this one call, and an unexpected answer is
 // `undefined` (docs/runtime-claude-code.md, section 5).
 export async function measureContext(id: string, backend: Backend): Promise<number | undefined> {
-  const r = await backend.exec(id, "agent", script("context", `exec $b timeout -k 5 60 ${CLAUDE} --print /context --output-format json --no-session-persistence < /dev/null\n`));
+  const r = await backend.exec(id, "agent", script("context", `exec $b timeout -k 5 60 ${CLAUDE} --print /context --output-format json --no-session-persistence --strict-mcp-config < /dev/null\n`));
   const outcome = readOutcome(r, 0, { maxTurns: 1, maxSeconds: 60 });
   return outcome.kind === "ended" && outcome.ok ? parseContext(outcome.text) : undefined;
 }
@@ -168,12 +176,30 @@ export function parseContext(text: string): number | undefined {
 // Claude Code's first start on a machine walks through a set-up that also checks it can
 // reach its publisher, and stops a terminal session when it can't: an instance never
 // can. This is the mark that set-up is done. It isn't documented (tested; section 6).
-export const skipFirstStart = () =>
-  script("prepare", `f=\${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\n[ -e "$f" ] || echo '{"hasCompletedOnboarding":true}' > "$f"\n`);
+// An image's own file is added to, not replaced.
+export async function skipFirstStart(id: string, backend: Backend): Promise<void> {
+  const file = "f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\n";
+  const read = await backend.exec(id, "agent", script("settings", `${file}[ ! -e "$f" ] || $b cat "$f"\n`));
+  let settings: unknown;
+  try {
+    settings = JSON.parse(read.stdout.trim() || "{}");
+  } catch {
+    // Said below, as for anything else that isn't an object.
+  }
+  if (read.code !== 0 || typeof settings !== "object" || settings === null || Array.isArray(settings)) {
+    throw new Failure(`can't prepare Claude Code in ${id}: the image's own .claude.json can't be read`);
+  }
+  const r = await backend.exec(id, "agent", script("prepare", `${file}$b cat > "$f"\n`), `${JSON.stringify({ ...settings, hasCompletedOnboarding: true })}\n`);
+  if (r.code !== 0) throw new Failure(`can't prepare Claude Code in ${id}: ${escapeText(firstLine(r.stderr))}`);
+}
 
 // Every object of an instance's sessions is under this.
 export const sessionPrefix = ({ ownerId, project, instance }: Labels) => `${ownerId}/${project}/sessions/${instance}/`;
 const HISTORY = "history/";
+// They are read into memory, as text a third longer than they are, and a string has a
+// limit of its own (about 512 MB).
+const MOST_BYTES = 256 * 2 ** 20;
+const TOO_LARGE = 77;
 const CONTEXT = "context.json";
 
 export async function saveContext(labels: Labels, tokens: number, store: StateStore): Promise<void> {
@@ -195,29 +221,45 @@ export async function savedContext(labels: Labels, store: StateStore): Promise<n
 // contents, two lines for each file: an archive would have to be unpacked, and the agent
 // chooses what is in it. A name that isn't plain, or a link, is left behind. So is
 // Claude Code's own memory, which is reviewed before it is kept (plan step 4.2).
+//
+// What is saved replaces what was: a name can have become a directory since. An instance
+// with none left is taken to have lost them, and the saved ones are kept.
 export async function saveSessions(labels: Labels, backend: Backend, store: StateStore): Promise<void> {
   const r = await backend.exec(labels.instance, "agent", script(
     "save",
     `
 [ -d "$history" ] || exit 0
 cd "$history" || exit 1
-$b find . -type f ! -path './*/memory/*' | while IFS= read -r f; do
-	f=\${f#./}
+files() { $b find . -type f ! -path './*/memory/*'; }
+size=$(files | while IFS= read -r f; do $b stat -c %s "$f"; done | $b awk '{ n += $1 } END { printf "%.0f", n }')
+[ "$size" -le "$1" ] || exit ${TOO_LARGE}
+files | while IFS= read -r f; do
 	case $f in *[!A-Za-z0-9._/-]*) continue ;; esac
-	[ -f "./$f" ] || continue
-	echo "$f"
-	# The checkout's own directory starts with "-".
-	$b base64 -w 0 "./$f" || exit 1
+	[ -f "$f" ] || continue
+	printf '%s\\n' "$f"
+	# With its "./": the checkout's own directory starts with "-".
+	$b base64 -w 0 "$f" || exit 1
 	echo
 done
 `,
+    String(MOST_BYTES),
   ));
-  if (r.code !== 0) throw new Failure(`can't read the conversations in ${labels.instance}: ${escapeText(firstLine(r.stderr))}`);
-  const lines = r.stdout.split("\n");
-  for (let i = 0; i + 1 < lines.length; i += 2) {
-    const key = `${sessionPrefix(labels)}${HISTORY}${lines[i]}`;
-    if (validKey(key)) await store.put(key, Buffer.from(lines[i + 1] as string, "base64"));
+  if (r.code === TOO_LARGE) {
+    throw new Failure(`the conversations in ${labels.instance} are over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete some in it (keelson attach --shell ${labels.instance}, then ~/.claude/projects)`);
   }
+  if (r.code !== 0) throw new Failure(`can't read the conversations in ${labels.instance}: ${escapeText(firstLine(r.stderr))}`);
+  const prefix = `${sessionPrefix(labels)}${HISTORY}`;
+  const lines = r.stdout.split("\n");
+  const found: [string, string][] = [];
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    const name = lines[i] as string;
+    if (!name.startsWith("./")) throw new Failure(`the conversations in ${labels.instance} came out garbled, so none were saved`);
+    const key = prefix + name.slice(2);
+    if (validKey(key)) found.push([key, lines[i + 1] as string]);
+  }
+  if (found.length === 0) return;
+  await store.delete(prefix);
+  for (const [key, data] of found) await store.put(key, Buffer.from(data, "base64"));
 }
 
 // Puts one instance's saved conversations into another, where `openSession` finds the

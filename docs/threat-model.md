@@ -145,7 +145,8 @@ stands in for them until then:
   until step 3.7's conditions hold.
 - **A headless run can't ask anyone**, so a call that would prompt is refused, and
   the run gets the file tools only, edits only the checkout, and loads no MCP server
-  (1.4). The repository's own hooks and plugins still run in it.
+  (1.4), and neither does the check of the context's size at `up`. The repository's own
+  hooks and plugins still run in it.
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the
   instance's own scoped access allows.
 - **The network is closed, not filtered.** The agent's container has no route out
