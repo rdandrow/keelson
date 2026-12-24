@@ -235,7 +235,7 @@ ids() {
 	for f in *.jsonl; do
 		id=\${f%.jsonl}
 		case $id in *[!0-9a-f-]*) continue ;; esac
-		[ \${#id} = 36 ] && [ -f "$f" ] && [ ! -L "$f" ] && echo "$id"
+		[ \${#id} = 36 ] && [ -f "$f" ] && echo "$id"
 	done
 }
 # Runs a command on a conversation's files. Their names are handed over whole, since one

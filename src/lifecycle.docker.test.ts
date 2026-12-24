@@ -330,6 +330,8 @@ test("a run reads and edits the checkout, is refused everything else at once, an
   const turns = await run("LOOP");
   assert.equal(turns.code, 1);
   assert.match(turns.stderr, /stopped at the manifest's limits\.run\.max_turns/);
+  // The manifest's own number of them, as the conversation shows.
+  assert.equal(inPart(id, "agent", `cd ~/.claude/projects/-workspace; grep -o '"id":"toolu_[^"]*"' "$(ls -t *.jsonl | head -1)" | sort -u | wc -l`).out.trim(), "3");
   const started = Date.now();
   const time = await run("SLOW\nREMEMBER walrus");
   assert.equal(time.code, 1);
