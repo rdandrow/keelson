@@ -422,8 +422,11 @@ test("down refuses unsaved work, and work it can't check, until told to discard 
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/is stopped, so it can't be checked/));
   // One that never ran has no work in it.
   w.set(w.id, "agent", "created");
+  w.calls.length = 0;
   await down(w.id, { discard: false }, w.ctx);
   assert.equal(w.groups.size, 0);
+  // Nor anything to run a command in.
+  assert.ok(!w.calls.some((c) => c.startsWith("agent: ")), w.calls.join());
 });
 
 test("an owner whose stored sign-in expired signs in again to use the instance, and needn't to remove it", async () => {
@@ -568,6 +571,12 @@ test("a run needs an instance that is up and has limits", async () => {
 test("an interrupted run is ended in the instance, and what it said is saved", async () => {
   const interrupt = new AbortController();
   const w = await running({ signal: interrupt.signal, answer: (call) => (call.startsWith("agent: keelson-run") ? (interrupt.abort(), { code: 130 }) : undefined) });
+  // Ending it takes a while, and nothing is saved until it has ended.
+  const { exec } = w.ctx.backend;
+  w.ctx.backend.exec = async (id, part, command, input) => {
+    if (command[4] === "keelson-end") await new Promise((r) => setTimeout(r, 20));
+    return exec(id, part, command, input);
+  };
   await assert.rejects(run(w.id, "x", { resume: false }, w.ctx), failure(/^interrupted$/));
   assert.deepEqual(w.calls.slice(-2), ["agent: keelson-end", "agent: keelson-save"]);
 });
