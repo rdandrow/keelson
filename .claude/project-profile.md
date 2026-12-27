@@ -217,6 +217,10 @@ Docker only.
     for the other platform. Finding behind it: PR #10's toolbox came from a stage that
     runs on the builder's platform, and worked wherever it was tried, on the machine that
     built it (found in PR #15)
+  - Text that reaches the command through a pipe from a program it ran: make it longer
+    than one pipe buffer (64 KB), start it at an odd byte, and fill it with two-byte
+    characters. Finding behind it: PR #15, a run's long answer in "é" came out with
+    replacement characters, because each piece was decoded by itself
   - A container state nobody put there on purpose: `docker pause` each part, then run
     every command. Finding behind it: PR #14, a paused keeper made the first
     `up --resume` fail and the second work

@@ -586,6 +586,29 @@ test("an interrupted run is ended in the instance, and what it said is saved", a
   assert.deepEqual(w.calls.slice(-2), ["agent: keelson-end", "agent: keelson-save 268435456"]);
 });
 
+test("a run that was interrupted before it began starts nothing in the instance", async () => {
+  const interrupt = new AbortController();
+  const w = await running({ signal: interrupt.signal });
+  interrupt.abort();
+  await assert.rejects(run(w.id, "x", { resume: false }, w.ctx), failure(/^interrupted$/));
+  assert.deepEqual(w.calls.filter((c) => c.startsWith("agent: keelson-")), []);
+});
+
+test("an instance whose labels name nothing the store takes is still listed, with no context", async () => {
+  const w = await running();
+  (w.groups.get(w.id) as Group).labels.ownerId = "../1";
+  assert.deepEqual((await list(w.ctx)).map((i) => [i.status, i.context]), [["running", undefined]]);
+});
+
+test("only a failure that was said is passed over: anything else after a session ends the command", async () => {
+  const w = await running();
+  w.ctx.store.put = async () => Promise.reject(new TypeError("a bug"));
+  const { exec } = w.ctx.backend;
+  w.ctx.backend.exec = async (id, part, command, input) =>
+    command[4] === "keelson-save" ? { code: 0, stdout: `${ID}\n${Buffer.from(`./${ID}.jsonl`).toString("base64")} c2FpZA==\n`, stderr: "" } : exec(id, part, command, input);
+  await assert.rejects(attach(w.id, CLAUDE, w.ctx), TypeError);
+});
+
 test("a run that ends by a signal is out of time only when its time was up", async () => {
   for (const [minutes, kind] of [[59, "stopped"], [60, "time"]] as const) {
     let now = Date.parse("2026-01-02T03:04:05Z");

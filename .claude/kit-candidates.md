@@ -189,3 +189,9 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   script can't show that the script runs. After changing the script, run it once for real
   before committing. Evidence: here 83 unit tests passed on a save script that failed on
   every ordinary input, because `find` exits 1 for a starting path that isn't there.
+- KC-57 [open] 2026-12-26 (kit-dev:audit-pr, lens 4): Where a program reads another's
+  output a piece at a time and decodes each piece, a character that arrives in two pieces
+  is lost, and no test with short or ASCII output shows it. Probe with output larger than
+  one pipe buffer that starts at an odd byte and holds two-byte characters. Evidence: here
+  a helper merged four PRs earlier did this, and it mattered only once the agent's own
+  text came through it: about 100 KB of "é" printed four replacement characters.

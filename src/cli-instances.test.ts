@@ -152,6 +152,8 @@ test("run prints the answer's own lines, and what its owner has to know apart fr
   assert.deepEqual(await say({ result: "ok" }, ["run", "--continue", "sample-1", "--", "- a list"]), { code: 0, stdout: "ok\n", stderr: "" });
   const refused = await say({ result: "ok", permission_denials: [{ tool_name: "Write" }] });
   assert.deepEqual([refused.code, refused.stderr], [0, "keelson: refused, because nobody was there to ask: Write\n"]);
+  // A tool's name is the agent's word too.
+  assert.equal((await say({ permission_denials: [{ tool_name: "a\u001b[2J" }, null] })).stderr, "keelson: refused, because nobody was there to ask: a\\u001b[2J, undefined\n");
   const turns = await say({ subtype: "error_max_turns" });
   assert.deepEqual([turns.code, turns.stdout], [1, ""]);
   assert.match(turns.stderr, /^keelson: stopped at the manifest's limits\.run\.max_turns\. keelson run --continue sample-1/);
