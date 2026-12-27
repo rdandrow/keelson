@@ -108,13 +108,17 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
       child.stdin?.end(options.input);
       let stdout = "";
       let stderr = "";
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
+      // Output arrives in pieces that can end inside a character, so each stream is
+      // decoded as one text and never piece by piece.
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        stdout += chunk;
         // docker push reports its progress on standard output. Keelson's own
         // standard output is kept for its result, so the user sees it on the other.
         if (options.show) progress.write(chunk);
       });
-      child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.stderr?.on("data", (chunk: string) => (stderr += chunk));
       child.on("error", reject);
       child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
     });
