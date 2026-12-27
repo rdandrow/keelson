@@ -27,6 +27,9 @@ export interface Labels {
   // When `up` ran, in UTC.
   created: string;
   version: string;
+  // The manifest's limits.run, as written there: later commands have no manifest.
+  runMaxTurns: string;
+  runMaxTime: string;
 }
 
 export interface Spec {

@@ -81,6 +81,10 @@ image by the lock file's digest with no network.
   `FAKE_RELEASE`.
 - **gpg's `VALIDSIG` and exit code don't mean the key is good**: a revoked or expired
   key gives both. Look for `GOODSIG` beside it.
+- **A stage with `--platform=$BUILDPLATFORM` makes files for the builder.** Only what is
+  the same on every platform, or was fetched for `$TARGETARCH`, may be copied from it. The
+  toolbox once wasn't, and no test noticed: an arm64 machine ran the arm64 tool inside
+  the amd64 image. The test reads the program's header instead of running it.
 - **What is built once per platform can differ per platform.** Read a fact the lock
   file states from every image, not the first.
 - **Break it and watch the test fail** (`kit-testing:review-tests`): remove the

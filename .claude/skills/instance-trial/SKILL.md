@@ -41,6 +41,21 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
 - **`attach` needs a terminal**, which a test and a tool call don't have. Run it under
   Python's `pty.fork()` (and don't call the script `pty.py`), or ask the owner to type
   `! node scripts/dev-keelson.ts attach <id>`.
+- **A session needs a model, and `src/model-stub.test-helper.ts` stands in for one.** Copy
+  it into the agent's container, start it with `docker exec -d <agent> node /tmp/stub.ts
+  9100`, and write `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` into the `env` of the
+  container's `~/.claude/settings.json` (an attached session ignores the process's
+  environment). `withModel` in `src/lifecycle.docker.test.ts` does all three. Then
+  `keelson run <id> 'CALL Write {"file_path":"/workspace/x","content":"y"}'` tries one tool
+  call, `LOOP` never stops, `SLOW` never answers, and `REMEMBER <word>` shows whether a
+  later session has the earlier one's history.
+- **Tell a refusal from another error.** A tool call can fail for a reason that has nothing
+  to do with permission ("File has not been read yet"). Read `permission_denials`, which
+  `run` prints as "refused".
+- **After a terminal goes away, look for what it left**: list the `claude` processes by
+  `/proc/*/exe` in the agent's container. Docker doesn't end them.
+- **Trials save conversations in your own state directory.** Set `XDG_STATE_HOME` to a
+  scratch directory for every command, or delete `~/.local/state/keelson/1/trial-*` after.
 - **Interrupt it as a terminal does**: the signal goes to the whole process group
   (`kill -INT -<pgid>`), so Docker's own command gets it too.
 - **A restart of Docker** stops everything on the machine, other projects' containers and
@@ -76,5 +91,6 @@ word). A step that adds a kind of object to an instance adds it to `KINDS` in
 remove the trial's own images: `docker image ls 'keelson-local/trial-*'`, and the
 keeper's tag that its build added.
 
-Add to this skill what later steps give an instance to check: saved work (1.8),
+Add to this skill what later steps give an instance to check: saved work (1.8, which
+starts from the conversations 1.4 saves),
 services (2.3), the cloud sweep (8.6).

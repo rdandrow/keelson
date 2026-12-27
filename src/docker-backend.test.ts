@@ -8,6 +8,7 @@ import { Failure, type ExecOptions, type ExecResult, type Tools } from "./tools.
 
 const LABELS: Labels = {
   instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", commit: "c0", created: "2026-01-01T00:00:00Z", version: "0.1.0",
+  runMaxTurns: "100", runMaxTime: "1h",
 };
 const SPEC = { labels: LABELS, image: "i:t@sha256:1", keeper: "k:t@sha256:2", cpu: 1.5, memory: "512m" };
 
@@ -41,7 +42,7 @@ test("create makes three networks, only the keeper's leading outside, then the k
   ]);
   // Every object it makes carries the whole set of labels.
   for (const { args } of d.calls.filter((c) => c.args[1] === "create")) {
-    for (const label of ["instance=sample-1", "owner=someone", "owner_id=7", "project=sample", "repo=https://github.com/example/sample", "commit=c0", "created=2026-01-01T00:00:00Z", "version=0.1.0"]) {
+    for (const label of ["instance=sample-1", "owner=someone", "owner_id=7", "project=sample", "repo=https://github.com/example/sample", "commit=c0", "created=2026-01-01T00:00:00Z", "version=0.1.0", "run_max_turns=100", "run_max_time=1h"]) {
       assert.ok(args.includes(`keelson.${label}`), `${label} in ${args.join(" ")}`);
     }
   }
@@ -81,7 +82,7 @@ test("destroy removes every kind of object with the instance's label, and says w
 
 test("list builds groups from labels and states, leftovers of a broken up included", async () => {
   const labels = (id: string, created: string, part?: string) => ({
-    "keelson.instance": id, "keelson.owner": "o", "keelson.owner_id": "7", "keelson.project": "p", "keelson.repo": "r", "keelson.commit": "c", "keelson.created": created, "keelson.version": "v",
+    "keelson.instance": id, "keelson.owner": "o", "keelson.owner_id": "7", "keelson.project": "p", "keelson.repo": "r", "keelson.commit": "c", "keelson.created": created, "keelson.version": "v", "keelson.run_max_turns": "3", "keelson.run_max_time": "1h",
     ...(part === undefined ? {} : { "keelson.part": part }),
   });
   const container = (id: string, created: string, part: string, Status: string) => ({ Config: { Labels: labels(id, created, part) }, State: { Status } });
@@ -99,7 +100,7 @@ test("list builds groups from labels and states, leftovers of a broken up includ
   assert.deepEqual(groups.map((g) => [g.labels.instance, g.parts.agent, g.parts.keeper]), [
     ["a", "paused", "restarting"], ["b", "stopped", "running"], ["only-a-network", "missing", "missing"], ["only-an-image", "missing", "missing"],
   ]);
-  assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v" });
+  assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v", runMaxTurns: "3", runMaxTime: "1h" });
   assert.deepEqual(await docker().backend.list(), []);
   // With nothing printed because Docker went away, there isn't "no instance".
   const noSocket = "failed to connect to the docker API at unix:///x.sock; check if the path is correct and if the daemon is running: dial unix /x.sock: connect: no such file or directory";

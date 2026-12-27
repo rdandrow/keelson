@@ -168,6 +168,16 @@ test("every other command still goes through main", async () => {
   assert.ok(lock.ok && serializeLock(lock.lock) === f.files["keelson.lock"]);
 });
 
+// Output arrives in pieces that end anywhere, and a run's answer is the agent's text.
+test("a character that arrives in two pieces of a command's output is read as one", async () => {
+  const tools = createTools({ write() {} });
+  // One byte first, so that every piece of an even length ends inside a character.
+  const text = `x${"é".repeat(100000)}`;
+  const script = 'const b = Buffer.from("x" + "é".repeat(100000)); process.stdout.write(b); process.stderr.write(b)';
+  const r = await tools.exec(process.execPath, ["-e", script]);
+  assert.deepEqual([r.stdout === text, r.stderr === text], [true, true]);
+});
+
 test("a shown command's standard output reaches the user's progress and is still returned", async () => {
   const shown: string[] = [];
   const tools = createTools({ write: (chunk) => shown.push(chunk.toString()) });

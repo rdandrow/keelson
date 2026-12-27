@@ -33,7 +33,7 @@ JSON
   return { code: r.status, calls: r.stdout.split("\n").filter(Boolean), stderr: r.stderr };
 }
 
-test("managed settings turn off updates and prompt-free mode, and enable exactly the manifest's plugins", () => {
+test("managed settings turn off updates, prompt-free mode and auto mode, and enable exactly the manifest's plugins", () => {
   const m = manifest("agent:\n  plugins:\n    marketplaces:\n      - github: example/plugins\n    enabled:\n      - one@plugins\n      - two@plugins\n");
   assert.deepEqual(JSON.parse(managedSettings(m)), {
     env: {
@@ -43,7 +43,7 @@ test("managed settings turn off updates and prompt-free mode, and enable exactly
       CLAUDE_CODE_PLUGIN_SEED_DIR: "/opt/keelson/plugins",
       CLAUDE_CODE_SYNC_PLUGIN_INSTALL: "1",
     },
-    permissions: { disableBypassPermissionsMode: "disable" },
+    permissions: { disableBypassPermissionsMode: "disable", disableAutoMode: "disable" },
     enabledPlugins: { "one@plugins": true, "two@plugins": true },
   });
   assert.deepEqual(JSON.parse(managedSettings(manifest())).enabledPlugins, {});

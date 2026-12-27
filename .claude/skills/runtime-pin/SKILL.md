@@ -43,9 +43,13 @@ check trusts, and a wrong one accepts another signer. Say so in the PR.
 
 - **In the image, at no cost:** `node --test src/build.docker.test.ts`. It downloads
   the new binary, checks it against the signed list, and shows in a real image that
-  the version is the pinned one, updates are refused, prompt-free mode is refused for
-  an ordinary user, and a first headless session loads the sample's plugin from the
-  seed. A failure here is a behavior change: find it in the release notes before
+  the version is the pinned one, updates are refused, prompt-free mode and auto mode are
+  refused for an ordinary user, and a first headless session loads the sample's plugin from the
+  seed. Then `node --test src/lifecycle.docker.test.ts`, which runs whole sessions in an
+  instance against a stand-in for the model. It rests on things no page documents:
+  `/context` in a headless run and the shape of its `**Tokens:**` line, the
+  `hasCompletedOnboarding` field, where conversations are kept and what they are named,
+  and that Claude Code's process is `/usr/local/bin/claude`. A failure here is a behavior change: find it in the release notes before
   touching the test.
 - **Each answer the page labels "Tested"**, by the method in its **How the trials
   were run** and in `design-step` sections 3 to 3b. Re-run every one for a change of
@@ -69,6 +73,9 @@ pin.
 - **A first run on a fresh config directory differs from a second.** Plugins from the
   seed are missing from a first headless run unless
   `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` is set.
+- **Read what a terminal session starts in, not only a headless one.** Their defaults
+  differ: auto mode was the default for terminal sessions only, and every check until step
+  1.4 was headless. Look at the status line of a real `attach` (`instance-trial`).
 - **`claude -p "/context"` isn't documented for headless use** (step 1.7 relies on
   it). Check it still answers without a model request.
 - A version's checksums never change. If the list for a version already in a lock

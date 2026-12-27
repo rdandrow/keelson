@@ -31,8 +31,10 @@ export function managedSettings(manifest: Manifest): string {
       // Without it a new instance's first headless run starts before its plugins load.
       CLAUDE_CODE_SYNC_PLUGIN_INSTALL: "1",
     },
-    // Prompt-free mode stays off until plan step 3.7's conditions hold.
-    permissions: { disableBypassPermissionsMode: "disable" },
+    // Claude Code asks before it acts until plan step 3.7's conditions hold. Auto mode,
+    // which answers most of its own questions, is what a terminal session starts in
+    // unless it is turned off here.
+    permissions: { disableBypassPermissionsMode: "disable", disableAutoMode: "disable" },
     enabledPlugins: Object.fromEntries(manifest.agent.plugins.enabled.map((plugin) => [plugin, true])),
   };
   return `${JSON.stringify(settings, null, 2)}\n`;
