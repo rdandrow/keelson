@@ -197,7 +197,10 @@ next `attach` takes over from it. So does an `attach` in a second terminal.
 
 `run` starts a new conversation, or carries on the latest with `--continue`, and prints
 the answer when the task ends. There is nobody to ask, so until plan Phase 3 it can only
-read files and edit the ones in the checkout: it has no shell, and can't run tests. It says
+read files and edit the ones in the checkout: it has no shell, and can't run tests. The
+one place outside the checkout it can write is Claude Code's own memory
+(`~/.claude/projects/-workspace/memory/`), which later sessions in the instance start
+with and which `down` removes (`docs/runtime-claude-code.md`, section 6). It says
 which tools it was refused, and stops at `limits.run`. It exits with 0 only when Claude
 Code reports success, and it refuses to start while another session is open.
 

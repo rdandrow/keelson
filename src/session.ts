@@ -73,7 +73,8 @@ exec ${CLAUDE} \${id:+--resume "$id"}
 export const endSessions = () => script("end", "end_all\n");
 
 // What a run with nobody to ask may do until the gate exists (plan Phase 3): read, and
-// change files in the checkout. No shell: Claude Code's built-in list of commands that
+// change files in the checkout. Claude Code also lets it write its own memory directory,
+// whatever is allowed here (docs/runtime-claude-code.md, section 6). No shell: Claude Code's built-in list of commands that
 // need no approval isn't published, and it lets `docker ps` connect to whatever
 // DOCKER_HOST names (docs/runtime-claude-code.md, section 6). --tools doesn't cover MCP
 // tools, and a repository's own MCP servers start in a headless run without asking, so

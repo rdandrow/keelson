@@ -144,7 +144,8 @@ stands in for them until then:
   auto mode a terminal session would otherwise start in, are turned off in settings
   until step 3.7's conditions hold.
 - **A headless run can't ask anyone**, so a call that would prompt is refused, and
-  the run gets the file tools only, edits only the checkout, and loads no MCP server
+  the run gets the file tools only, edits only the checkout and Claude Code's own
+  memory directory (which later sessions in the instance load), and loads no MCP server
   (1.4), and neither does the check of the context's size at `up`. The repository's own
   hooks and plugins still run in it.
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the

@@ -54,7 +54,8 @@ Usage:
       --new                       Start a new conversation
       --shell                     Open a shell instead
   keelson run <instance> <task>   Give Claude Code one task and print its answer. It can
-                                  read, and edit files in the checkout, and nothing else
+                                  read, and edit files in the checkout and Claude Code's
+                                  own memory. It has no shell
       --continue                  Carry on the latest conversation
   keelson down <instance>         Remove an instance
       --discard                   Even if it holds work that is nowhere else, and
