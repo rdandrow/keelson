@@ -420,11 +420,14 @@ it, and the owner signs in again after every keeper restart and every eight hour
 cost is too high. If a second sign-in kills the first, one owner can run one instance at a
 time until the design changes, and 1.5 stops and asks.
 
+## Decided since
+
+- **Each team registers its own GitHub App** (2026-12-28, plan D31), so its permissions
+  are under the team's control and it depends on nobody else. Step 1.5 says where the
+  app's client ID is given, and 1.10's quickstart covers registering one.
+
 ## Left for the owner
 
-- **Who registers the GitHub App.** Each team can register its own, or Keelson can
-  publish one that anyone installs. A team's own app keeps the permissions under its
-  control and depends on nobody else. Needed before 1.5.
 - **Rule 4's wording**, for the model key. A suggested addition: "Where a provider
   issues nothing per instance, the credential is limited to the instance by the
   broker, and gone from the broker at teardown."

@@ -28,7 +28,7 @@ Docker only.
   - When the version changes: a change that makes a valid file invalid, or changes what a
     field means, gets a new number and a new schema file, and the old file stays. Until
     then version 0 may change in place: the manifest and the lock file until Keelson's
-    first release (plan step 9.2), the event log until step 1.6 writes the first real log.
+    first release (plan step 9.2). In the event log only the types nothing writes yet may.
     Each doc's **Versions** section has the rule
 
 ## Run

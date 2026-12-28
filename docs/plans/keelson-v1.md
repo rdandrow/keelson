@@ -1,8 +1,7 @@
 # Plan: Keelson v1
 
-Status: **Phase 1 under way (1.1 to 1.4 and 1.7 done).** Phase 0's exit check isn't met
-yet: two questions for the owner block step 1.5 (who registers the GitHub App, and D18's
-terms question), though not 1.6 or 1.8. Created 2026-12-05. Revised 2026-12-08 after an
+Status: **Phase 1 under way (1.1 to 1.4, 1.6 and 1.7 done).** Phase 0's exit check isn't met
+yet: one question for the owner blocks step 1.5 (D18's terms question), though not 1.8. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
 end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
 it. Build it with `kit-dev:work-step` (once the kit is enabled here in step 0.5), one
@@ -354,8 +353,9 @@ question that blocks Phase 1.
     a private one can only be built from a checkout (`--source`). This step gives the
     build the owner's token for the clone, as a build secret that stays out of the
     image.
-  - Needed first from the owner: who registers the GitHub App, and D18's terms
-    question.
+  - Each team registers its own GitHub App (D31). This step says where the app's client
+    ID is given: it is a project fact, so by rule 1 a manifest field.
+  - Needed first from the owner: D18's terms question.
   - From 1.3: a stored sign-in says which backend and Docker engine its instance is on.
     Then any command deletes those whose instance is gone from that one, and a store
     that fails while it does stops no other command. Without the first part, a command
@@ -378,7 +378,7 @@ question that blocks Phase 1.
     a settings file: put them in managed settings, and test `attach` as well as `run`.
     Decide too whether `up` answers Claude Code's "do you trust this folder?", which every
     new instance's first `attach` asks.
-- [ ] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
+- [x] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
   to the state store by a process the agent can't write to, so the agent can't edit
   or delete its own log. The redaction rules from 0.4 run before each line is
   written, and a test plants a secret in a tool call and shows it isn't logged.
@@ -391,6 +391,17 @@ question that blocks Phase 1.
   directories and the owner's reviewed memory (read-only) are mounted into the
   keeper, and nothing into the agent's container. Tests show the mount works on
   Docker Desktop, and that a keeper can't read another instance's directories.
+
+  Done: `src/event-writer.ts`, `src/redact.ts` and `src/telemetry.ts`, run by the keeper.
+  Claude Code's OpenTelemetry export, set in managed settings, reports each tool call and
+  model request to the keeper; it works with non-essential traffic off, and no setting in
+  the instance turns it off. Those lines are the runtime's word, `tool_call` as well as
+  `usage`. The CLI logs what it does, and how each run ended. The keeper gets the
+  instance's `events` directory and no other: each later step mounts what its part needs,
+  and `sessions` is never mounted, since the keeper has no use for it. `up` starts nothing
+  before its first line is written, and nothing new runs in an instance whose log can't
+  be. No `model_choice` is logged, because a manifest names no model. A refused call has
+  its input only when it is a shell command; 3.1's hook sees the rest.
 - [x] **1.7 Measure starting context.** Record the context size at the start of the
   first turn (skills, plugins, MCP servers, rules) and show it in `up` and `list`.
   `/context` in a headless run gives the breakdown without a model request, but
@@ -639,7 +650,9 @@ the event log shows (D8). V1's scope stays as §2 defines it.
 - [ ] **4.2 Load at `up`, save as you go.** Memory written during a session is
   checkpointed to the store at intervals and at `down`, so a crash loses at most one
   interval. New entries are pending until the owner accepts them in `keelson memory
-  review`, and pending entries aren't loaded. Entries are scanned for secrets before
+  review`, and pending entries aren't loaded. Until this step a `keelson run` may write
+  Claude Code's own memory, which later sessions in that instance load (D32): decide here
+  whether that goes on within one instance. Entries are scanned for secrets before
   they're saved.
 - [ ] **4.3 Two instances, one user.** Two instances of the same user save back at
   the same time without losing an entry. Conflicting entries show up in review.
@@ -846,7 +859,7 @@ step, check that real use still calls for it.
 | D15 | Where does the team config live? | A repo the team owns, referenced at a pinned commit, so a change to the floor is reviewed like code | Open (7.1) |
 | D16 | How do people reach a cloud instance? | Through the provider's session service, with no inbound SSH. Confirm against current AWS docs in 1.11 | Open (1.11) |
 | D17 | How does the broker see inside an outward request? | Give the instance broker endpoints for the services that need a credential (the model, GitHub), and keep those services off the egress allowlist. Claude Code supports this through [`ANTHROPIC_BASE_URL`](https://code.claude.com/docs/en/env-vars). The alternative, intercepting TLS, needs a certificate authority in every instance, breaks tools that pin certificates, and has to interpret any request instead of a short list of named ones. Cost: a tool that calls GitHub directly may need a replacement | **Broker endpoints** (2026-12-10); `gh` works through a Unix socket for REST calls; GraphQL is refused in V1 (2026-12-14, `docs/credentials.md`) |
-| D18 | Which model credentials does V1 accept? | API keys only, each billed to its owner. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) let users configure their own API keys, but say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. Keeping the login inside the instance instead would break D13. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance, so Keelson's own testing is billed too. **Unverified:** the same page says a product that preinstalls Claude Code "may not remove, disable, or restrict any authentication method built into it". Keelson leaves the binary unmodified, but its network rules would block a subscription sign-in. Ask Anthropic whether that counts, and whether the condition covers a tool people run themselves. If it does, the fallback is letting an owner sign in inside their own instance, with prompt-free mode off | **API keys only in V1** (2026-12-10); terms question open (before 1.5) |
+| D18 | Which model credentials does V1 accept? | API keys only, each billed to its owner. [Claude Code's terms](https://code.claude.com/docs/en/legal-and-compliance) let users configure their own API keys, but say developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and holding a credential is what the broker does. Keeping the login inside the instance instead would break D13. API billing also makes budgets real dollars. Cost: a developer can't use their Claude subscription in an instance, so Keelson's own testing is billed too. **Unverified:** the same page says a product that preinstalls Claude Code "may not remove, disable, or restrict any authentication method built into it". Keelson leaves the binary unmodified, but its network rules would block a subscription sign-in. Ask Anthropic whether that counts, and whether the condition covers a tool people run themselves. If it does, the fallback is letting an owner sign in inside their own instance, with prompt-free mode off. Read again on 2026-12-28: the condition is one of those for "preinstalling or running Claude Code in your products or services", the page says nothing of tools people run themselves, it does say its rules don't "prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription", and it sends questions about permitted authentication to Anthropic's sales contact | **API keys only in V1** (2026-12-10); terms question open (before 1.5) |
 | D19 | May an image that contains Claude Code be published? | Don't publish one. V1 doesn't need to: each user builds the public sample, and teams use a private registry. Claude Code's [license](https://github.com/anthropics/claude-code/blob/main/LICENSE.md) is "All rights reserved", and whether a public image is allowed is unverified. Cost: the quickstart includes a build. If that puts people off, ask Anthropic | **Private registries only in V1** (2026-12-10) |
 | D20 | What is the host process? | One keeper container per instance, from Keelson's own image, holding the broker, the egress proxy, the log writer and the timers. The instance's only route out is its keeper, so a dead keeper fails closed, and it is the same on every backend. The alternative, one background process per host, needs supervising on each operating system and makes containers reach the host. Cost: a second image to release, and nothing sees every instance at once | **One keeper per instance** (2026-12-14) |
 | D21 | Where does an image's app code come from? | Cloned inside the build from `project.repo` at the base branch's head. `keelson build --source <dir>` builds the commit checked out in a local checkout instead, cloned in the build from its `.git`, so nothing uncommitted, untracked or ignored reaches an image and the lock file's commit describes the image exactly. The alternative, copying a directory as it is, let ignored secrets and the project's `.dockerignore` into the image (two reviews, PR #10). Cost: an uncommitted change must be committed, locally at least, before it can be tried in an image | **As recommended** (2026-12-16) |
@@ -859,6 +872,8 @@ step, check that real use still calls for it.
 | D28 | What happens to an attached session when its terminal closes? | Claude Code carries on in the instance until its turn ends or it asks something. The next `attach` ends that process and reopens the conversation, and a second terminal takes over from the first. The alternatives: a terminal multiplexer in every image, to return to the live process, which is one more pinned tool per architecture; or refusing without a flag, which every closed lid would then need. Cost: taking over interrupts a turn that is still running | **As recommended** (2026-12-23) |
 | D29 | Which conversation do `attach` and `run` use? | `attach` continues the instance's latest, one a run left included, and `--new` starts another. `run` starts a new one, so unrelated tasks don't share a growing context, and `--continue` carries on the latest. `run` refuses while another session is open | **As recommended** (2026-12-23) |
 | D30 | How long are saved conversations kept? | Until someone deletes them, as event logs are. They are unredacted, so only the owner's account can read the directory. `down --discard` deletes the instance's. Cost: they add up until the owner clears them | **As recommended** (2026-12-23) |
+| D31 | Who registers the GitHub App that owners sign in through? | Each team its own: it controls the permissions and depends on nobody else. The alternative, one that Keelson publishes, is easier to adopt and gives every adopter the same permissions and one maintainer to rely on; it could be added later as a default. Cost: a set-up step before a team's first `up`, which the quickstart (1.10) covers | **As recommended** (2026-12-28) |
+| D32 | May a `keelson run` write Claude Code's own memory in its instance? | Yes, until 4.2. A run can edit the checkout already, its `CLAUDE.md` included, so blocking this alone closes little, and the memory goes with the instance. Cost: what one run read can steer a later session in the same instance, with nobody having reviewed it | **As recommended** (2026-12-28) |
 
 ## 7. Progress log
 
@@ -877,6 +892,7 @@ step, check that real use still calls for it.
 | 1.3 | #14 | 2026-12-22 | `up`, `list`, `attach` and `down` on Docker, with the keeper's lock, D25 to D27 and the `instance-trial` skill. Tested against real Docker: a closed network, a keeper crash, a keeper killed from outside, setup run again with its changes to the guardrails undone, an interrupted `up`, and a restart of Docker. Sleep and wake was tested by hand the next day, as a short sleep on mains power: both containers came back running and unlocked. Found on the way: Docker takes `docker kill` for a deliberate stop, so the restart policy doesn't act; a build finds a local image only by a reference with a tag in it; Docker's default address ranges allow about nine instances at once. The instance has had no network of its own since this step, so the threat model's "the network is open until 3.4" was wrong. Steps 1.4, 1.5, 1.8, 1.9 and 3.4 changed |
 | 1.4 | #15 | 2026-12-23 | `keelson run`, `attach` on the latest conversation, the local state store, and D28 to D30. Tested in instances against a stand-in for the model. Found on the way: a terminal session started in auto mode, now off in managed settings; a closed terminal leaves Claude Code running; a repository's own MCP servers start in a headless run without asking, so a run loads none; and an amd64 image built on an arm64 machine held an arm64 toolbox, which would have failed `up` on a real amd64 machine. Steps 1.2, 1.5, 1.8, 1.9 and 3.7 changed |
 | 1.7 | #15 | 2026-12-23 | `up` measures the starting context with `/context` and `list` shows it. The sample starts at about 13,100 tokens |
+| 1.6 | #PR | 2026-12-28 | The keeper writes the event log: tool calls and usage from Claude Code's telemetry, lifecycle and run ends from the CLI, redacted, on a directory only that keeper has. D31 and D32 settled. Tested in instances: a planted secret, a refused call, a terminal session that was ended, and a keeper's crash |
 
 ## 8. Revision notes
 

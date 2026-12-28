@@ -99,7 +99,13 @@ export function dockerBackend(tools: Tools): Backend {
       "container", "create", "--pull", "never", "--init", "--name", container(id, "keeper"), ...labels, "--label", `${PART_LABEL}=keeper`,
       // Restarted after a crash. Not after it exits with success, a stop, or a
       // restart of Docker (docs/architecture.md, "After a crash, a restart or a sleep").
-      "--restart", "on-failure", "--network", network(id, "outside"), spec.keeper,
+      "--restart", "on-failure", "--network", network(id, "outside"),
+      // Who its log is about: it can't read its own labels.
+      "--env", `KEELSON_INSTANCE=${id}`, "--env", `KEELSON_OWNER=${spec.labels.owner}`,
+      ...(spec.mount.user === undefined ? [] : ["--user", spec.mount.user]),
+      // The value is a line of CSV, and a path can hold a comma or a quote.
+      "--mount", `type=bind,"source=${spec.mount.source.replaceAll('"', '""')}",target=${spec.mount.target}`,
+      spec.keeper,
     ]);
     await docker("connect the keeper", ["network", "connect", "--alias", KEEPER_HOST, network(id, "agent"), container(id, "keeper")]);
     // It waits, and commands are run in it. The base image's own entrypoint isn't run.

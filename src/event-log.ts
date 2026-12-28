@@ -1,6 +1,6 @@
 // The event log's line format: one JSON object per line, specified in
 // docs/event-log.md and schemas/event.v0.schema.json. This file only checks lines.
-// The writer, and the redaction that runs before a line is written, are plan step 1.6.
+// event-writer.ts writes them, after redact.ts.
 import schema from "../schemas/event.v0.schema.json" with { type: "json" };
 import { compileSchema, show } from "./schema.ts";
 

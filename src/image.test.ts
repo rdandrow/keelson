@@ -37,6 +37,14 @@ test("managed settings turn off updates, prompt-free mode and auto mode, and ena
   const m = manifest("agent:\n  plugins:\n    marketplaces:\n      - github: example/plugins\n    enabled:\n      - one@plugins\n      - two@plugins\n");
   assert.deepEqual(JSON.parse(managedSettings(m)), {
     env: {
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+      OTEL_LOGS_EXPORTER: "otlp",
+      OTEL_METRICS_EXPORTER: "none",
+      OTEL_TRACES_EXPORTER: "none",
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/json",
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://keeper:4318/v1/logs",
+      OTEL_LOGS_EXPORT_INTERVAL: "1000",
+      OTEL_LOG_TOOL_DETAILS: "1",
       DISABLE_UPDATES: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",

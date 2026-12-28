@@ -208,10 +208,8 @@ auto-install has its own switch, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOI
 "Telemetry" there means what Claude Code sends to its publisher. The OpenTelemetry
 export in section 4 goes to a collector the operator names, and the docs call the
 other "Anthropic's separate operational telemetry"
-([monitoring](https://code.claude.com/docs/en/monitoring-usage)). **Unverified:**
-that the export keeps working with non-essential traffic off. No page says either
-way. Step 1.6 tests it before relying on it for attached sessions; if it doesn't,
-those sessions have no `runtime` figures and the broker's (3.7) are the only ones.
+([monitoring](https://code.claude.com/docs/en/monitoring-usage)). The export keeps
+working with non-essential traffic off, in attached sessions too (**tested**, section 4).
 
 **Model credentials** ([authentication](https://code.claude.com/docs/en/authentication)):
 `ANTHROPIC_API_KEY` is sent as `X-Api-Key`, `ANTHROPIC_AUTH_TOKEN` as
@@ -231,7 +229,7 @@ There are three sources. They differ in who produces the figure.
 | Source | Covers | Produced by | Evidence |
 |---|---|---|---|
 | The headless result (`--output-format json`, or the last line of `stream-json`) | One `-p` run | Claude Code, inside the instance | Tested |
-| OpenTelemetry (`CLAUDE_CODE_ENABLE_TELEMETRY=1` and the OTLP exporter variables) | Every session, interactive too | Claude Code, inside the instance | Docs |
+| OpenTelemetry (`CLAUDE_CODE_ENABLE_TELEMETRY=1` and the OTLP exporter variables) | Every session, interactive too | Claude Code, inside the instance | Tested (2026-12-28) |
 | The `usage` object in each model response | Every request | The provider, read by the broker as it forwards the response | Step 3.7 builds it |
 
 **Tested.** The result carries `total_cost_usd`, `usage`, `modelUsage` (per model:
@@ -252,14 +250,36 @@ input, output, cache read and cache creation tokens, and `costUSD`), `num_turns`
 - The session file's format "is internal to Claude Code and changes between
   versions". Keelson doesn't read usage from it.
 
+**Tested (2026-12-28, 2.1.332, in the image, against a stand-in model and a listener that
+kept what was sent): the export reports each call and each request.** With the variables in
+the managed settings' `env` (`REPORTS` in `src/image.ts`) and logs sent as `http/json`:
+
+- It works with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set, and with `DISABLE_TELEMETRY`.
+  Turning it off, or sending it elsewhere, in the shell's environment or in
+  `~/.claude/settings.json` changed nothing.
+- `tool_result` is sent when a call ends, `tool_decision` when it is allowed or refused. A
+  refused call has only the second (`decision: "reject"`). A call of a tool that doesn't
+  exist, or with an input that isn't valid, has neither.
+- `tool_input` is JSON in which a value over 512 characters is cut to its first 128, with
+  `…[3000 chars]` after them. `tool_parameters.full_command` holds a shell command whole
+  (6,000 characters were tried). A refused call has `tool_parameters` for the shell only.
+- `api_request` has the model and the four token counts of one request. The events carry
+  `session.id`.
+- A headless run sends what is left when it ends, and a terminal session does when it is
+  asked to end (`TERM`).
+- With nothing listening the run took no longer. With an endpoint that never answers, or
+  answers 503, it took about two seconds more. A 503 is sent again; a 500 isn't.
+- It also sends events Keelson drops, a prompt's length among them. The prompt's text is
+  `<REDACTED>` unless `OTEL_LOG_USER_PROMPTS` is set.
+
 The event log already separates the two kinds: a `usage` event's `source` is `broker`
 or `runtime` (`docs/event-log.md`). A `runtime` figure comes from inside the instance,
 so it is the agent's word. Budgets (3.7, 6.2) count `broker` figures only.
 
 A `usage` event is one model request. Telemetry's `api_request` event is per request
 and fits it. The headless result is a total for the run, so it isn't logged as a
-`usage` event; step 1.6 decides whether it is logged at all (it would go on the run's
-`outcome`, through a schema change). Claude Code's cost estimate has no field in the
+`usage` event, nor on the run's `outcome`: the requests are each logged already, and the
+total would count them again. Claude Code's cost estimate has no field in the
 log. From 3.7 a request can be logged by both sources, so a report (6.1) uses one
 source per instance and never adds them.
 
@@ -485,8 +505,8 @@ the changes, and the plan's steps now say them.
   a copied session resumes in a new container. Test that an instance's first headless
   run has the manifest's plugins (section 9).
 - **1.6 Event log writer.** `usage` events with `source: "runtime"` come from
-  telemetry's per-request events and are the agent's word. Test that the export
-  works with non-essential traffic off. A headless run's total isn't a `usage`
+  telemetry's per-request events and are the agent's word, and `tool_call` events from
+  its per-call ones (done; section 4). A headless run's total isn't a `usage`
   event. Never read the session file for usage.
 - **1.7 Starting context** (done; section 5). Use `/context` in a headless run or the SDK's
   `getContextUsage()`, behind one function, and test it against the pinned version,
@@ -524,7 +544,6 @@ the changes, and the plan's steps now say them.
 | `onFailure: "block"` for an unknown exit code and a hook that throws (tried only without it) | 3.1 |
 | Whether provider-side tools pass through `PreToolUse` | 3.3 |
 | Which hosts Claude Code needs with the broker as its only route | 3.4 |
-| Whether the OpenTelemetry export works with non-essential traffic off | 1.6 |
 | Why an attached session ignores the model's address and key in its environment | 1.5 |
 | `/context` in `-p`, and the field that marks the first start done, keep working across versions | At each change of pin (`src/lifecycle.docker.test.ts` fails if either stops) |
 | Claude Code refuses prompt-free mode as root | 3.6 |

@@ -52,9 +52,13 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
 - **Tell a refusal from another error.** A tool call can fail for a reason that has nothing
   to do with permission ("File has not been read yet"). Read `permission_denials`, which
   `run` prints as "refused".
+- **Read the instance's log**, in `$XDG_STATE_HOME/keelson/1/<project>/events/<id>/log.jsonl`:
+  it has a line for each thing the trial did, and none holds a secret the trial planted.
+  Claude Code's reports arrive up to a second late, or when its session ends. To see an
+  instance whose log can't be written, put a line that isn't an event at its end.
 - **After a terminal goes away, look for what it left**: list the `claude` processes by
   `/proc/*/exe` in the agent's container. Docker doesn't end them.
-- **Trials save conversations in your own state directory.** Set `XDG_STATE_HOME` to a
+- **Trials save conversations and logs in your own state directory.** Set `XDG_STATE_HOME` to a
   scratch directory for every command, or delete `~/.local/state/keelson/1/trial-*` after.
 - **Interrupt it as a terminal does**: the signal goes to the whole process group
   (`kill -INT -<pgid>`), so Docker's own command gets it too.

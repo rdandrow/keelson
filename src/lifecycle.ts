@@ -1,11 +1,13 @@
-// The life of an instance (plan steps 1.3 and 1.4): up, resume, list, attach, run and
-// down. It
-// decides what happens and in what order; the backend does it.
+// The life of an instance (plan steps 1.3, 1.4 and 1.6): up, resume, list, attach, run
+// and down. It decides what happens and in what order, and has it logged; the backend
+// does it.
 import { randomBytes } from "node:crypto";
 import type { Backend, Group, Labels, PartState } from "./backend.ts";
 import { WORKSPACE } from "./image.ts";
 import type { Identity } from "./identity.ts";
-import { expired, KEEPER_COMMAND, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
+import type { LifecycleAction } from "./event-log.ts";
+import { EventWriter, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
+import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
 import type { Rules } from "./rules.ts";
 import { escapeText } from "./schema.ts";
@@ -35,12 +37,57 @@ export interface Instance {
   locked: CredentialName[];
   // For "unguarded": why its agent's container couldn't be stopped, if it couldn't.
   problem?: string;
+  // Why its keeper can't write its event log, when it can't. Nothing new runs in it then.
+  unlogged?: string;
   // The size of its starting context in tokens, if it was measured.
   context?: number;
 }
 
 // The branch an instance's work goes on.
 export const workBranch = (id: string) => `keelson/${id}`;
+
+// An instance's event log is under this, with nothing of another's.
+export const eventsPrefix = ({ ownerId, project, instance }: Labels) => `${ownerId}/${project}/events/${instance}/`;
+
+// Puts an event in the instance's log. Its keeper writes it while it runs; the CLI does
+// for an instance that has none running, so a log has one writer at a time.
+async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", ctx: Context): Promise<void> {
+  const { instance, owner } = labels;
+  if (by === "keeper") {
+    const r = await ctx.backend.exec(instance, "keeper", [...KEEPER_COMMAND, "log"], JSON.stringify(event));
+    if (r.code !== 0) throw new Failure(`can't write to the event log of ${instance}: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+    return;
+  }
+  const key = `${eventsPrefix(labels)}${EVENT_LOG}`;
+  const end = {
+    tail: async () => ((await ctx.store.get(key)) ?? Buffer.alloc(0)).subarray(-TAIL_BYTES),
+    append: (bytes: Buffer) => ctx.store.append(key, bytes),
+  };
+  try {
+    await new EventWriter({ instance, owner }, end, ctx.now).write([event]);
+  } catch (e) {
+    throw new Failure(`can't write to the event log of ${escapeText(instance)}: ${text(e)}`);
+  }
+}
+
+// The same for what has happened already: the command says so and goes on.
+const note = (labels: Labels, event: NewEvent, by: "keeper" | "store", ctx: Context) => record(labels, event, by, ctx).catch(logged(ctx));
+
+const failed = (action: LifecycleAction, e: unknown): NewEvent => ({ type: "lifecycle", action, status: "failed", reason: text(e) || "no reason was given" });
+
+// Removes an instance and logs that, or that it couldn't be.
+async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<void> {
+  const { instance: id } = labels;
+  try {
+    await ctx.backend.destroy(id);
+  } catch (e) {
+    // The keeper may be among what is left.
+    const keeper = await ctx.backend.list().then((groups) => groups.find((g) => g.labels.instance === id)?.parts.keeper, () => undefined);
+    await note(labels, failed("destroy", e), keeper === "running" ? "keeper" : "store", ctx);
+    throw e;
+  }
+  await note(labels, { type: "lifecycle", action: "destroy", status: "ok", ...(reason === undefined ? {} : { reason }) }, "store", ctx);
+}
 
 function interrupted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new Failure("interrupted");
@@ -57,6 +104,8 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
+  // Set once there may be something of it.
+  let made: Labels | undefined;
   try {
     const labels = {
       instance: id,
@@ -71,22 +120,30 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
     };
     const images = await instanceImages({ ...rules, ...options, platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools);
     interrupted(signal);
-    const spec = { labels: { ...labels, commit: images.commit }, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory };
-    await backend.create(spec);
+    made = { ...labels, commit: images.commit };
+    const mount = { ...(await ctx.store.mount(eventsPrefix(made))), target: EVENTS_DIRECTORY };
+    await backend.create({ labels: made, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory, mount });
     interrupted(signal);
     await identity.keep(id, signIn);
-    // The keeper first: the agent's container never runs without one.
-    await startGuarded(id, signIn.credentials, ctx);
+    // The keeper first: the agent's container never runs without one, nor before the log
+    // has its first line.
+    await startKeeper(id, signIn.credentials, ctx);
+    const digest = images.image.slice(images.image.lastIndexOf("@") + 1);
+    await record(made, { type: "lifecycle", action: "create", status: "ok", project: made.project, backend: "docker", image: digest, keelson: made.version }, "keeper", ctx);
+    await backend.start(id, "agent");
+    await record(made, { type: "lifecycle", action: "start", status: "ok" }, "keeper", ctx);
     interrupted(signal);
     const r = await backend.exec(id, "agent", ["git", "-C", WORKSPACE, "switch", "--quiet", "--create", workBranch(id)]);
     if (r.code !== 0) throw new Failure(`can't create the work branch: ${escapeText(firstLine(r.stderr))}`);
     interrupted(signal);
-    await firstContext(spec.labels, manifest.agent.context_budget_tokens, ctx);
-    return spec.labels;
+    await firstContext(made, manifest.agent.context_budget_tokens, ctx);
+    return made;
   } catch (e) {
     ctx.tools.log(`up didn't finish: removing what it made of ${id}`);
     try {
-      await backend.destroy(id);
+      // The image it was to start from may be there, with nothing to log about.
+      if (made === undefined) await backend.destroy(id);
+      else await destroy(made, ctx, `up didn't finish: ${text(e)}`);
       await identity.forget(id);
     } catch (left) {
       // The first problem is the one to fix; the second is what is left to clean up.
@@ -117,10 +174,9 @@ const logged = (ctx: Context) => (e: unknown) => {
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-async function startGuarded(id: string, credentials: Credentials, ctx: Context): Promise<void> {
+async function startKeeper(id: string, credentials: Credentials, ctx: Context): Promise<void> {
   await ctx.backend.start(id, "keeper");
   await unlock(id, credentials, ctx);
-  await ctx.backend.start(id, "agent");
 }
 
 // Asks a running keeper for its status, or returns undefined if it doesn't answer.
@@ -128,8 +184,8 @@ async function keeperStatus(id: string, ctx: Context): Promise<KeeperStatus | un
   const r = await ctx.backend.exec(id, "keeper", [...KEEPER_COMMAND, "status"]);
   if (r.code !== 0) return undefined;
   try {
-    const { locked } = JSON.parse(r.stdout) as KeeperStatus;
-    return Array.isArray(locked) ? { locked } : undefined;
+    const { locked, unlogged } = JSON.parse(r.stdout) as KeeperStatus;
+    return Array.isArray(locked) ? { locked, ...(unlogged === undefined ? {} : { unlogged }) } : undefined;
   } catch {
     return undefined;
   }
@@ -150,7 +206,10 @@ async function unlock(id: string, credentials: Credentials, ctx: Context): Promi
   if (status === undefined || status.locked.length > 0) {
     throw new Failure(`the keeper of ${id} is still locked after it was handed its credentials. Sign in again`);
   }
+  if (status.unlogged !== undefined) throw new Failure(cantLog(id, status.unlogged));
 }
+
+const cantLog = (id: string, why: string) => `the event log of ${id} can't be written, so nothing new runs in it: ${escapeText(why)}`;
 
 const ended = (agent: PartState) => agent === "stopped" || agent === "created" || agent === "missing";
 
@@ -175,6 +234,7 @@ async function inspect(ctx: Context): Promise<Instance[]> {
       const instance: Instance = { group, status: "unguarded", locked: [] };
       try {
         await ctx.backend.stop(id, "agent");
+        await note(group.labels, { type: "lifecycle", action: "stop", status: "ok", reason: "its keeper wasn't running" }, "store", ctx);
       } catch (e) {
         // The commands on this instance say so. The others still work.
         if (!(e instanceof Failure)) throw e;
@@ -192,8 +252,8 @@ async function inspect(ctx: Context): Promise<Instance[]> {
       instances.push({ group, status: "paused", locked: [] });
     } else {
       // One that doesn't answer holds nothing anyone can use.
-      const { locked } = (await keeperStatus(id, ctx)) ?? { locked: ["github", "model"] };
-      instances.push({ group, status: locked.length > 0 ? "locked" : "running", locked });
+      const { locked, unlogged }: KeeperStatus = (await keeperStatus(id, ctx)) ?? { locked: ["github", "model"] };
+      instances.push({ group, status: locked.length > 0 ? "locked" : "running", locked, ...(unlogged === undefined ? {} : { unlogged }) });
     }
   }
   return instances;
@@ -207,6 +267,10 @@ export async function list(ctx: Context): Promise<Instance[]> {
     // Labels that aren't Keelson's own can name nothing in the store.
     const context = await savedContext(instance.group.labels, ctx.store).catch(() => undefined);
     if (context !== undefined) instance.context = context;
+    if (instance.unlogged !== undefined) {
+      ctx.tools.log(cantLog(instance.group.labels.instance, instance.unlogged));
+      continue;
+    }
     if (instance.status !== "locked") continue;
     const { instance: id } = instance.group.labels;
     const credentials = await ctx.identity.stored(id);
@@ -262,12 +326,15 @@ export async function resume(id: string, ctx: Context): Promise<void> {
     // started again is handed its credentials again in any case.
     if (status === "paused") await ctx.backend.stop(id, "agent");
     if (group.parts.keeper === "paused") await ctx.backend.stop(id, "keeper");
-    await startGuarded(id, credentials, ctx);
+    await startKeeper(id, credentials, ctx);
+    await ctx.backend.start(id, "agent");
     interrupted(ctx.signal);
+    await record(group.labels, { type: "lifecycle", action: "resume", status: "ok" }, "keeper", ctx);
   } catch (e) {
     // Nothing half started is left running, and nothing is removed: the owner's work
     // is in it.
     for (const part of ["agent", "keeper"] as const) await ctx.backend.stop(id, part).catch(() => {});
+    await note(group.labels, failed("resume", e), "store", ctx);
     throw e;
   }
 }
@@ -279,6 +346,7 @@ async function usable(id: string, ctx: Context): Promise<Instance> {
   if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (instance.status === "unguarded") throw new Failure(`${id} had no running keeper, so it was stopped. ${again}`);
   if (instance.status === "stopped" || instance.status === "paused") throw new Failure(`${id} is ${instance.status}. ${again}`);
+  if (instance.unlogged !== undefined) throw new Failure(cantLog(id, instance.unlogged));
   const { credentials, renewed } = await authorize(instance, ctx);
   // A keeper that isn't locked keeps what it has, which can be newer than this
   // machine's copy: the owner may have signed in from another one.
@@ -309,9 +377,31 @@ export async function run(id: string, task: string, options: { resume: boolean }
   ctx.signal?.removeEventListener("abort", end);
   await ending;
   const outcome = readOutcome(r, (ctx.now().getTime() - started) / 1000, limits);
+  const event = runEvent(outcome, ctx.signal?.aborted === true);
+  if (event !== undefined) await note(group.labels, event, "keeper", ctx);
   await saveSessions(group.labels, ctx.backend, ctx.store).catch(logged(ctx));
   interrupted(ctx.signal);
   return outcome;
+}
+
+// How a run ended, for the log. One that never began has no line. What it says is by
+// Keelson: the agent's own words stay out.
+function runEvent(outcome: Outcome, interrupt: boolean): NewEvent | undefined {
+  const finished = (status: "ok" | "failed" | "stopped_at_limit", reason?: string): NewEvent => ({
+    type: "outcome", kind: "run_finished", status, ...(reason === undefined ? {} : { reason }), ...(outcome.kind === "ended" && outcome.session !== undefined ? { session: outcome.session } : {}),
+  });
+  if (outcome.kind === "busy" || outcome.kind === "no-conversation") return undefined;
+  if (interrupt) return finished("failed", "its owner interrupted it");
+  switch (outcome.kind) {
+    case "time":
+      return finished("stopped_at_limit", "limits.run.max_time");
+    case "stopped":
+      return finished("failed", "it was ended before it finished");
+    case "failed":
+      return finished("failed", "Claude Code didn't report a result");
+    case "ended":
+      return outcome.turns ? finished("stopped_at_limit", "limits.run.max_turns") : finished(outcome.ok ? "ok" : "failed");
+  }
 }
 
 // Removes an instance. Until saved work exists (plan step 1.8), one that holds work
@@ -350,7 +440,7 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
       await saveSessions(labels, ctx.backend, ctx.store);
     }
   }
-  await ctx.backend.destroy(id);
+  await destroy(labels, ctx);
   // After it, so a removal that failed can be tried again.
   await ctx.identity.forget(id);
   // Again: an attach or a run that was ending in another terminal may have saved since.

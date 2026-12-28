@@ -2,9 +2,30 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { brokerServer, controlServer, Keeper, parseCredentials } from "./keeper.ts";
+import { parseEventLine } from "./event-log.ts";
+import { EventWriter } from "./event-writer.ts";
+import { brokerServer, controlServer, Keeper, parseCredentials, reportServer } from "./keeper.ts";
 
 const NONE = '{"github":null,"model":null}';
+
+// A keeper whose log is in memory, and is "full" when told so.
+function newKeeper() {
+  const log = { text: "", full: false };
+  const end = {
+    tail: async () => Buffer.from(log.text),
+    append: async (bytes: Buffer) => {
+      if (log.full) throw new Error("no space");
+      log.text += String(bytes);
+    },
+  };
+  const keeper = new Keeper(new EventWriter({ instance: "sample-1", owner: "octocat" }, end));
+  const events = () => log.text.split("\n").filter(Boolean).map((line) => {
+    const r = parseEventLine(line);
+    assert.ok(r.ok, line);
+    return r.event;
+  });
+  return { keeper, log, events };
+}
 
 async function serve(t: TestContext, server: Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -17,7 +38,7 @@ async function serve(t: TestContext, server: Server) {
 }
 
 test("a keeper starts locked, and an unlocked one locks again when a credential expires", () => {
-  const keeper = new Keeper();
+  const { keeper } = newKeeper();
   assert.deepEqual(keeper.status(), { locked: ["github", "model"] });
   keeper.unlock(NONE);
   assert.deepEqual(keeper.status(), { locked: [] });
@@ -38,7 +59,7 @@ test("credentials that aren't a whole set are refused, without repeating what wa
 });
 
 test("the broker refuses every request, and says when it's because the keeper is locked", async (t) => {
-  const keeper = new Keeper();
+  const { keeper } = newKeeper();
   const get = await serve(t, brokerServer(keeper));
   for (const init of [{}, { method: "POST", body: "x" }]) {
     assert.deepEqual(await get("/anything", init), { status: 503, body: { error: "locked", locked: ["github", "model"] } });
@@ -51,7 +72,7 @@ test("the broker refuses every request, and says when it's because the keeper is
 });
 
 test("the control server unlocks a keeper, refuses bad credentials, and keeps the ones it had", async (t) => {
-  const keeper = new Keeper();
+  const { keeper } = newKeeper();
   const ask = await serve(t, controlServer(keeper));
   const post = (body: string) => ask("/unlock", { method: "POST", body });
   assert.deepEqual(await ask("/status"), { status: 200, body: { locked: ["github", "model"] } });
@@ -66,4 +87,43 @@ test("the control server unlocks a keeper, refuses bad credentials, and keeps th
   assert.deepEqual(await ask("/status"), { status: 200, body: { locked: [] } });
   assert.equal((await ask("/unlock")).status, 404);
   assert.equal((await ask("/")).status, 404);
+});
+
+const report = (...events: Record<string, string>[]) => JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: events.map((e) => ({ attributes: Object.entries(e).map(([key, stringValue]) => ({ key, value: { stringValue } })) })) }] }] });
+const BASH = { "event.name": "tool_result", tool_name: "Bash", success: "true", tool_parameters: '{"full_command":"echo the-model-key"}' };
+
+test("what Claude Code reports is logged with the keeper's own credentials taken out, and nothing else is offered there", async (t) => {
+  const { keeper, events, log } = newKeeper();
+  keeper.unlock('{"github":null,"model":{"value":"the-model-key"}}');
+  const ask = await serve(t, reportServer(keeper));
+  assert.deepEqual(await ask("/v1/logs", { method: "POST", body: report(BASH, { "event.name": "user_prompt", prompt: "x" }) }), { status: 200, body: {} });
+  assert.deepEqual(events().map((e) => [e.type, "input" in e ? e.input : undefined]), [["tool_call", { command: "echo [REDACTED:credential]" }]]);
+  // A report of nothing that is logged adds nothing, and one that can't be read says so.
+  assert.equal((await ask("/v1/logs", { method: "POST", body: report({ "event.name": "user_prompt" }) })).status, 200);
+  assert.equal((await ask("/v1/logs", { method: "POST", body: "nonsense" })).status, 200);
+  assert.equal((await ask("/v1/logs", { method: "POST", body: " ".repeat(9 * 1024 * 1024) })).status, 200);
+  assert.deepEqual(events().map((e) => e.type), ["tool_call", "log_error", "log_error"]);
+  // The CLI's requests aren't answered here.
+  const before = log.text;
+  for (const [path, init] of [["/v1/logs", {}], ["/log", { method: "POST", body: "{}" }], ["/unlock", { method: "POST", body: NONE }], ["/status", {}]] as const) assert.equal((await ask(path, init)).status, 404, path);
+  assert.equal(log.text, before);
+});
+
+test("a log that can't be written is refused once, shown in the status, closes the broker, and is tried again", async (t) => {
+  const { keeper, events, log } = newKeeper();
+  keeper.unlock(NONE);
+  const [reports, control, broker] = [await serve(t, reportServer(keeper)), await serve(t, controlServer(keeper)), await serve(t, brokerServer(keeper))];
+  log.full = true;
+  // Claude Code sends again what is answered with 503, and not what is with 500.
+  assert.equal((await reports("/v1/logs", { method: "POST", body: report(BASH) })).status, 500);
+  assert.equal((await control("/log", { method: "POST", body: '{"type":"lifecycle","action":"start","status":"ok"}' })).status, 400);
+  assert.deepEqual(await control("/status"), { status: 200, body: { locked: [], unlogged: "no space" } });
+  assert.deepEqual(await broker("/x"), { status: 503, body: { error: "the event log can't be written" } });
+  log.full = false;
+  assert.deepEqual(await control("/status"), { status: 200, body: { locked: [] } });
+  assert.equal((await broker("/x")).status, 501);
+  assert.deepEqual(events().map((e) => (e.type === "log_error" ? e.original_type : e.type)), ["tool_call", "lifecycle"]);
+  assert.equal((await control("/log", { method: "POST", body: '{"type":"lifecycle","action":"start","status":"ok"}' })).status, 200);
+  assert.equal((await control("/log", { method: "POST", body: "{" })).status, 400);
+  assert.equal(events().at(-1)?.type, "lifecycle");
 });

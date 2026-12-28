@@ -10,7 +10,7 @@ const LABELS: Labels = {
   instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", commit: "c0", created: "2026-01-01T00:00:00Z", version: "0.1.0",
   runMaxTurns: "100", runMaxTime: "1h",
 };
-const SPEC = { labels: LABELS, image: "i:t@sha256:1", keeper: "k:t@sha256:2", cpu: 1.5, memory: "512m" };
+const SPEC = { labels: LABELS, image: "i:t@sha256:1", keeper: "k:t@sha256:2", cpu: 1.5, memory: "512m", mount: { source: '/s,t"e/x', target: "/in", user: "501:20" } };
 
 function docker(answer: (args: readonly string[]) => Partial<ExecResult> | undefined = () => undefined) {
   const calls: { args: readonly string[]; options: ExecOptions }[] = [];
@@ -35,7 +35,7 @@ test("create makes three networks, only the keeper's leading outside, then the k
     "network create --internal keelson-sample-1-agent",
     "network create --internal keelson-sample-1-services",
     "network create keelson-sample-1-outside",
-    "container create --pull never --init --name keelson-sample-1-keeper --restart on-failure --network keelson-sample-1-outside k:t@sha256:2",
+    "container create --pull never --init --name keelson-sample-1-keeper --restart on-failure --network keelson-sample-1-outside --env KEELSON_INSTANCE=sample-1 --env KEELSON_OWNER=someone --user 501:20 --mount type=bind,\"source=/s,t\"\"e/x\",target=/in k:t@sha256:2",
     "network connect --alias keeper keelson-sample-1-agent keelson-sample-1-keeper",
     "container create --pull never --init --name keelson-sample-1-agent --restart no --network keelson-sample-1-agent --cpus 1.5 --memory 512m --memory-swap 512m --entrypoint sleep i:t@sha256:1 infinity",
     "network connect keelson-sample-1-services keelson-sample-1-agent",

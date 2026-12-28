@@ -5,14 +5,17 @@ what the agent did and what Keelson decided, and the only source for the audit v
 (step 3.10), the usage report (6.1) and any claim that a cost or quality feature worked
 (`CLAUDE.md`, rule 6).
 
-This page defines the format. The writer is step 1.6: a process outside the instance
-that the agent can't write to, appending to the state store. The line format is defined
+This page defines the format. The keeper writes the log (`src/event-writer.ts`, step 1.6):
+a process outside the instance's container, appending to a directory the agent has no way
+to. While an instance has no running keeper, the `keelson` command writes the lines about
+it: that it was stopped or removed. The line format is defined
 by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schema
 2020-12), and `src/event-log.ts` checks lines against it.
 
 ## Format
 
-- One log per instance, kept in the state store so it outlives the instance.
+- One log per instance, kept in the state store so it outlives the instance: in the local
+  store, `~/.local/state/keelson/<owner id>/<project>/events/<instance>/log.jsonl`.
 - UTF-8 text, **one JSON object per line**, each line ending in a newline. No line is
   ever changed or removed by Keelson while the instance exists.
 - No object in a line has the same key twice, so a line reads the same way in every
@@ -22,6 +25,8 @@ by [`schemas/event.v0.schema.json`](../schemas/event.v0.schema.json) (JSON Schem
 - **An unknown field or an unknown `type` is an error**, for the writer and for a
   reader. A line that doesn't match the schema is never written. A reader that meets
   one reports it and doesn't guess.
+- A crash can cut the last line off. The next line starts below it, and what is left of
+  it stays, for a reader to report.
 
 ## Common fields
 
@@ -54,18 +59,27 @@ Something happened to the instance itself (steps 1.3, 1.8, 2.3, 2.4, 3.7).
 | `project`, `backend`, `image`, `keelson` | no | On `create`: the manifest's `project.name`, the backend, the image digest that was run, and the Keelson version |
 
 `reason` says what caused it when it wasn't the owner's command: an idle timeout, the
-spending limit, a guardrail that stopped working.
+spending limit, a guardrail that stopped working. An `up` that fails after its instance
+was made logs a `destroy` with the reason. `up` starts the agent's container only when the
+`create` line is written.
 
 ### `tool_call`
 
 The agent called a tool (step 1.6). The tool's output is never logged.
+
+**This is the runtime's own report, made inside the instance**, so it is the agent's word,
+as a `usage` event with the source `runtime` is. The agent can't change or remove a line,
+but a program in the instance can send a report of a call that never happened, or start a
+runtime that reports nothing. From step 3.1 the `gate` events are Keelson's own record. A
+call that Claude Code finds invalid before running it (a tool that doesn't exist, an input
+of the wrong shape) isn't reported.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `tool` | yes | The tool's name as the runtime reports it |
 | `status` | yes | `ok`, `error`, or `refused` when the gate or the runtime didn't let it run |
 | `call` | no | The runtime's ID for this call, which `gate` events for it repeat |
-| `input` | no | The tool's input, after redaction |
+| `input` | no | The tool's input, after redaction. Claude Code cuts each value over 512 characters to its first 128 before Keelson sees it, except a shell command. For a refused call only a shell command is there. Left out, and counted in `redactions`, while the keeper has no credentials to look for |
 | `duration_ms` | no | How long the call took |
 
 ### `gate`
@@ -111,8 +125,9 @@ logged.
 
 ### `model_choice`
 
-Which model a session or sub-agent runs on, and why (step 6.4, after V1; step 1.6 logs
-the configured model).
+Which model a session or sub-agent runs on, and why (step 6.4, after V1). Nothing writes
+one before that: a manifest has no field for the model, and each `usage` event names the
+one that was used.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -127,7 +142,7 @@ How a piece of work ended, so cost can be compared with results (steps 1.4, 3.8,
 
 | Field | Required | Meaning |
 |---|---|---|
-| `kind` | yes | `run_finished`, `pr_opened`, `pr_merged` or `pr_closed` |
+| `kind` | yes | `run_finished` (a `keelson run` ended), `pr_opened`, `pr_merged` or `pr_closed` |
 | `status` | no | `ok`, `failed` or `stopped_at_limit` |
 | `ref` | no | What it refers to, such as the PR's URL |
 
@@ -159,15 +174,15 @@ One valid line of each type:
 {"v":0,"seq":10,"ts":"2026-12-14T10:13:00.000Z","instance":"sample-7f3a","owner":"octocat","type":"lifecycle","action":"stop","status":"ok","reason":"idle for limits.idle_timeout (30m)"}
 ```
 
-The model names, action names and IDs above are only examples. Steps 1.3, 1.6 and 3.1
-define the real ones.
+The model names, action names and IDs above are only examples. Step 3.1 defines the action
+names.
 
 ## Redaction
 
 Secrets never go into an event log (`CLAUDE.md`, rule 4). The log is also not a copy of
 the work: it records that something happened, not the content that passed through.
-Step 1.6 builds what this section defines, and tests it by planting a secret in a tool
-call.
+`src/redact.ts` does what this section defines, and a test plants a secret in a tool call
+in a real instance.
 
 **Never put in an event at all:**
 
@@ -180,15 +195,18 @@ call.
 including `reason` and every string nested in a `tool_call`'s `input`:
 
 1. **The instance's own credentials.** Each credential the broker holds for the
-   instance is replaced wherever its exact value appears, plain, base64 or
-   URL-encoded, with `[REDACTED:credential]`. The agent should never have seen one, so
-   the writer also treats a match as a sign that something leaked.
+   instance is replaced wherever its exact value appears, plain, base64 (inside a longer
+   encoded text too) or URL-encoded, with `[REDACTED:credential]`. So is the start of one
+   in front of Claude Code's own cut. The agent should never have seen one, so a match is
+   a sign that something leaked. A keeper that restarted has none to look for until the
+   owner's next command, and logs calls without their input until then.
 2. **Known secret formats.** Provider API keys and tokens, private key blocks,
-   `Authorization` header values and the password in a URL are replaced with
-   `[REDACTED:<kind>]`. Step 1.6 lists the patterns. Step 3.8 chooses a scanner for
+   `Authorization` and `Cookie` header values, and the password in a URL or after
+   `curl -u`, are replaced with `[REDACTED:<kind>]`: `token`, `key` (a private key block)
+   or `password`. The patterns are in `src/redact.ts`. Step 3.8 chooses a scanner for
    pushed commits, and the log uses the same one from then on.
-3. **Values with secret-looking names.** In an assignment (`NAME=value`) or an object
-   key whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
+3. **Values with secret-looking names.** In an assignment (`NAME=value`, `name: value`),
+   an option (`--name value`) or an object key in a tool's input, whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
    `KEY` (in any case), the value is replaced with `[REDACTED:named]`.
 4. **Length.** A string longer than 1,024 characters is cut to its first 1,024, with
    `…[+N chars]` in place of the rest. This is what keeps file contents out of the
@@ -199,7 +217,10 @@ Each replacement or cut adds one to the line's `redactions`.
 **When it can't be done, nothing unredacted is written.** If redaction fails, or the
 line is still longer than 32 KiB after a `tool_call`'s `input` is dropped (counted in
 `redactions`), the writer writes a `log_error` event in its place. If even that can't
-be written, the instance pauses (step 3.7), because nothing is being logged.
+be written, nothing new starts: the broker refuses every request, `attach`, `run` and
+`up --resume` refuse too, and `list` says why. A session already open goes on until step
+3.7 pauses the instance. What was lost is logged as `log_error` lines once writing works
+again.
 
 Pattern matching misses secrets in unusual or encoded forms (see the threat model's
 residual risks). The first defence is that credentials stay outside the instance
@@ -224,6 +245,8 @@ makes a valid line invalid, or changes what a field means, gets a new number and
 schema file. Keelson keeps reading the versions it has written, or `keelson migrate`
 converts them (step 9.3). It refuses a version it doesn't know.
 
-Until step 1.6 writes the first real log, version 0 may change in place. The steps
-that first write each type (named above) settle that type's fields, and each change
-goes through the schema file and this page together.
+Step 1.6 wrote the first real logs, so in version 0 the common fields and the types it
+writes (`lifecycle`, `tool_call`, `usage`, `outcome` and `log_error`) are fixed. A type
+nothing writes yet (`gate`, `approval`, `model_choice`) may change in place until the step
+that first writes it, named above, settles its fields. Each change goes through the schema
+file and this page together.

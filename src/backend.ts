@@ -40,6 +40,9 @@ export interface Spec {
   cpu: number;
   // A size as the manifest writes it: "4g", "512m".
   memory: string;
+  // The keeper's one directory of this machine, from the state store. Nothing of the
+  // machine's is ever put into the agent's container.
+  mount: { source: string; target: string; user?: string };
 }
 
 export interface Group {

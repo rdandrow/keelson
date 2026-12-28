@@ -1,6 +1,7 @@
 // The files `keelson build` writes into a project image's build context (plan step
 // 1.2). docker/project.Dockerfile copies them in; nothing from a manifest is pasted
 // into a Dockerfile.
+import { KEEPER_HOST, REPORT_PORT } from "./keeper.ts";
 import type { Manifest } from "./manifest.ts";
 
 // Where things are in a project's image.
@@ -20,6 +21,20 @@ const RUNTIME_ENV = {
   CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
 };
 
+// Claude Code reports each tool call and model request to the keeper, which logs them
+// (plan step 1.6; docs/runtime-claude-code.md, section 4). Without the tools' details a
+// call has no input. Set here, nothing in a shell or another settings file turns it off.
+const REPORTS = {
+  CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+  OTEL_LOGS_EXPORTER: "otlp",
+  OTEL_METRICS_EXPORTER: "none",
+  OTEL_TRACES_EXPORTER: "none",
+  OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/json",
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `http://${KEEPER_HOST}:${REPORT_PORT}/v1/logs`,
+  OTEL_LOGS_EXPORT_INTERVAL: "1000",
+  OTEL_LOG_TOOL_DETAILS: "1",
+};
+
 // Claude Code's managed settings file for the image: the one settings file nothing
 // else overrides. They are set here and not as the image's environment, so a shell
 // that unsets a variable doesn't change what Claude Code does.
@@ -27,6 +42,7 @@ export function managedSettings(manifest: Manifest): string {
   const settings = {
     env: {
       ...RUNTIME_ENV,
+      ...REPORTS,
       CLAUDE_CODE_PLUGIN_SEED_DIR: PLUGIN_SEED,
       // Without it a new instance's first headless run starts before its plugins load.
       CLAUDE_CODE_SYNC_PLUGIN_INSTALL: "1",

@@ -213,6 +213,13 @@ afterwards, delete its directory there by hand. Over 256 MB of them can't be sav
 `down` says so instead of removing the instance. No command puts them into a new instance until
 step 1.8.
 
+What happens in an instance is logged on your machine too, under `events` in the same
+directory: when it was made, stopped and removed, how each run ended, each tool call and
+each model request's tokens (`docs/event-log.md`). Known kinds of secret are taken out
+first. `down` never deletes a log, with `--discard` either: delete its file when you no
+longer want it. If the log can't be written, a full disk for one, nothing new runs in the
+instance, and `list` says why.
+
 Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
 Until step 1.8 saves work, `down` refuses to remove an instance with uncommitted
 changes or new commits, or a stopped one it can't check, without `--discard`. The check
