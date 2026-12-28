@@ -1,7 +1,8 @@
 // Writes an instance's event log (docs/event-log.md, plan step 1.6): numbers each line,
 // takes out what mustn't be in it, and appends it. The keeper runs one for as long as it
 // lives; the CLI makes one for a line about an instance that has no running keeper.
-import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { setImmediate as turn } from "node:timers/promises";
 import { EVENT_VERSION, parseEventLine, validateEvent, type KeelsonEvent } from "./event-log.ts";
 import { Redactor } from "./redact.ts";
 import { message } from "./tools.ts";
@@ -19,17 +20,23 @@ export interface LogEnd {
   // The last TAIL_BYTES of what is there, or all of it. Empty when there is none yet.
   tail(): Promise<Buffer>;
   append(bytes: Buffer): Promise<void>;
+  // Rejects when there is no room for one more line.
+  room?(): Promise<void>;
+  // Whether events are missing that no line says anything about, kept where a restart
+  // finds it.
+  missing?(): Promise<boolean>;
+  setMissing?(missing: boolean): Promise<void>;
 }
-
-// Events that couldn't be written are remembered up to here.
-const MOST_LOST = 1000;
 
 export class EventWriter {
   readonly #of: { instance: string; owner: string };
   readonly #end: LogEnd;
   readonly #now: () => Date;
   #credentials: Set<string> | undefined;
-  #lost: string[] = [];
+  // How many events of each type couldn't be written, since the last write that worked.
+  #lost = new Map<string, number>();
+  // Whether an earlier writer left some unsaid. Undefined until it is looked up.
+  #before: boolean | undefined;
   #last: Promise<unknown> = Promise.resolve();
   // Why the last write failed. Cleared by the next that works.
   problem: string | undefined;
@@ -55,20 +62,52 @@ export class EventWriter {
     return done;
   }
 
-  async #write(events: readonly NewEvent[]): Promise<void> {
+  // Finds out whether a line could be written now. It doesn't wait for the writes given
+  // before it, except to try one that failed again.
+  async check(): Promise<void> {
+    if (this.problem !== undefined) return this.write([]);
     try {
-      // Read each time: the CLI adds lines too, while the keeper isn't running.
-      const { next, torn } = await this.#read();
-      const lost = this.#lost.map((type): NewEvent => ({ type: "log_error", original_type: type, reason: "the log couldn't be written when it happened" }));
-      const lines = [...lost, ...events].map((event, i) => this.#line(event, next + i));
-      if (lines.length > 0) await this.#end.append(Buffer.from(`${torn ? "\n" : ""}${lines.join("")}`));
-      this.#lost = [];
-      this.problem = undefined;
+      await this.#read();
+      await this.#end.room?.();
     } catch (e) {
-      this.#lost = [...this.#lost, ...events.map((event) => event.type)].slice(0, MOST_LOST);
       this.problem = message(e);
       throw e;
     }
+  }
+
+  async #write(events: readonly NewEvent[]): Promise<void> {
+    try {
+      this.#before ??= (await this.#end.missing?.()) ?? false;
+      // Read each time: the CLI adds lines too, while the keeper isn't running.
+      const { next, torn } = await this.#read();
+      const lines: string[] = [];
+      // The rest of the keeper gets a turn after each: a report can hold very many.
+      for (const event of [...this.#unsaid(), ...events]) {
+        lines.push(this.#line(event, next + lines.length));
+        await turn();
+      }
+      if (lines.length > 0) await this.#end.append(Buffer.from(`${torn ? "\n" : ""}${lines.join("")}`));
+      else await this.#end.room?.();
+      if (this.#before || this.#lost.size > 0) await this.#end.setMissing?.(false);
+      this.#before = false;
+      this.#lost.clear();
+      this.problem = undefined;
+    } catch (e) {
+      for (const { type } of events) this.#lost.set(type, (this.#lost.get(type) ?? 0) + 1);
+      this.problem = message(e);
+      if (this.#lost.size > 0) await this.#end.setMissing?.(true).catch(() => {});
+      throw e;
+    }
+  }
+
+  // What was lost and no line says yet: by this writer, or by one before a restart, which
+  // took what they were with it.
+  #unsaid(): NewEvent[] {
+    const lost = [...this.#lost].map(([type, times]): NewEvent => ({
+      type: "log_error", original_type: type, reason: `the log couldn't be written when it happened${times > 1 ? ` (${times} times)` : ""}`,
+    }));
+    if (!this.#before) return lost;
+    return [{ type: "log_error", original_type: "unknown", reason: "the log couldn't be written, and its writer was restarted before it could say what is missing" }, ...lost];
   }
 
   // The next line's number, and whether a crash cut the last line off. That one is ended,
@@ -123,7 +162,10 @@ export class EventWriter {
   }
 }
 
-// A log that is a file, as the keeper has it.
+// A log that is a file, as the keeper has it, with two more beside it: one that is there
+// only while room is looked for, and one of a single character, "1" when events are
+// missing. That one is made while there is room and then written over, which a full disk
+// allows more often than a new file.
 export function logFile(path: string): LogEnd {
   const using = <T>(flags: string, act: (file: number) => T): T => {
     const file = openSync(path, flags, 0o600);
@@ -133,7 +175,32 @@ export function logFile(path: string): LogEnd {
       closeSync(file);
     }
   };
+  const [space, missing] = [`${path}.room`, `${path}.missing`];
   return {
+    async room() {
+      try {
+        writeFileSync(space, Buffer.alloc(LONGEST_LINE, " "), { mode: 0o600 });
+      } finally {
+        rmSync(space, { force: true });
+      }
+    },
+    async missing() {
+      try {
+        return readFileSync(missing, "utf8") === "1";
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        writeFileSync(missing, "0", { mode: 0o600 });
+        return false;
+      }
+    },
+    async setMissing(is) {
+      const file = openSync(missing, "r+");
+      try {
+        writeSync(file, is ? "1" : "0", 0);
+      } finally {
+        closeSync(file);
+      }
+    },
     async tail() {
       return using("a+", (file) => {
         const { size } = fstatSync(file);

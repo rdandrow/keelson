@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEventLine } from "./event-log.ts";
@@ -123,4 +123,57 @@ test("the end of a long log is found without reading all of it", async () => {
   assert.ok((await logFile(path).tail()).length < statSync(path).size);
   await writer().write([START]);
   assert.equal(events().at(-1)?.seq, 6);
+});
+
+test("what is lost before a restart is still said to be missing after it, once", async () => {
+  const file = logFile(path);
+  const full: LogEnd = { ...file, append: async () => Promise.reject(new Error("no space")) };
+  await writer().write([START]);
+  const w = writer(full);
+  await assert.rejects(w.write([START, START]), /no space/);
+  const next = writer();
+  await next.write([START]);
+  await next.write([START]);
+  assert.deepEqual(events().map((e) => (e.type === "log_error" ? [e.original_type, e.reason] : e.type)), [
+    "lifecycle", ["unknown", "the log couldn't be written, and its writer was restarted before it could say what is missing"], "lifecycle", "lifecycle",
+  ]);
+});
+
+test("events lost many times over are counted, and their own writer says so without the restart's line", async () => {
+  const file = logFile(path);
+  let full = true;
+  const w = writer({ ...file, append: async (bytes) => (full ? Promise.reject(new Error("no space")) : file.append(bytes)) });
+  await assert.rejects(w.write(Array.from({ length: 1500 }, () => START)));
+  await assert.rejects(w.write([START]));
+  full = false;
+  await w.write([]);
+  await writer().write([START]);
+  assert.deepEqual(events().map((e) => e.reason), ["the log couldn't be written when it happened (1501 times)", undefined]);
+});
+
+test("a check finds that there is no room before anything is lost, leaves nothing behind, and clears once there is", async () => {
+  const w = writer();
+  await w.write([START]);
+  await w.check();
+  assert.deepEqual(readdirSync(dir).sort(), ["log.jsonl", "log.jsonl.missing"]);
+  // A directory in its place stands for a disk that takes no more.
+  mkdirSync(`${path}.room`);
+  await assert.rejects(w.check());
+  assert.ok(w.problem);
+  rmSync(`${path}.room`, { recursive: true });
+  await w.check();
+  assert.equal(w.problem, undefined);
+  assert.equal(events().length, 1);
+});
+
+test("a check doesn't wait for a long write, and the process gets turns during one", async () => {
+  const w = writer();
+  w.protect([]);
+  let done = false;
+  const long = w.write(Array.from({ length: 2000 }, () => call({ command: "ls" }))).then(() => (done = true));
+  await w.check();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false);
+  await long;
+  assert.equal(events().length, 2000);
 });

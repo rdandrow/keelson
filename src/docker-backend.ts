@@ -28,6 +28,8 @@ export function labelArgs(labels: Labels): string[] {
   return (Object.keys(LABELS) as (keyof Labels)[]).flatMap((key) => ["--label", `${LABELS[key]}=${labels[key]}`]);
 }
 
+const KEEPER_MEMORY = "512m";
+
 const container = (id: string, part: Part) => `keelson-${id}-${part}`;
 
 // The agent and the keeper share "agent", the agent and the test environment's
@@ -102,6 +104,9 @@ export function dockerBackend(tools: Tools): Backend {
       "--restart", "on-failure", "--network", network(id, "outside"),
       // Who its log is about: it can't read its own labels.
       "--env", `KEELSON_INSTANCE=${id}`, "--env", `KEELSON_OWNER=${spec.labels.owner}`,
+      // What the agent sends it is held in its memory. One that uses this up is ended, and
+      // restarted locked.
+      "--memory", KEEPER_MEMORY, "--memory-swap", KEEPER_MEMORY,
       ...(spec.mount.user === undefined ? [] : ["--user", spec.mount.user]),
       // The value is a line of CSV, and a path can hold a comma or a quote.
       "--mount", `type=bind,"source=${spec.mount.source.replaceAll('"', '""')}",target=${spec.mount.target}`,

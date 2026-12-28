@@ -257,6 +257,17 @@ the managed settings' `env` (`REPORTS` in `src/image.ts`) and logs sent as `http
 - It works with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set, and with `DISABLE_TELEMETRY`.
   Turning it off, or sending it elsewhere, in the shell's environment or in
   `~/.claude/settings.json` changed nothing.
+- Some variables that managed settings don't mention are taken from the shell, and lose
+  reports. Tried one at a time: `OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT=1` leaves each
+  report without its name, `OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT=1` cuts its
+  values, `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` and its `_LOGS_` form make the body
+  unreadable to the keeper, and `OTEL_BLRP_MAX_QUEUE_SIZE=1` sent less. `REPORTS` pins these
+  five, and then none of them changed anything. So does a proxy: with `HTTP_PROXY` set, no
+  report reached the keeper until `NO_PROXY` named it, which `REPORTS` does too (tried in
+  an instance). Step 3.4's egress proxy has to keep that. Without a pin, these changed
+  nothing: the two `OTEL_ATTRIBUTE_` limits, the exporter's timeouts, headers and
+  certificate, the other `OTEL_BLRP_` variables, `OTEL_EVENT_SKIP`, `OTEL_SDK_DISABLED` and
+  `OTEL_RESOURCE_ATTRIBUTES`.
 - `tool_result` is sent when a call ends, `tool_decision` when it is allowed or refused. A
   refused call has only the second (`decision: "reject"`). A call of a tool that doesn't
   exist, or with an input that isn't valid, has neither.

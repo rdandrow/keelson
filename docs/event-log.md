@@ -205,9 +205,11 @@ including `reason` and every string nested in a `tool_call`'s `input`:
    `curl -u`, are replaced with `[REDACTED:<kind>]`: `token`, `key` (a private key block)
    or `password`. The patterns are in `src/redact.ts`. Step 3.8 chooses a scanner for
    pushed commits, and the log uses the same one from then on.
-3. **Values with secret-looking names.** In an assignment (`NAME=value`, `name: value`),
-   an option (`--name value`) or an object key in a tool's input, whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
-   `KEY` (in any case), the value is replaced with `[REDACTED:named]`.
+3. **Values with secret-looking names.** In an assignment (`NAME=value`, `name: value`,
+   `name := value`), JSON inside a string, an option (`--name value`) or an object key in
+   a tool's input, whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`,
+   `CREDENTIAL` or `KEY` (in any case), the value is replaced with `[REDACTED:named]`. A
+   value is a whole word as a shell reads it, so this can take more than the secret.
 4. **Length.** A string longer than 1,024 characters is cut to its first 1,024, with
    `…[+N chars]` in place of the rest. This is what keeps file contents out of the
    log when a tool's input carries them.
@@ -220,7 +222,9 @@ line is still longer than 32 KiB after a `tool_call`'s `input` is dropped (count
 be written, nothing new starts: the broker refuses every request, `attach`, `run` and
 `up --resume` refuse too, and `list` says why. A session already open goes on until step
 3.7 pauses the instance. What was lost is logged as `log_error` lines once writing works
-again.
+again, one for each type with how many there were. After a restart in between, one line
+with the `original_type` `unknown` says that some are missing (the keeper marks that in a
+file beside the log, as far as a full disk lets it).
 
 Pattern matching misses secrets in unusual or encoded forms (see the threat model's
 residual risks). The first defence is that credentials stay outside the instance

@@ -55,6 +55,9 @@ async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", c
   const { instance, owner } = labels;
   if (by === "keeper") {
     const r = await ctx.backend.exec(instance, "keeper", [...KEEPER_COMMAND, "log"], JSON.stringify(event));
+    if (r.stderr.includes("unknown command: log")) {
+      throw new Failure(`${instance} was made by a Keelson that kept no event log, and this one can't run it. Its files can be copied out with docker cp keelson-${instance}-agent:${WORKSPACE} <directory>`);
+    }
     if (r.code !== 0) throw new Failure(`can't write to the event log of ${instance}: ${escapeText(firstLine(r.stderr || r.stdout))}`);
     return;
   }
@@ -72,6 +75,26 @@ async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", c
 
 // The same for what has happened already: the command says so and goes on.
 const note = (labels: Labels, event: NewEvent, by: "keeper" | "store", ctx: Context) => record(labels, event, by, ctx).catch(logged(ctx));
+
+// The same for the end of something long: the keeper may have stopped, or be on its way
+// back from a crash, since it began.
+async function noteEnd(labels: Labels, event: NewEvent, ctx: Context): Promise<void> {
+  try {
+    for (let tries = 0; ; tries++) {
+      const keeper = (await ctx.backend.list()).find((g) => g.labels.instance === labels.instance)?.parts.keeper;
+      if (keeper !== "running" && keeper !== "restarting") return await note(labels, event, "store", ctx);
+      try {
+        return await record(labels, event, "keeper", ctx);
+      } catch (e) {
+        // One that answers, and can't write, has counted it as lost.
+        if (!(e instanceof Failure) || tries === 10 || (await keeperStatus(labels.instance, ctx))?.unlogged !== undefined) throw e;
+      }
+      await ctx.sleep(WAIT_MS);
+    }
+  } catch (e) {
+    logged(ctx)(e);
+  }
+}
 
 const failed = (action: LifecycleAction, e: unknown): NewEvent => ({ type: "lifecycle", action, status: "failed", reason: text(e) || "no reason was given" });
 
@@ -378,7 +401,7 @@ export async function run(id: string, task: string, options: { resume: boolean }
   await ending;
   const outcome = readOutcome(r, (ctx.now().getTime() - started) / 1000, limits);
   const event = runEvent(outcome, ctx.signal?.aborted === true);
-  if (event !== undefined) await note(group.labels, event, "keeper", ctx);
+  if (event !== undefined) await noteEnd(group.labels, event, ctx);
   await saveSessions(group.labels, ctx.backend, ctx.store).catch(logged(ctx));
   interrupted(ctx.signal);
   return outcome;

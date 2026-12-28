@@ -56,6 +56,9 @@ function eventOf(fields: Fields): object | undefined {
         input_tokens: number(fields.get("input_tokens")), output_tokens: number(fields.get("output_tokens")),
         cache_read_tokens: number(fields.get("cache_read_tokens")), cache_write_tokens: number(fields.get("cache_creation_tokens")),
       };
+    case undefined:
+      // Every report Claude Code makes has a name. One without was cut down on its way.
+      return { type: "log_error", original_type: "tool_call", reason: "a report from the instance doesn't say what it is" };
     default:
       return undefined;
   }

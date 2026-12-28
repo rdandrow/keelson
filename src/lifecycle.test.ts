@@ -815,3 +815,50 @@ test("nothing new runs in an instance whose log can't be written, and it can sti
   assert.equal(w.groups.size, 0);
   assert.match(w.logs.at(-1) ?? "", /can't write to the event log of sample-\S+: no space/);
 });
+
+test("a run's end is logged when its keeper stopped or crashed meanwhile", async () => {
+  // Stopped: the command writes it. Crashed: the keeper does, once it is back.
+  for (const [state, byKeeper] of [["stopped", 0], ["restarting", 2]] as const) {
+    let refuse = false;
+    const w = await running({
+      answer: (call) => {
+        if (call.startsWith("agent: keelson-run")) {
+          w.set(w.id, "keeper", state);
+          refuse = state === "restarting";
+          return { stdout: result({ session_id: "s1" }) };
+        }
+        if (call === "keeper: log" && refuse) {
+          refuse = false;
+          return { code: 1, stderr: "container is restarting" };
+        }
+        return undefined;
+      },
+    });
+    const before = w.calls.filter((c) => c === "keeper: log").length;
+    await run(w.id, "x", { resume: false }, w.ctx);
+    assert.equal(w.logOf(w.id).at(-1), "run_finished ok", state);
+    assert.equal(w.calls.filter((c) => c === "keeper: log").length - before, byKeeper);
+  }
+  // One that answers that it can't has counted the event as lost, and isn't asked again.
+  let full = false;
+  const w = await running({
+    answer: (call) => {
+      if (call.startsWith("agent: keelson-run")) full = true;
+      if (full && call === "keeper: log") return { code: 1, stdout: '{"error":"no space"}' };
+      if (full && call === "keeper: status") return { stdout: '{"locked":[],"unlogged":"no space"}' };
+      return undefined;
+    },
+  });
+  w.calls.length = 0;
+  await run(w.id, "x", { resume: false }, w.ctx);
+  assert.equal(w.calls.filter((c) => c === "keeper: log").length, 1);
+  assert.ok(w.logs.some((line) => /can't write to the event log of/.test(line)));
+});
+
+test("an instance from before there was an event log says how to get its files out", async () => {
+  let old = false;
+  const w = await running({ answer: (call) => (old && call === "keeper: log" ? { code: 2, stderr: "unknown command: log" } : undefined) });
+  w.set(w.id, "agent", "stopped");
+  old = true;
+  await assert.rejects(resume(w.id, w.ctx), failure(/kept no event log.*docker cp keelson-sample-\S+-agent:\/workspace/));
+});

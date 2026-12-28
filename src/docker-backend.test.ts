@@ -35,7 +35,7 @@ test("create makes three networks, only the keeper's leading outside, then the k
     "network create --internal keelson-sample-1-agent",
     "network create --internal keelson-sample-1-services",
     "network create keelson-sample-1-outside",
-    "container create --pull never --init --name keelson-sample-1-keeper --restart on-failure --network keelson-sample-1-outside --env KEELSON_INSTANCE=sample-1 --env KEELSON_OWNER=someone --user 501:20 --mount type=bind,\"source=/s,t\"\"e/x\",target=/in k:t@sha256:2",
+    "container create --pull never --init --name keelson-sample-1-keeper --restart on-failure --network keelson-sample-1-outside --env KEELSON_INSTANCE=sample-1 --env KEELSON_OWNER=someone --memory 512m --memory-swap 512m --user 501:20 --mount type=bind,\"source=/s,t\"\"e/x\",target=/in k:t@sha256:2",
     "network connect --alias keeper keelson-sample-1-agent keelson-sample-1-keeper",
     "container create --pull never --init --name keelson-sample-1-agent --restart no --network keelson-sample-1-agent --cpus 1.5 --memory 512m --memory-swap 512m --entrypoint sleep i:t@sha256:1 infinity",
     "network connect keelson-sample-1-services keelson-sample-1-agent",

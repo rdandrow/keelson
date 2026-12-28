@@ -394,8 +394,8 @@ question that blocks Phase 1.
 
   Done: `src/event-writer.ts`, `src/redact.ts` and `src/telemetry.ts`, run by the keeper.
   Claude Code's OpenTelemetry export, set in managed settings, reports each tool call and
-  model request to the keeper; it works with non-essential traffic off, and no setting in
-  the instance turns it off. Those lines are the runtime's word, `tool_call` as well as
+  model request to the keeper; it works with non-essential traffic off, and the managed
+  settings pin each variable found to change what arrives. Those lines are the runtime's word, `tool_call` as well as
   `usage`. The CLI logs what it does, and how each run ended. The keeper gets the
   instance's `events` directory and no other: each later step mounts what its part needs,
   and `sessions` is never mounted, since the keeper has no use for it. `up` starts nothing

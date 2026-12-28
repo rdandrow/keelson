@@ -486,7 +486,7 @@ test("what an instance does is in a log the agent can't reach, without the secre
 
   // Neither side's container has another instance's log, or a way to this one's.
   const other = await up();
-  assert.equal(inPart(id, "keeper", "ls /var/lib/keelson/events; find / -name log.jsonl -not -path '/proc/*' 2>/dev/null").out, "log.jsonl\n/var/lib/keelson/events/log.jsonl");
+  assert.equal(inPart(id, "keeper", "ls /var/lib/keelson/events; find / -name log.jsonl -not -path '/proc/*' 2>/dev/null").out, "log.jsonl\nlog.jsonl.missing\n/var/lib/keelson/events/log.jsonl");
   assert.equal(inPart(id, "agent", "ls -d /var/lib/keelson 2>/dev/null; find / -name log.jsonl -not -path '/proc/*' 2>/dev/null; true").out, "");
   assert.equal(get(id, "agent", "http://keeper:4318/log"), "404");
   assert.notEqual(inPart(id, "keeper", "id -u").out, "0");

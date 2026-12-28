@@ -250,7 +250,9 @@ image's managed settings), and the CLI hands over what it did through `exec`. Th
 numbers each line, redacts it and appends it. It reads the log's end before each write,
 since the CLI writes the lines about an instance whose keeper isn't running. A report can
 only add lines of two types, `tool_call` and `usage`, so nothing in the instance can write
-a `lifecycle` or `gate` line. When the log can't be written the broker refuses, and the
+a `lifecycle` or `gate` line. What unfinished reports make the keeper hold is limited, and
+its container has a memory limit of its own, 512 MB. Before anything new starts the CLI
+asks for the keeper's status, for which it tries whether another line would fit. When the log can't be written the broker refuses, and the
 status the CLI reads says so.
 
 **Why a container per instance, and not one process per host:**

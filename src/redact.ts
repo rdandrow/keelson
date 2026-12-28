@@ -15,34 +15,60 @@ const SPLIT = 512;
 const SHORTEST_START = 6;
 
 const mark = (kind: string) => `[REDACTED:${kind}]`;
+const MARK = String.raw`\[REDACTED:[a-z]+\]`;
 // Something an earlier rule replaced, whole: a later one leaves it alone.
-const DONE = String.raw`(?!\[REDACTED:[a-z]+\](?:[\s"'&;|,)}\]\\@]|$))`;
+const DONE = String.raw`(?!${MARK}(?:[\s"'&;|<>)}\]\\@]|,[\s"'{[]|,?$))`;
 const NAMES = "secret|token|password|passwd|credential|key";
-// A value: quoted, up to its closing quote or the end, or one word.
-const VALUE = String.raw`(?:"(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s"'&;|,)}\\]+)`;
+
+// A value in quotes that have backslashes in front, as they do inside another quoted
+// text: up to the same quote again, or to the end of the text.
+const ESCAPED = String.raw`(?<q>\\{1,8}["'])[^]*?(?:(?<!\\)\k<q>|$)`;
+const QUOTED = String.raw`(?:"(?:[^"\\]|\\[^]|\\$)*"?|'[^']*'?)`;
+// One word as a shell reads it, with its quoted parts and escaped characters. Behind an
+// unquoted part, a quote that ends the word closes one that began before the name.
+const WORD = String.raw`(?:\$?${QUOTED}|[^\s"'\\;|&<>]|\\[^]|\\$)(?:\$${QUOTED}|(?!["'](?:[\s;|&)}\],]|$))${QUOTED}|[^\s"'\\;|&<>]|\\[^]|\\$)*`;
+// A value after a name in quotes: JSON's, or a language's that looks like it.
+const MEMBER = String.raw`(?:[a-z]{0,3}${QUOTED}|(?:[^\s,}\]"']|,(?=[^\s"'}\]]))+)`;
 
 const SCHEME = String.raw`(?:bearer|basic|token|digest|negotiate)\s{1,8}`;
+const HEADER = "(?:authorization|cookie)";
+// "=", ":", ":=", "=>", "==" and the like, whole.
+const IS = String.raw`\s{0,8}[:=][:=>]{0,64}(?![:=>])\s{0,8}`;
+// curl's option for a name and a password, also with other short options in front of
+// its letter and with nothing behind it.
+const USER = String.raw`(?<![^\s"'])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)[\s=]{0,8}`;
 
-// The group in each pattern, where there is one, is kept in front of the mark.
+// The group "kept" in a pattern, where there is one, stays in front of the mark.
 const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   { kind: "key", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
   // Prefixes that providers give their keys: Anthropic, OpenAI and others that use
   // "sk-", GitHub, GitLab, Slack, Stripe, npm, PyPI, Hugging Face, Google, AWS. The
   // shortest length is low because Claude Code cuts long values itself.
   { kind: "token", pattern: /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|glpat-[A-Za-z0-9_.-]{4,}|xox[a-z]-[A-Za-z0-9-]{4,}|xapp-[A-Za-z0-9-]{4,}|[rs]k_(?:live|test)_[A-Za-z0-9]{4,}|whsec_[A-Za-z0-9+/=]{4,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{8,}|AIza[A-Za-z0-9_-]{8,}|ya29\.[A-Za-z0-9_-]{4,}|(?:AKIA|ASIA)[A-Z0-9]{8,})/g },
-  // A JSON web token.
-  { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)?/g },
-  // The rest of the header, since a scheme Keelson doesn't know may have several parts.
-  { kind: "token", pattern: new RegExp(String.raw`((?:authorization|cookie)["']?\s{0,8}[:=](?!\s{0,8}["']?(?:${SCHEME})?\[REDACTED:[a-z]+\](?:["'\r\n]|$))\s{0,8}["']?(?:${SCHEME})?)[^"'\r\n]+`, "gi") },
-  { kind: "password", pattern: new RegExp(String.raw`([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)${DONE}[^\s/@"']{1,1024}(?=@)`, "gi") },
-  // curl's -u name:password. Two numbers are a container's user and group.
-  { kind: "password", pattern: new RegExp(String.raw`((?<![^\s"'])(?:-u|--user)[\s=]{1,8}["']?[^\s:"'[]{1,256}:)(?!\d+(?:\s|$))${DONE}[^\s"']+`, "g") },
+  // A JSON web token, or the first part of one. If the dot behind that part had to be
+  // there, a long text without one would be read again from each place it could start.
+  { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
+  // The whole rest of a header, since a scheme Keelson doesn't know may have several
+  // parts and quotes of its own. The name in quotes, then the value in quotes:
+  { kind: "token", pattern: new RegExp(String.raw`(?<kept>${HEADER}\\{0,8}["']${IS}(?<v>\\{0,8}["'])(?:${SCHEME})?)(?!\k<v>|\s{0,8}(?:${SCHEME})?${MARK}\k<v>)[^\r\n]+?(?=(?<!\\)\k<v>|[\r\n]|$)`, "gi") },
+  // the name in quotes, and the value not:
+  { kind: "token", pattern: new RegExp(String.raw`(?<kept>${HEADER}\\{0,8}["']${IS})(?![\\"'])${DONE}[^\s,}\]]+`, "gi") },
+  // both in one pair of quotes, up to the one that closes it:
+  { kind: "token", pattern: new RegExp(String.raw`(?<kept>(?<o>\\{0,8}["'])[a-z-]{0,32}${HEADER}${IS}(?:${SCHEME})?)(?!\k<o>|\s{0,8}(?:${SCHEME})?${MARK}\k<o>)[^\r\n]+?(?=(?<!\\)\k<o>|[\r\n]|$)`, "gi") },
+  // and with no quote in front, up to the end of the line.
+  { kind: "token", pattern: new RegExp(String.raw`(?<!["'][a-z-]{0,32})(?<kept>${HEADER}${IS}(?:${SCHEME})?)(?!\s|${SCHEME}|${MARK}(?:["'\r\n]|$))[^\r\n]+`, "gi") },
+  { kind: "password", pattern: new RegExp(String.raw`(?<kept>[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)${DONE}[^\s/"']{1,1024}(?=@)`, "gi") },
+  { kind: "password", pattern: new RegExp(String.raw`(?<kept>${USER}(?<o>\\{0,8}["'])[^:"'[\r\n]{0,256}:)(?!\k<o>)${DONE}[^]+?(?=(?<!\\)\k<o>|$)`, "gi") },
+  // Two numbers are a container's user and group.
+  { kind: "password", pattern: new RegExp(String.raw`(?<kept>${USER}(?!\d+:\d+(?:[\s"']|$))[^\s:[]{0,256}:)${DONE}${WORD}`, "gi") },
 ];
 const NAMED = [
-  // NAME=value, name: value, "name": "value".
-  new RegExp(String.raw`((?:${NAMES})[a-z0-9_.-]{0,64}["']?\s{0,8}[=:]\s{0,8})${DONE}${VALUE}`, "gi"),
+  // "name": "value"
+  new RegExp(String.raw`(?<kept>(?:${NAMES})[a-z0-9_.-]{0,64}\\{0,8}["']${IS})${DONE}(?:${ESCAPED}|${MEMBER})`, "gi"),
+  // NAME=value, name: value
+  new RegExp(String.raw`(?<kept>(?:${NAMES})[a-z0-9_.-]{0,64}${IS})${DONE}(?:${ESCAPED}|${WORD})`, "gi"),
   // --name value
-  new RegExp(String.raw`((?<![^\s"'])--?[a-z0-9-]{0,64}(?:${NAMES})[a-z0-9-]{0,64}\s{1,8})(?!-)${DONE}${VALUE}`, "gi"),
+  new RegExp(String.raw`(?<kept>(?<![^\s"'])--?[a-z0-9-]{0,64}(?:${NAMES})[a-z0-9-]{0,64}\s{1,8})(?!-)${DONE}(?:${ESCAPED}|${WORD})`, "gi"),
 ];
 const NAMED_KEY = new RegExp(NAMES, "i");
 
@@ -107,9 +133,11 @@ export class Redactor {
   }
 
   #replace(text: string, pattern: RegExp, kind: string): string {
-    return text.replace(pattern, (_whole, before: unknown) => {
+    return text.replace(pattern, (...found: unknown[]) => {
       this.count++;
-      return `${typeof before === "string" ? before : ""}${mark(kind)}`;
+      // Last, when the pattern has named groups.
+      const groups = found.at(-1);
+      return `${typeof groups === "object" ? ((groups as { kept?: string }).kept ?? "") : ""}${mark(kind)}`;
     });
   }
 

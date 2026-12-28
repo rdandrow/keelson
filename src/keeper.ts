@@ -118,7 +118,7 @@ function answer(res: ServerResponse, status: number, body: object): void {
 // What the agent's container can reach. It refuses everything: with a reason that
 // says whether the owner has to act.
 export function brokerServer(keeper: Keeper): Server {
-  return createServer((_req, res) => {
+  return limited((_req, res) => {
     const { locked, unlogged } = keeper.status();
     if (unlogged !== undefined) answer(res, 503, { error: "the event log can't be written" });
     else if (locked.length > 0) answer(res, 503, { error: "locked", locked });
@@ -127,41 +127,65 @@ export function brokerServer(keeper: Keeper): Server {
 }
 
 // Where Claude Code's reports arrive from the agent's container. Whatever is sent here
-// can only add lines, each marked as what it is.
+// can only add lines, each marked as what it is. What it may make the keeper hold is
+// limited, for all of them together too, since the agent's own memory limit isn't the
+// keeper's.
 export function reportServer(keeper: Keeper): Server {
+  let held = 0;
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== "POST" || req.url !== "/v1/logs") return answer(res, 404, { error: "unknown request" });
-    let events: NewEvent[];
+    let own = 0;
+    const hold = (bytes: number) => {
+      if (held + bytes > REPORTS_HELD) return false;
+      held += bytes;
+      own += bytes;
+      return true;
+    };
     try {
-      events = readTelemetry(await readBody(req, REPORT_LIMIT));
-    } catch {
-      events = [{ type: "log_error", original_type: "tool_call", reason: "a report from the instance couldn't be read" }];
-    }
-    try {
+      let events: NewEvent[];
+      try {
+        events = readTelemetry(await readBody(req, REPORT_LIMIT, hold));
+      } catch {
+        events = [{ type: "log_error", original_type: "tool_call", reason: "a report from the instance couldn't be read" }];
+      }
       if (events.length > 0) await keeper.log.write(events);
     } catch {
       // The writer remembers what was lost. A 503 would be sent again, and logged twice.
       return answer(res, 500, { error: "the event log can't be written" });
+    } finally {
+      held -= own;
     }
     answer(res, 200, {});
   };
-  return createServer((req, res) => void handle(req, res));
+  return limited((req, res) => void handle(req, res));
+}
+
+// A server the agent's container can reach. A request that isn't whole in time is ended.
+function limited(handle: (req: IncomingMessage, res: ServerResponse) => void): Server {
+  const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000, connectionsCheckingInterval: 2_000 }, handle);
+  server.maxConnections = 64;
+  return server;
 }
 
 const BODY_LIMIT = 64 * 1024;
 // A report holds up to a few seconds of a session, with each shell command whole.
 const REPORT_LIMIT = 8 * 1024 * 1024;
+export const REPORTS_HELD = 2 * REPORT_LIMIT;
 
-async function readBody(stream: AsyncIterable<Buffer | string>, limit = BODY_LIMIT): Promise<string> {
+// `hold` says whether there is room for so many bytes more.
+async function readBody(stream: AsyncIterable<Buffer | string>, limit = BODY_LIMIT, hold: (bytes: number) => boolean = () => true): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
+  let fits = true;
   for await (const chunk of stream) {
     const bytes = Buffer.from(chunk);
     size += bytes.length;
-    if (size <= limit) chunks.push(bytes);
+    fits &&= size <= limit && hold(bytes.length);
+    if (fits) chunks.push(bytes);
+    else chunks.length = 0;
   }
   // Read to its end all the same: leaving off would drop the connection, with no answer.
-  if (size > limit) throw new Error("what was sent is too large");
+  if (!fits) throw new Error("what was sent is too large");
   return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -183,8 +207,8 @@ export function controlServer(keeper: Keeper): Server {
     } else if (req.method !== "GET" || req.url !== "/status") {
       return answer(res, 404, { error: "unknown request" });
     } else {
-      // Tries again when the last write failed, and finds a log that can't be read.
-      await keeper.log.write([]).catch(() => {});
+      // Finds a log that can't be read or added to before anything is lost.
+      await keeper.log.check().catch(() => {});
     }
     answer(res, 200, keeper.status());
   };
@@ -193,7 +217,7 @@ export function controlServer(keeper: Keeper): Server {
 
 function ask(method: string, path: string, body?: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath: CONTROL_SOCKET, method, path, timeout: 5000 }, (res) => {
+    const req = request({ socketPath: CONTROL_SOCKET, method, path, timeout: path === "/log" ? 30_000 : 5000 }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => (text += chunk));

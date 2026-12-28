@@ -23,7 +23,8 @@ const RUNTIME_ENV = {
 
 // Claude Code reports each tool call and model request to the keeper, which logs them
 // (plan step 1.6; docs/runtime-claude-code.md, section 4). Without the tools' details a
-// call has no input. Set here, nothing in a shell or another settings file turns it off.
+// call has no input. The ones after that would otherwise be taken from the shell or the base
+// image, and each can make reports arrive empty, cut, unreadable or not at all.
 const REPORTS = {
   CLAUDE_CODE_ENABLE_TELEMETRY: "1",
   OTEL_LOGS_EXPORTER: "otlp",
@@ -33,6 +34,14 @@ const REPORTS = {
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `http://${KEEPER_HOST}:${REPORT_PORT}/v1/logs`,
   OTEL_LOGS_EXPORT_INTERVAL: "1000",
   OTEL_LOG_TOOL_DETAILS: "1",
+  OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT: "128",
+  OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT: "4000000",
+  OTEL_EXPORTER_OTLP_COMPRESSION: "none",
+  OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: "none",
+  OTEL_BLRP_MAX_QUEUE_SIZE: "2048",
+  // A proxy named in a shell would be sent the reports too.
+  NO_PROXY: `${KEEPER_HOST},localhost,127.0.0.1`,
+  no_proxy: `${KEEPER_HOST},localhost,127.0.0.1`,
 };
 
 // Claude Code's managed settings file for the image: the one settings file nothing

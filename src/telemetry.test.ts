@@ -37,6 +37,8 @@ test("a shell command is taken whole from where Claude Code gives it whole", () 
 
 test("text that isn't an export is refused, and an odd one gives nothing or an event to refuse", () => {
   for (const bad of ["", "x", "null", "[]", "{}", '{"resourceLogs":{}}']) assert.throws(() => readTelemetry(bad), bad);
-  for (const odd of ['{"resourceLogs":[]}', '{"resourceLogs":[null,{"scopeLogs":[1,{"logRecords":[null,{"attributes":[null,{"key":"event.name"}]}]}]}]}']) assert.deepEqual(readTelemetry(odd), []);
+  for (const odd of ['{"resourceLogs":[]}', '{"resourceLogs":[null,{"scopeLogs":[1,{"logRecords":[null,{"attributes":[null,{"key":"event.name","value":{"stringValue":"x"}}]}]}]}]}']) assert.deepEqual(readTelemetry(odd).filter((e) => e.type !== "log_error"), []);
+  // One that has lost what it is about is noticed.
+  assert.deepEqual(readTelemetry(sent({ tool_name: "Bash" })), [{ type: "log_error", original_type: "tool_call", reason: "a report from the instance doesn't say what it is", session: "s1" }]);
   assert.deepEqual(readTelemetry(sent({ "event.name": "api_request", input_tokens: "many" })), [{ type: "usage", source: "runtime", input_tokens: "many", session: "s1" }]);
 });

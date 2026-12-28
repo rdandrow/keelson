@@ -1,10 +1,10 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { parseEventLine } from "./event-log.ts";
 import { EventWriter } from "./event-writer.ts";
-import { brokerServer, controlServer, Keeper, parseCredentials, reportServer } from "./keeper.ts";
+import { brokerServer, controlServer, Keeper, parseCredentials, REPORTS_HELD, reportServer } from "./keeper.ts";
 
 const NONE = '{"github":null,"model":null}';
 
@@ -126,4 +126,45 @@ test("a log that can't be written is refused once, shown in the status, closes t
   assert.equal((await control("/log", { method: "POST", body: '{"type":"lifecycle","action":"start","status":"ok"}' })).status, 200);
   assert.equal((await control("/log", { method: "POST", body: "{" })).status, 400);
   assert.equal(events().at(-1)?.type, "lifecycle");
+});
+
+test("requests that are never finished make the keeper hold only so much, and later ones are still read", async (t) => {
+  const { keeper, events } = newKeeper();
+  const server = reportServer(keeper);
+  assert.ok(server.maxConnections > 0 && server.maxConnections <= 100);
+  assert.ok(server.requestTimeout > 0 && server.requestTimeout <= 30_000);
+  const ask = await serve(t, server);
+  const { port } = server.address() as AddressInfo;
+  const part = 7 * 1024 * 1024;
+  const open = await Promise.all(Array.from({ length: 2 }, async () => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", () => {});
+    t.after(() => socket.destroy());
+    socket.write(`POST /v1/logs HTTP/1.1\r\nHost: x\r\nContent-Length: ${part + 1}\r\n\r\n`);
+    await new Promise((resolve) => socket.write(Buffer.alloc(part, " "), resolve));
+    return socket;
+  }));
+  // What was sent has to have been read: until then a third of this size still fits.
+  const large = report(BASH) + " ".repeat(REPORTS_HELD - 2 * part);
+  for (let tries = 0; events().at(-1)?.type !== "log_error"; tries++) {
+    assert.ok(tries < 20, "nothing was refused");
+    assert.equal((await ask("/v1/logs", { method: "POST", body: large })).status, 200);
+  }
+  for (const socket of open) socket.destroy();
+  // What they held is free again.
+  for (let tries = 0; events().at(-1)?.type !== "tool_call"; tries++) {
+    assert.ok(tries < 100, "nothing is read any more");
+    await ask("/v1/logs", { method: "POST", body: large });
+  }
+});
+
+test("a status says the log can't be written before anything is lost", async (t) => {
+  const { keeper } = newKeeper();
+  keeper.unlock(NONE);
+  keeper.log.check = async () => {
+    keeper.log.problem = "no room";
+    throw new Error("no room");
+  };
+  const control = await serve(t, controlServer(keeper));
+  assert.deepEqual(await control("/status"), { status: 200, body: { locked: [], unlogged: "no room" } });
 });
