@@ -26,10 +26,16 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   // A JSON web token, or the first part of one. If the dot behind that part had to be
   // there, a long text without one would be read again from each place it could start.
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
-  // The name and the password may hold quotes. Whether one ends what the URL is in
-  // can't be told, so this takes too much: up to the last "@" before a space or a slash.
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@[]{0,256}:)(?!${MARK}@)[^\s/]{1,1024}(?=@)`, "gi") },
 ];
+
+// The password in a URL: what is between "scheme://name:" and the last "@" before a
+// space or a slash. The name and the password may hold quotes.
+const URL_PASSWORD = new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@[]{0,256}:)(?!${MARK}@)[^\s/]{1,1024}(?=@)`, "gi");
+// What a name or a password seldom holds, and what lies between a URL and something
+// else does: a quote, what ends one, and what separates the parts of a query or a list.
+// What is behind the "@" may then be the rest of another secret and not a host.
+const NOT_A_NAME = /["'`?&=,;]/;
+const NOT_A_PASSWORD = new RegExp(String.raw`["'\`][\s,;:)\]}]|[?&=,;:]`);
 
 // Values that are secret because of the name in front of them. How such a value is
 // written depends on what the text is (a shell command, JSON, YAML, a program), which
@@ -139,7 +145,9 @@ class Reader {
         continue;
       }
       if (c === "\\") {
+        // Read twice: once to see that no quote is behind them.
         this.#backslashes();
+        this.#allowed.left -= 2 * (this.at - from);
         continue;
       }
       this.at++;
@@ -195,7 +203,7 @@ class Reader {
 
   // Past the rest of the line, or of the quotes this is in and what a shell joins to them.
   line(): void {
-    const block = /[|>][+\-0-9]{0,2}[ \t]*(?:#.*)?\r?\n(?:[ \t][^\n]*(?:\n|$)|\r?\n)*/y;
+    const block = /[|>][+\-0-9]{0,2}[ \t]*(?:#.*)?(?:\r\n?|\n)(?:[ \t][^\r\n]*(?:\r\n?|\n|$)|\r\n?|\n)*/y;
     block.lastIndex = this.at;
     if (block.test(this.text)) {
       this.at = block.lastIndex;
@@ -279,6 +287,26 @@ function replaceNamed(text: string, found: () => void): string {
   return out + text.slice(done);
 }
 
+// Replaces the password in each URL. Where it isn't certain that it is one, this takes
+// too much: the rest of the word as well.
+function replaceUrlPasswords(text: string, found: () => void): string {
+  let out = "";
+  let done = 0;
+  URL_PASSWORD.lastIndex = 0;
+  for (let m = URL_PASSWORD.exec(text); m !== null; m = URL_PASSWORD.exec(text)) {
+    const name = text.slice(text.lastIndexOf("://", m.index) + 3, m.index - 1);
+    let end = URL_PASSWORD.lastIndex;
+    if (NOT_A_NAME.test(name) || NOT_A_PASSWORD.test(m[0])) {
+      while (end < text.length && !/\s/.test(text[end] as string)) end++;
+    }
+    out += text.slice(done, m.index) + mark("password");
+    done = end;
+    URL_PASSWORD.lastIndex = end;
+    found();
+  }
+  return out + text.slice(done);
+}
+
 // curl's -u name:password, also with other short options in front of the u and with
 // nothing behind it.
 function replaceUsers(text: string, found: () => void): string {
@@ -344,6 +372,7 @@ export class Redactor {
     if (length > SCANNED) text = text.slice(0, SCANNED);
     for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind);
     const found = () => void this.count++;
+    text = replaceUrlPasswords(text, found);
     text = replaceNamed(replaceUsers(text, found), found);
     let kept = length > SCANNED ? Math.max(0, Math.min(LONGEST_STRING, text.length - SPLIT)) : LONGEST_STRING;
     if (length <= SCANNED && text.length <= LONGEST_STRING) return text;
