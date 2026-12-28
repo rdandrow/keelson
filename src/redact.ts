@@ -26,8 +26,9 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   // A JSON web token, or the first part of one. If the dot behind that part had to be
   // there, a long text without one would be read again from each place it could start.
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
-  // A password may hold a quote, but not one that ends what the URL is in.
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;)\]}])){1,1024}(?=@)`, "gi") },
+  // The name and the password may hold quotes. Whether one ends what the URL is in
+  // can't be told, so this takes too much: up to the last "@" before a space or a slash.
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@[]{0,256}:)(?!${MARK}@)[^\s/]{1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is
@@ -131,7 +132,12 @@ class Reader {
         return true;
       }
       if (c === this.quote) break;
-      if (this.quoted()) continue;
+      const from = this.at;
+      if (this.quoted()) {
+        // What is read here is read again from the next bracket, when this one fails.
+        this.#allowed.left -= this.at - from;
+        continue;
+      }
       if (c === "\\") {
         this.#backslashes();
         continue;
@@ -189,7 +195,7 @@ class Reader {
 
   // Past the rest of the line, or of the quotes this is in and what a shell joins to them.
   line(): void {
-    const block = /[|>][+\-0-9]{0,2}[ \t]*(?:#.*)?\r?\n(?:[ \t]+.*(?:\n|$)|\r?\n)*/y;
+    const block = /[|>][+\-0-9]{0,2}[ \t]*(?:#.*)?\r?\n(?:[ \t][^\n]*(?:\n|$)|\r?\n)*/y;
     block.lastIndex = this.at;
     if (block.test(this.text)) {
       this.at = block.lastIndex;
@@ -378,11 +384,13 @@ export class Redactor {
     if (depth > MAX_DEPTH) throw new Error("nested too deep");
     if (Array.isArray(given)) return given.map((item) => this.value(item, depth + 1));
     const kept = new Map<string, unknown>();
+    // The next number to try for each, so that many of the same aren't counted through again.
+    const numbers = new Map<string, number>();
     for (const [key, item] of Object.entries(given)) {
       // Two keys can come out the same. The later one gets a number, so neither is lost.
       const clean = this.text(key);
       let name = clean;
-      for (let n = 2; kept.has(name); n++) name = `${clean}#${n}`;
+      for (let n = numbers.get(clean) ?? 2; kept.has(name); numbers.set(clean, ++n)) name = `${clean}#${n}`;
       if (!NAMED_KEY.test(key) || item === null) kept.set(name, this.value(item, depth + 1));
       else {
         this.count++;

@@ -234,15 +234,20 @@ test("a tool's input is redacted at every depth, by its keys' names too", () => 
   assert.throws(() => new Redactor().value(deep), /nested too deep/);
 });
 
-test("a password in a URL is replaced when it holds a quote", () => {
+test("a password in a URL is replaced when it or the name before it holds a quote", () => {
   for (const [given, expected] of [
     ["git clone https://deploy:it'sHidden@example.com/r.git", "git clone https://deploy:[REDACTED:password]@example.com/r.git"],
     [`psql "postgres://app:p'w0rd!@db.internal/x"`, 'psql "postgres://app:[REDACTED:password]@db.internal/x"'],
     ['curl https://u:a"b@h', "curl https://u:[REDACTED:password]@h"],
     ["curl https://u:'@h/x", "curl https://u:[REDACTED:password]@h/x"],
+    // Also one that could end what the URL is in.
+    ["git clone https://deploy:ab',cd@example.com/r.git", "git clone https://deploy:[REDACTED:password]@example.com/r.git"],
+    [`psql "postgres://app:p');x@db/x"`, 'psql "postgres://app:[REDACTED:password]@db/x"'],
+    ["git clone https://o'brien:hidden@example.com/r.git", "git clone https://o'brien:[REDACTED:password]@example.com/r.git"],
+    // So this takes too much where no space or slash comes before the next "@".
+    ['["http://localhost:3000","admin@example.com"]', '["http://localhost:[REDACTED:password]@example.com"]'],
   ] as const) assert.deepEqual(redact(given), [expected, 1]);
-  // A quote that ends what the URL is in isn't part of a password.
-  for (const plain of ['["http://localhost:3000","admin@example.com"]', "fetch('http://h:80', 'a@b')", `curl "http://h:80" -H "x: a@b"`, "('http://h:80');a@b"]) assert.deepEqual(redact(plain), [plain, 0]);
+  for (const plain of ["fetch('http://h:80', 'a@b')", `curl "http://h:80" -H "x: a@b"`, "open http://h:80/a@b"]) assert.deepEqual(redact(plain), [plain, 0]);
 });
 
 test("two keys of an input that come out the same are both kept", () => {
@@ -252,11 +257,21 @@ test("two keys of an input that come out the same are both kept", () => {
     "[REDACTED:token]": "first", "[REDACTED:token]#2": "second", "[REDACTED:token]#2#2": "[REDACTED:named]", "[REDACTED:token]#3": "fourth",
   });
   assert.equal(r.count, 4);
+  // As many as one report can hold are numbered without counting through them each time.
+  const many = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [made("ghp_", 8) + i.toString(36), 1]));
+  const started = performance.now();
+  const kept = Object.keys(new Redactor().value(many) as object);
+  assert.ok(performance.now() - started < 3000, `took ${performance.now() - started} ms`);
+  assert.deepEqual([kept.length, kept[1], kept.at(-1)], [200_000, "[REDACTED:token]#2", "[REDACTED:token]#200000"]);
+});
+
+test("a block of lines under a secret's name is replaced whichever way its lines end", () => {
+  for (const end of ["\n", "\r\n"]) assert.deepEqual(redact(["password: |", "  hidden", "  tail", "b: 2"].join(end)), [`password: [REDACTED:named]${end}b: 2`, 1]);
 });
 
 test("a whole report of strings that are slow to read doesn't take long", () => {
-  // As many as one report can hold (src/keeper.ts), each with brackets that never close.
-  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(1000) + '"' + "a".repeat(2000), '"key": "a"' + "{".repeat(4000)];
+  // At least as much as one report can hold (src/keeper.ts), each with brackets that never close.
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
     const started = performance.now();
@@ -270,6 +285,12 @@ test("no text makes a pattern run for long", () => {
     const started = performance.now();
     redact(piece.repeat(1_000_000 / piece.length), "a".repeat(40));
     assert.ok(performance.now() - started < 300, `${JSON.stringify(piece)} took ${performance.now() - started} ms`);
+  }
+  // A block whose line doesn't end where a pattern's "." does.
+  for (const end of ["\r", "\u2028", "\u2029", ""]) {
+    const started = performance.now();
+    for (let i = 0; i < 250; i++) redact(`key: |\n${" ".repeat(16_000)}${end}`);
+    assert.ok(performance.now() - started < 3000, `${JSON.stringify(end)} took ${performance.now() - started} ms`);
   }
   // Behind the start of a value, which is then as long as can be.
   for (const before of ["key=", "key: ", "key=[", "key: {", '"key": ', '"key": [', 'key="', "key=$(", "-u ", "-u [", "-u a:", "--key ", "cookie: "]) {
