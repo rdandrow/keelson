@@ -204,7 +204,8 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   only that no part of the secret is left. Evidence: here a review found nine such forms after a suite with some forty
   samples passed, and the next found eight more, some new, in the patterns that fixed
   them. One scanner that knows which quote it is in, and takes too much when unsure,
-  replaced nine patterns and passed the grid.
+  replaced nine patterns. The grid needs unbalanced quotes in front of the secret as well:
+  a third review found four forms behind those.
 - KC-59 [open] 2026-12-28 (kit-testing:review-tests, untrusted-input.md, Hostile input and
   timing): Don't pick the hostile inputs by hand. Repeat every one-, two- and three-part
   combination of the patterns' own building blocks to the largest size and report the

@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { parseEventLine } from "./event-log.ts";
 import { EventWriter } from "./event-writer.ts";
-import { brokerServer, controlServer, Keeper, parseCredentials, REPORTS_HELD, reportServer } from "./keeper.ts";
+import { brokerServer, controlServer, finish, Keeper, parseCredentials, REPORTS_HELD, reportServer } from "./keeper.ts";
 
 const NONE = '{"github":null,"model":null}';
 
@@ -167,4 +167,28 @@ test("a status says the log can't be written before anything is lost", async (t)
   };
   const control = await serve(t, controlServer(keeper));
   assert.deepEqual(await control("/status"), { status: 200, body: { locked: [], unlogged: "no room" } });
+});
+
+test("a keeper that is stopped writes what it was given, takes nothing new, and marks what it had no time for", async (t) => {
+  const { keeper, events } = newKeeper();
+  const server = reportServer(keeper);
+  const ask = await serve(t, server);
+  const sent = ask("/v1/logs", { method: "POST", body: report(...Array.from({ length: 300 }, () => BASH)) });
+  await new Promise((resolve) => server.once("request", resolve));
+  await finish(keeper, [server]);
+  assert.equal(events().length, 300);
+  assert.equal((await sent).status, 200);
+  await assert.rejects(ask("/v1/logs", { method: "POST", body: report(BASH) }));
+
+  for (const [slow, marked] of [[true, [true]], [false, []]] as const) {
+    const marks: boolean[] = [];
+    const writer = new EventWriter({ instance: "sample-1", owner: "octocat" }, {
+      tail: async () => Buffer.alloc(0),
+      append: () => (slow ? new Promise(() => {}) : Promise.resolve()),
+      setMissing: async (missing) => void marks.push(missing),
+    });
+    void writer.write([{ type: "lifecycle", action: "start", status: "ok" }]);
+    await finish(new Keeper(writer), [], 50);
+    assert.deepEqual(marks, marked);
+  }
 });

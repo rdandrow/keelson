@@ -819,7 +819,7 @@ test("nothing new runs in an instance whose log can't be written, and it can sti
 test("a run's end is logged when its keeper stopped or crashed meanwhile", async () => {
   // Stopped: the command writes it. Crashed: the keeper does, once it is back.
   const docker = { code: 1, stderr: "Error response from daemon: Container 1a2b is restarting, wait until the container is running" };
-  for (const [state, byKeeper, refusal] of [["stopped", 0, docker], ["restarting", 2, docker], ["restarting", 2, { code: 3, stderr: "connect ECONNREFUSED" }]] as const) {
+  for (const [state, byKeeper, refusal] of [["stopped", 0, docker], ["restarting", 2, docker], ["restarting", 2, { code: 3, stderr: "connect ECONNREFUSED" }], ["restarting", 2, { code: 126, stderr: "OCI runtime exec failed: exec failed: cannot exec in a stopped container" }]] as const) {
     let refuse = false;
     const w = await running({
       answer: (call) => {

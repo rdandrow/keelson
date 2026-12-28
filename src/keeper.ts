@@ -10,6 +10,7 @@
 import { rmSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { EventWriter, logFile, type NewEvent } from "./event-writer.ts";
 import { readTelemetry } from "./telemetry.ts";
 import { message } from "./tools.ts";
@@ -233,6 +234,18 @@ function ask(method: string, path: string, body?: string): Promise<{ status: num
   });
 }
 
+// Takes nothing new, and writes what was given: for less long than the ten seconds that
+// Docker waits before it kills.
+export async function finish(keeper: Keeper, servers: readonly Server[], within = 8000): Promise<void> {
+  // One that was never listening is closed too.
+  const closed = servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve())));
+  const late = new AbortController();
+  const done = Promise.all(closed).then(() => keeper.log.settled());
+  await Promise.race([done, wait(within, undefined, { signal: late.signal }).catch(() => {})]);
+  late.abort();
+  await keeper.log.abandon();
+}
+
 function serve(): void {
   const { KEELSON_INSTANCE: instance = "", KEELSON_OWNER: owner = "" } = process.env;
   const keeper = new Keeper(new EventWriter({ instance, owner }, logFile(join(EVENTS_DIRECTORY, EVENT_LOG))));
@@ -241,20 +254,15 @@ function serve(): void {
   // Listening on the name, not on every address, keeps the broker off the network that
   // leads outside. The control socket comes second: a keeper that answers the CLI is
   // one whose other servers are already up.
+  const [reports, control] = [reportServer(keeper), controlServer(keeper)];
   brokerServer(keeper).listen(BROKER_PORT, KEEPER_HOST, () => {
-    reportServer(keeper).listen(REPORT_PORT, KEEPER_HOST, () => {
-      controlServer(keeper).listen(CONTROL_SOCKET, () => console.log(KEEPER_BANNER));
+    reports.listen(REPORT_PORT, KEEPER_HOST, () => {
+      control.listen(CONTROL_SOCKET, () => console.log(KEEPER_BANNER));
     });
   });
   // Exit with success when asked to stop, so the restart policy (on-failure) leaves a
-  // keeper that was stopped on purpose stopped. What it was given is written first, for
-  // less long than Docker waits.
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      setTimeout(() => process.exit(0), 8000);
-      void keeper.log.settled().then(() => process.exit(0));
-    });
-  }
+  // keeper that was stopped on purpose stopped.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => void finish(keeper, [control, reports]).then(() => process.exit(0)));
 }
 
 if (import.meta.main) {

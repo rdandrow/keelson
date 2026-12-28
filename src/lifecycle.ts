@@ -63,8 +63,9 @@ async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", c
     }
     if (r.code !== 0) {
       const why = `can't write to the event log of ${instance}: ${escapeText(firstLine(r.stderr || r.stdout))}`;
-      // The second is Docker's, about a container that isn't up.
-      throw r.code === NOT_REACHED || /^Error response from daemon: .*(not running|restarting|paused)/i.test(r.stderr) ? new NotReached(why) : new Failure(why);
+      // Docker's words for a container that isn't up, and for one that stopped just then
+      // (the last from its source: not seen here).
+      throw r.code === NOT_REACHED || /^(Error response from daemon: .*(not running|restarting|paused)|OCI runtime exec failed: )/i.test(r.stderr) ? new NotReached(why) : new Failure(why);
     }
     return;
   }

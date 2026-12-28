@@ -26,7 +26,7 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   // A JSON web token, or the first part of one. If the dot behind that part had to be
   // there, a long text without one would be read again from each place it could start.
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)[^\s/"'@][^\s/"']{0,1023}(?=@)`, "gi") },
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)[^\s/"']{1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is
@@ -36,11 +36,16 @@ const HEADERS = "authorization|cookie";
 const NAMES = "secret|token|password|passwd|credential|key";
 const NAMED_KEY = new RegExp(`${HEADERS}|${NAMES}`, "i");
 const NAME = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]*`, "gi");
-const OPTION = /(?:^|[\s"'`])--?[a-z0-9-]*$/i;
-const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?[\s=]*/gi;
+const OPTION = /(?:^|[\s"'`])--?[a-z0-9_.-]*$/i;
+const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?(?:[\s=]|\\\r?\n)*/gi;
 // All there is to a value that was replaced before.
 const REPLACED = new RegExp(String.raw`^[\\"'\`\s]*(?:(?:bearer|basic|token|digest|negotiate)\s+)*${MARK}[\\"'\`\s]*$`, "i");
+const MARKS = new RegExp(MARK, "g");
 const MEMBER_REPLACED = new RegExp(String.raw`^${MARK}(?:$|[\s}\])]|,(?:$|[\s"'\\]))`);
+
+// A bracket that isn't closed within this many characters is taken for one that is
+// closed at the end.
+const FAR = 4096;
 
 const isQuote = (c: string | undefined) => c === '"' || c === "'" || c === "`";
 // What follows a quote that closes, and not one that opens another part of a word.
@@ -60,10 +65,11 @@ class Reader {
   to(end: number): void {
     while (this.at < end) {
       const c = this.text[this.at];
-      if (c === "\\") this.at++;
+      // In a shell a backslash is nothing special in single quotes, and in most programs it is.
+      if (c === "\\" && !(this.quote === "'" && this.text[this.at + 1] === "'" && endsWord(this.text[this.at + 2]))) this.at++;
       else if (c === this.quote) this.quote = undefined;
       // Not an apostrophe.
-      else if (this.quote === undefined && isQuote(c) && !/[a-z0-9]/i.test(this.text[this.at - 1] ?? "")) this.quote = c;
+      else if (this.quote === undefined && isQuote(c) && !(c === "'" && /[a-z0-9]/i.test(this.text[this.at - 1] ?? ""))) this.quote = c;
       this.at++;
     }
     this.at = Math.min(this.at, this.text.length);
@@ -94,54 +100,90 @@ class Reader {
     return true;
   }
 
-  // Past a list or an object, to the bracket that closes it or the end.
+  // Past all of a run of them that no quote follows, so that it is read once.
+  #backslashes(): void {
+    while (this.text[this.at] === "\\") this.at++;
+  }
+
+  // Past a list or an object, to the bracket that closes it. False when none begins here,
+  // or it isn't closed before the text or the quotes this is in end.
   bracketed(): boolean {
-    if (!/[[{(]/.test(this.text[this.at] ?? "")) return false;
+    const start = this.at;
+    if (!/[[{(]/.test(this.text[start] ?? "")) return false;
     let depth = 0;
     while (this.at < this.text.length) {
       const c = this.text[this.at] as string;
+      if (this.at - start > FAR) {
+        this.at = this.text.length;
+        return true;
+      }
+      if (c === this.quote) break;
       if (this.quoted()) continue;
+      if (c === "\\") {
+        this.#backslashes();
+        continue;
+      }
       this.at++;
       if ("[{(".includes(c)) depth++;
-      else if ("]})".includes(c) && --depth === 0) break;
+      else if ("]})".includes(c) && --depth === 0) return true;
     }
-    return true;
+    this.at = start;
+    return false;
   }
 
-  // Past one word as a shell reads it, its quoted parts and escaped characters included.
-  // A member of a list or an object ends at what separates it from the next.
-  word(member = false): void {
-    const start = this.at;
-    this.bracketed();
-    while (this.at < this.text.length) {
+  // Past a value that begins with a quote, whatever quote this seems to be in: an earlier
+  // one may have been misread. One with the end of a word behind it closes, though.
+  #opening(): boolean {
+    return !(this.text[this.at] === this.quote && endsWord(this.text[this.at + 1])) && this.quoted();
+  }
+
+  // Past one word as a shell reads it: its quoted parts, escaped characters and the
+  // commands it is made from included.
+  word(): void {
+    if (!this.#opening()) this.bracketed();
+    for (let start = true; this.at < this.text.length; start = false) {
       const c = this.text[this.at] as string;
       const next = this.text[this.at + 1];
-      if (/\s/.test(c) || (member && this.at > start && /[,)}\]]/.test(c))) return;
-      if (/[;|&]/.test(c) && (next === undefined || /[\s;|&]/.test(next))) return;
+      if (/\s/.test(c) || (/[;|&]/.test(c) && (next === undefined || /[\s;|&]/.test(next)))) return;
       if (c === this.quote) {
         // It closes the one the name is in.
         if (endsWord(next)) return;
         this.quote = undefined;
         this.at++;
       } else if (isQuote(c)) {
-        if (this.at > start && endsWord(next)) return;
+        if (!start && endsWord(next)) return;
         this.quoted();
-      } else if (c === "\\" && !(this.at === start && this.quoted())) this.at += 2;
-      else if (c !== "\\") this.at++;
+      } else {
+        this.at += c === "\\" ? 2 : 1;
+        if (c === "$") this.bracketed();
+      }
+    }
+    this.at = Math.min(this.at, this.text.length);
+  }
+
+  // Past a member of a list or an object, and what a program adds to it, up to what
+  // separates it from the next.
+  member(): void {
+    while (this.at < this.text.length) {
+      const c = this.text[this.at] as string;
+      if (/[,)}\]\r\n]/.test(c) || (c === this.quote && endsWord(this.text[this.at + 1]))) return;
+      if (this.quoted() || this.bracketed()) continue;
+      if (c === "\\") this.#backslashes();
+      else this.at++;
     }
     this.at = Math.min(this.at, this.text.length);
   }
 
   // Past the rest of the line, or of the quotes this is in and what a shell joins to them.
   line(): void {
-    const block = /[|>][+-]?[ \t]*\r?\n(?:[ \t]+.*(?:\n|$)|\r?\n)*/y;
+    const block = /[|>][+\-0-9]{0,2}[ \t]*(?:#.*)?\r?\n(?:[ \t]+.*(?:\n|$)|\r?\n)*/y;
     block.lastIndex = this.at;
     if (block.test(this.text)) {
       this.at = block.lastIndex;
       while (/[\r\n]/.test(this.text[this.at - 1] ?? "")) this.at--;
       return;
     }
-    if (this.text[this.at] !== this.quote && !this.quoted()) this.bracketed();
+    if (!this.#opening()) this.bracketed();
     while (this.at < this.text.length) {
       const c = this.text[this.at] as string;
       if (c === "\n" || c === "\r") return;
@@ -170,8 +212,11 @@ function replaceNamed(text: string, found: () => void): string {
     found();
   };
   const spaces = (at: number) => {
-    while (/\s/.test(text[at] ?? "")) at++;
-    return at;
+    // A backslash at a line's end joins the next to it.
+    for (let gap = /(?:\s|\\\r?\n)/y; ; at = gap.lastIndex) {
+      gap.lastIndex = at;
+      if (!gap.test(text)) return at;
+    }
   };
   NAME.lastIndex = 0;
   for (let m = NAME.exec(text); m !== null; m = NAME.exec(text)) {
@@ -183,7 +228,8 @@ function replaceNamed(text: string, found: () => void): string {
     let own = at;
     while (text[own] === "\\") own++;
     const member = isQuote(text[own]);
-    if (member) at = own + 1;
+    // name["key"] = value, too.
+    if (member) at = own + (text[own + 1] === "]" ? 2 : 1);
     const sign = spaces(at);
     const is = /(?:[:=][:=>]*|,)/y;
     is.lastIndex = sign;
@@ -197,12 +243,13 @@ function replaceNamed(text: string, found: () => void): string {
       const option = op === undefined && !member && sign > at && OPTION.test(before) && text[value] !== "-";
       if (!pair && !option) continue;
       reader.to(value);
-      reader.word(pair);
+      if (pair) reader.member();
+      else reader.word();
     } else {
       reader.to(value);
       if (member) {
         if (MEMBER_REPLACED.test(text.slice(value, value + 40))) continue;
-        if (/^(?:[a-z$]{0,3}\\*["'`]|(?!\[REDACTED:)[[{(]|(?:-?[0-9.]+|true|false|null)\s*[,}\]])/i.test(text.slice(value, value + 40))) reader.word(true);
+        if (/^(?:[a-z$]{0,3}\\*["'`]|(?!\[REDACTED:)[[{(]|(?:-?[0-9.]+|true|false|null)\s*[,}\]])/i.test(text.slice(value, value + 40))) reader.member();
         else reader.line();
       } else if (op === "=" && sign === at && value === sign + 1 && !opens && kind === "named") reader.word();
       else reader.line();
@@ -224,9 +271,10 @@ function replaceUsers(text: string, found: () => void): string {
     reader.at = USER.lastIndex;
     reader.word();
     const word = text.slice(USER.lastIndex, reader.at);
-    const colon = word.indexOf(":") + 1;
+    // Not one in what was replaced before.
+    const colon = word.replace(MARKS, (replaced) => " ".repeat(replaced.length)).indexOf(":") + 1;
     // Two numbers are a container's user and group.
-    if (colon === 0 || colon === word.length || /^["']?\d+:\d+["']?$/.test(word) || word.slice(0, colon).endsWith("[REDACTED:") || REPLACED.test(word.slice(colon))) {
+    if (colon === 0 || colon === word.length || /^["']?\d+:\d+["']?$/.test(word) || REPLACED.test(word.slice(colon))) {
       USER.lastIndex = Math.max(reader.at, USER.lastIndex);
       continue;
     }

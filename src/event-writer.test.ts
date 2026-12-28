@@ -201,6 +201,8 @@ test("a mark that can't be taken away again doesn't make written events lost", a
 test("a writer is settled once everything given to it is written", async () => {
   const w = writer();
   void w.write([START, START, START]);
+  // Given while the first is still being written.
+  setImmediate(() => void w.write([START]));
   await w.settled();
-  assert.equal(events().length, 3);
+  assert.equal(events().length, 4);
 });

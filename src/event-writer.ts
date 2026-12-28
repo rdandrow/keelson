@@ -38,6 +38,8 @@ export class EventWriter {
   // Whether an earlier writer left some unsaid. Undefined until it is looked up.
   #before: boolean | undefined;
   #last: Promise<unknown> = Promise.resolve();
+  // How many writes haven't ended.
+  #waiting = 0;
   // Why the last write failed. Cleared by the next that works.
   problem: string | undefined;
 
@@ -57,14 +59,20 @@ export class EventWriter {
   // Appends these events, after every one given before. Rejects if they aren't on record.
   // What was lost is then logged as such by the next write that works.
   write(events: readonly NewEvent[]): Promise<void> {
-    const done = this.#last.then(() => this.#write(events));
+    this.#waiting++;
+    const done = this.#last.then(() => this.#write(events)).finally(() => this.#waiting--);
     this.#last = done.catch(() => {});
     return done;
   }
 
-  // Resolves once every write given so far has ended.
+  // Resolves once no write is left, those given meanwhile included.
   async settled(): Promise<void> {
-    await this.#last;
+    while (this.#waiting > 0) await this.#last;
+  }
+
+  // For a writer that has to end now: marks what it leaves unwritten as missing.
+  async abandon(): Promise<void> {
+    if (this.#waiting > 0) await this.#end.setMissing?.(true).catch(() => {});
   }
 
   // Finds out whether a line could be written now. It doesn't wait for the writes given
