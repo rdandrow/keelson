@@ -5,6 +5,9 @@
 // (docs/runtime-claude-code.md, section 4).
 import type { NewEvent } from "./event-writer.ts";
 
+// Claude Code sends at most 512 records in one, and most of them aren't events here.
+export const MOST_EVENTS = 1000;
+
 type Fields = Map<string, unknown>;
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
@@ -56,9 +59,6 @@ function eventOf(fields: Fields): object | undefined {
         input_tokens: number(fields.get("input_tokens")), output_tokens: number(fields.get("output_tokens")),
         cache_read_tokens: number(fields.get("cache_read_tokens")), cache_write_tokens: number(fields.get("cache_creation_tokens")),
       };
-    case undefined:
-      // Every report Claude Code makes has a name. One without was cut down on its way.
-      return { type: "log_error", original_type: "tool_call", reason: "a report from the instance doesn't say what it is" };
     default:
       return undefined;
   }
@@ -67,16 +67,33 @@ function eventOf(fields: Fields): object | undefined {
 // The events in one export. Throws on text that isn't one. A report with a field missing
 // or of the wrong kind still gives an event: the writer refuses it, and says so in the log.
 export function readTelemetry(text: string): NewEvent[] {
+  const events: NewEvent[] = [];
+  let [nameless, over] = [0, 0];
   const logs = get(JSON.parse(text) as unknown, "resourceLogs");
   if (!Array.isArray(logs)) throw new Error("not an export of logs");
-  return logs
-    .flatMap((resource) => list(get(resource, "scopeLogs")))
-    .flatMap((scope) => list(get(scope, "logRecords")))
-    .flatMap((record) => {
-      const fields = fieldsOf(record);
-      const event = eventOf(fields);
-      if (event === undefined) return [];
-      const given = Object.entries({ ...event, session: fields.get("session.id") }).filter(([, value]) => value !== undefined);
-      return [Object.fromEntries(given) as unknown as NewEvent];
-    });
+  // One at a time: a report can hold millions of records that are nothing.
+  for (const resource of logs) {
+    for (const scope of list(get(resource, "scopeLogs"))) {
+      for (const record of list(get(scope, "logRecords"))) {
+        const fields = list(get(record, "attributes")).length === 0 ? undefined : fieldsOf(record);
+        // Every report Claude Code makes has a name. One without was cut down on its way.
+        if (fields?.get("event.name") === undefined) {
+          nameless++;
+          continue;
+        }
+        const event = eventOf(fields);
+        if (event === undefined) continue;
+        if (events.length === MOST_EVENTS) {
+          over++;
+          continue;
+        }
+        const given = Object.entries({ ...event, session: fields.get("session.id") }).filter(([, value]) => value !== undefined);
+        events.push(Object.fromEntries(given) as unknown as NewEvent);
+      }
+    }
+  }
+  const lost = (reason: string) => events.push({ type: "log_error", original_type: "tool_call", reason });
+  if (nameless > 0) lost(`${nameless} records in a report from the instance don't say what they are`);
+  if (over > 0) lost(`a report from the instance held ${over} more events than one may`);
+  return events;
 }

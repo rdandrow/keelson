@@ -32,6 +32,9 @@ export const EVENT_LOG = "log.jsonl";
 // How the CLI runs the two commands below in the keeper's container.
 export const KEEPER_COMMAND = ["node", "/opt/keelson/src/keeper.ts"] as const;
 
+// The exit code of a command whose request never reached the keeper.
+export const NOT_REACHED = 3;
+
 // Reached only from inside the keeper's container, which the CLI enters with exec.
 const CONTROL_SOCKET = "/tmp/keelson-keeper.sock";
 
@@ -169,8 +172,8 @@ function limited(handle: (req: IncomingMessage, res: ServerResponse) => void): S
 
 const BODY_LIMIT = 64 * 1024;
 // A report holds up to a few seconds of a session, with each shell command whole.
-const REPORT_LIMIT = 8 * 1024 * 1024;
-export const REPORTS_HELD = 2 * REPORT_LIMIT;
+const REPORT_LIMIT = 4 * 1024 * 1024;
+export const REPORTS_HELD = 3 * REPORT_LIMIT;
 
 // `hold` says whether there is room for so many bytes more.
 async function readBody(stream: AsyncIterable<Buffer | string>, limit = BODY_LIMIT, hold: (bytes: number) => boolean = () => true): Promise<string> {
@@ -244,8 +247,14 @@ function serve(): void {
     });
   });
   // Exit with success when asked to stop, so the restart policy (on-failure) leaves a
-  // keeper that was stopped on purpose stopped.
-  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => process.exit(0));
+  // keeper that was stopped on purpose stopped. What it was given is written first, for
+  // less long than Docker waits.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      setTimeout(() => process.exit(0), 8000);
+      void keeper.log.settled().then(() => process.exit(0));
+    });
+  }
 }
 
 if (import.meta.main) {
@@ -259,7 +268,7 @@ if (import.meta.main) {
       if (r.status !== 200) process.exitCode = 1;
     } catch (e) {
       console.error(message(e));
-      process.exitCode = 1;
+      process.exitCode = ["ENOENT", "ECONNREFUSED"].includes((e as NodeJS.ErrnoException).code ?? "") ? NOT_REACHED : 1;
     }
   } else {
     console.error(`unknown command: ${command}`);

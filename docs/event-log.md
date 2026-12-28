@@ -201,15 +201,17 @@ including `reason` and every string nested in a `tool_call`'s `input`:
    a sign that something leaked. A keeper that restarted has none to look for until the
    owner's next command, and logs calls without their input until then.
 2. **Known secret formats.** Provider API keys and tokens, private key blocks,
-   `Authorization` and `Cookie` header values, and the password in a URL or after
-   `curl -u`, are replaced with `[REDACTED:<kind>]`: `token`, `key` (a private key block)
-   or `password`. The patterns are in `src/redact.ts`. Step 3.8 chooses a scanner for
+   `Authorization` and `Cookie` header values with their scheme, and the password in a URL
+   or after `curl -u`, are replaced with `[REDACTED:<kind>]`: `token`, `key` (a private key
+   block) or `password`. The patterns are in `src/redact.ts`. Step 3.8 chooses a scanner for
    pushed commits, and the log uses the same one from then on.
 3. **Values with secret-looking names.** In an assignment (`NAME=value`, `name: value`,
    `name := value`), JSON inside a string, an option (`--name value`) or an object key in
    a tool's input, whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`,
-   `CREDENTIAL` or `KEY` (in any case), the value is replaced with `[REDACTED:named]`. A
-   value is a whole word as a shell reads it, so this can take more than the secret.
+   `CREDENTIAL` or `KEY` (in any case), the value is replaced with `[REDACTED:named]`.
+   Nothing says whether a text is a command, JSON, YAML or a program, so where a value's
+   end isn't certain this takes too much: the whole word in `NAME=value`, and the rest of
+   the line, or of the quotes it is in, after `name: value` and a header.
 4. **Length.** A string longer than 1,024 characters is cut to its first 1,024, with
    `…[+N chars]` in place of the rest. This is what keeps file contents out of the
    log when a tool's input carries them.
@@ -222,8 +224,8 @@ line is still longer than 32 KiB after a `tool_call`'s `input` is dropped (count
 be written, nothing new starts: the broker refuses every request, `attach`, `run` and
 `up --resume` refuse too, and `list` says why. A session already open goes on until step
 3.7 pauses the instance. What was lost is logged as `log_error` lines once writing works
-again, one for each type with how many there were. After a restart in between, one line
-with the `original_type` `unknown` says that some are missing (the keeper marks that in a
+again, one for each type with how many there were. After a restart in between, one line with
+the `original_type` `unknown` says that some are missing (the keeper marks that in a
 file beside the log, as far as a full disk lets it).
 
 Pattern matching misses secrets in unusual or encoded forms (see the threat model's

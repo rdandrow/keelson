@@ -62,6 +62,11 @@ export class EventWriter {
     return done;
   }
 
+  // Resolves once every write given so far has ended.
+  async settled(): Promise<void> {
+    await this.#last;
+  }
+
   // Finds out whether a line could be written now. It doesn't wait for the writes given
   // before it, except to try one that failed again.
   async check(): Promise<void> {
@@ -88,10 +93,12 @@ export class EventWriter {
       }
       if (lines.length > 0) await this.#end.append(Buffer.from(`${torn ? "\n" : ""}${lines.join("")}`));
       else await this.#end.room?.();
-      if (this.#before || this.#lost.size > 0) await this.#end.setMissing?.(false);
+      // They are on record now, whatever comes of the mark.
+      const marked = this.#before || this.#lost.size > 0;
       this.#before = false;
       this.#lost.clear();
       this.problem = undefined;
+      if (marked) await this.#end.setMissing?.(false).catch(() => {});
     } catch (e) {
       for (const { type } of events) this.#lost.set(type, (this.#lost.get(type) ?? 0) + 1);
       this.problem = message(e);
@@ -162,6 +169,9 @@ export class EventWriter {
   }
 }
 
+// The name of the mark beside a log that says events are missing from it.
+export const missingMark = (log: string) => `${log}.missing`;
+
 // A log that is a file, as the keeper has it, with two more beside it: one that is there
 // only while room is looked for, and one of a single character, "1" when events are
 // missing. That one is made while there is room and then written over, which a full disk
@@ -175,7 +185,7 @@ export function logFile(path: string): LogEnd {
       closeSync(file);
     }
   };
-  const [space, missing] = [`${path}.room`, `${path}.missing`];
+  const [space, missing] = [`${path}.room`, missingMark(path)];
   return {
     async room() {
       try {
@@ -194,9 +204,16 @@ export function logFile(path: string): LogEnd {
       }
     },
     async setMissing(is) {
-      const file = openSync(missing, "r+");
+      const mark = is ? "1" : "0";
+      let file: number;
       try {
-        writeSync(file, is ? "1" : "0", 0);
+        file = openSync(missing, "r+");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        return writeFileSync(missing, mark, { mode: 0o600 });
+      }
+      try {
+        writeSync(file, mark, 0);
       } finally {
         closeSync(file);
       }

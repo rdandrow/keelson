@@ -6,8 +6,8 @@ import type { Backend, Group, Labels, PartState } from "./backend.ts";
 import { WORKSPACE } from "./image.ts";
 import type { Identity } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
-import { EventWriter, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
-import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
+import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
+import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
 import type { Rules } from "./rules.ts";
 import { escapeText } from "./schema.ts";
@@ -49,6 +49,9 @@ export const workBranch = (id: string) => `keelson/${id}`;
 // An instance's event log is under this, with nothing of another's.
 export const eventsPrefix = ({ ownerId, project, instance }: Labels) => `${ownerId}/${project}/events/${instance}/`;
 
+// The keeper can't have been given what was sent to it.
+class NotReached extends Failure {}
+
 // Puts an event in the instance's log. Its keeper writes it while it runs; the CLI does
 // for an instance that has none running, so a log has one writer at a time.
 async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", ctx: Context): Promise<void> {
@@ -58,13 +61,20 @@ async function record(labels: Labels, event: NewEvent, by: "keeper" | "store", c
     if (r.stderr.includes("unknown command: log")) {
       throw new Failure(`${instance} was made by a Keelson that kept no event log, and this one can't run it. Its files can be copied out with docker cp keelson-${instance}-agent:${WORKSPACE} <directory>`);
     }
-    if (r.code !== 0) throw new Failure(`can't write to the event log of ${instance}: ${escapeText(firstLine(r.stderr || r.stdout))}`);
+    if (r.code !== 0) {
+      const why = `can't write to the event log of ${instance}: ${escapeText(firstLine(r.stderr || r.stdout))}`;
+      // The second is Docker's, about a container that isn't up.
+      throw r.code === NOT_REACHED || /^Error response from daemon: .*(not running|restarting|paused)/i.test(r.stderr) ? new NotReached(why) : new Failure(why);
+    }
     return;
   }
   const key = `${eventsPrefix(labels)}${EVENT_LOG}`;
   const end = {
     tail: async () => ((await ctx.store.get(key)) ?? Buffer.alloc(0)).subarray(-TAIL_BYTES),
     append: (bytes: Buffer) => ctx.store.append(key, bytes),
+    missing: async () => String((await ctx.store.get(missingMark(key))) ?? "0") === "1",
+    // Deleted, not written: a keeper with another user than this one makes its own.
+    setMissing: async (missing: boolean) => (missing ? undefined : ctx.store.delete(missingMark(key))),
   };
   try {
     await new EventWriter({ instance, owner }, end, ctx.now).write([event]);
@@ -86,8 +96,9 @@ async function noteEnd(labels: Labels, event: NewEvent, ctx: Context): Promise<v
       try {
         return await record(labels, event, "keeper", ctx);
       } catch (e) {
-        // One that answers, and can't write, has counted it as lost.
-        if (!(e instanceof Failure) || tries === 10 || (await keeperStatus(labels.instance, ctx))?.unlogged !== undefined) throw e;
+        // Any other failure may have come after the keeper took it, and it would be logged
+        // twice.
+        if (!(e instanceof NotReached) || tries === 10) throw e;
       }
       await ctx.sleep(WAIT_MS);
     }

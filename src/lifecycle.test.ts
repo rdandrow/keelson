@@ -818,7 +818,8 @@ test("nothing new runs in an instance whose log can't be written, and it can sti
 
 test("a run's end is logged when its keeper stopped or crashed meanwhile", async () => {
   // Stopped: the command writes it. Crashed: the keeper does, once it is back.
-  for (const [state, byKeeper] of [["stopped", 0], ["restarting", 2]] as const) {
+  const docker = { code: 1, stderr: "Error response from daemon: Container 1a2b is restarting, wait until the container is running" };
+  for (const [state, byKeeper, refusal] of [["stopped", 0, docker], ["restarting", 2, docker], ["restarting", 2, { code: 3, stderr: "connect ECONNREFUSED" }]] as const) {
     let refuse = false;
     const w = await running({
       answer: (call) => {
@@ -829,7 +830,7 @@ test("a run's end is logged when its keeper stopped or crashed meanwhile", async
         }
         if (call === "keeper: log" && refuse) {
           refuse = false;
-          return { code: 1, stderr: "container is restarting" };
+          return refusal;
         }
         return undefined;
       },
@@ -839,14 +840,12 @@ test("a run's end is logged when its keeper stopped or crashed meanwhile", async
     assert.equal(w.logOf(w.id).at(-1), "run_finished ok", state);
     assert.equal(w.calls.filter((c) => c === "keeper: log").length - before, byKeeper);
   }
-  // One that answers that it can't has counted the event as lost, and isn't asked again.
-  let full = false;
+  // After any other failure the keeper may have it, so it isn't sent again.
+  let ran = false;
   const w = await running({
     answer: (call) => {
-      if (call.startsWith("agent: keelson-run")) full = true;
-      if (full && call === "keeper: log") return { code: 1, stdout: '{"error":"no space"}' };
-      if (full && call === "keeper: status") return { stdout: '{"locked":[],"unlogged":"no space"}' };
-      return undefined;
+      if (call.startsWith("agent: keelson-run")) ran = true;
+      return ran && call === "keeper: log" ? { code: 1, stderr: "the keeper didn't answer" } : undefined;
     },
   });
   w.calls.length = 0;
@@ -861,4 +860,12 @@ test("an instance from before there was an event log says how to get its files o
   w.set(w.id, "agent", "stopped");
   old = true;
   await assert.rejects(resume(w.id, w.ctx), failure(/kept no event log.*docker cp keelson-sample-\S+-agent:\/workspace/));
+});
+
+test("events a stopped keeper lost are said to be missing in the line about its instance's end", async () => {
+  const w = await running();
+  w.objects.set(`1/sample/events/${w.id}/log.jsonl.missing`, Buffer.from("1"));
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual(w.logOf(w.id).slice(-2), ["log_error the log couldn't be written, and its writer was restarted before it could say what is missing", "destroy ok"]);
+  assert.ok(!w.objects.has(`1/sample/events/${w.id}/log.jsonl.missing`));
 });

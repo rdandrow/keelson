@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readTelemetry } from "./telemetry.ts";
+import { MOST_EVENTS, readTelemetry } from "./telemetry.ts";
 
 // One export, in the shape Claude Code 2.1.332 sent (docs/runtime-claude-code.md).
 const sent = (...events: Record<string, unknown>[]) =>
@@ -39,6 +39,14 @@ test("text that isn't an export is refused, and an odd one gives nothing or an e
   for (const bad of ["", "x", "null", "[]", "{}", '{"resourceLogs":{}}']) assert.throws(() => readTelemetry(bad), bad);
   for (const odd of ['{"resourceLogs":[]}', '{"resourceLogs":[null,{"scopeLogs":[1,{"logRecords":[null,{"attributes":[null,{"key":"event.name","value":{"stringValue":"x"}}]}]}]}]}']) assert.deepEqual(readTelemetry(odd).filter((e) => e.type !== "log_error"), []);
   // One that has lost what it is about is noticed.
-  assert.deepEqual(readTelemetry(sent({ tool_name: "Bash" })), [{ type: "log_error", original_type: "tool_call", reason: "a report from the instance doesn't say what it is", session: "s1" }]);
+  const nameless = (n: number) => [{ type: "log_error", original_type: "tool_call", reason: `${n} records in a report from the instance don't say what they are` }];
+  assert.deepEqual(readTelemetry(sent({ tool_name: "Bash" })), nameless(1));
+  // However many there are, that is one event, and quick.
+  const started = performance.now();
+  assert.deepEqual(readTelemetry(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[${"0,".repeat(1_900_000)}0]}]}]}`), nameless(1_900_001));
+  assert.ok(performance.now() - started < 2000);
+  const many = readTelemetry(sent(...Array.from({ length: MOST_EVENTS + 5 }, () => ({ "event.name": "tool_result", tool_name: "x" }))));
+  assert.equal(many.length, MOST_EVENTS + 1);
+  assert.deepEqual(many.at(-1), { type: "log_error", original_type: "tool_call", reason: "a report from the instance held 5 more events than one may" });
   assert.deepEqual(readTelemetry(sent({ "event.name": "api_request", input_tokens: "many" })), [{ type: "usage", source: "runtime", input_tokens: "many", session: "s1" }]);
 });

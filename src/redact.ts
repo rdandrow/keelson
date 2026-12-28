@@ -1,6 +1,6 @@
 // What is taken out of an event before its line is written (docs/event-log.md,
-// "Redaction", plan step 1.6). It runs in the keeper, on text the agent chose, so every
-// pattern here has bounded parts: none can be made to run for long.
+// "Redaction", plan step 1.6). It runs in the keeper, on text the agent chose, so no
+// pattern or loop here can be made to run for long.
 import { MAX_DEPTH } from "./schema.ts";
 
 export const LONGEST_STRING = 1024;
@@ -16,31 +16,9 @@ const SHORTEST_START = 6;
 
 const mark = (kind: string) => `[REDACTED:${kind}]`;
 const MARK = String.raw`\[REDACTED:[a-z]+\]`;
-// Something an earlier rule replaced, whole: a later one leaves it alone.
-const DONE = String.raw`(?!${MARK}(?:[\s"'&;|<>)}\]\\@]|,[\s"'{[]|,?$))`;
-const NAMES = "secret|token|password|passwd|credential|key";
 
-// A value in quotes that have backslashes in front, as they do inside another quoted
-// text: up to the same quote again, or to the end of the text.
-const ESCAPED = String.raw`(?<q>\\{1,8}["'])[^]*?(?:(?<!\\)\k<q>|$)`;
-const QUOTED = String.raw`(?:"(?:[^"\\]|\\[^]|\\$)*"?|'[^']*'?)`;
-// One word as a shell reads it, with its quoted parts and escaped characters. Behind an
-// unquoted part, a quote that ends the word closes one that began before the name.
-const WORD = String.raw`(?:\$?${QUOTED}|[^\s"'\\;|&<>]|\\[^]|\\$)(?:\$${QUOTED}|(?!["'](?:[\s;|&)}\],]|$))${QUOTED}|[^\s"'\\;|&<>]|\\[^]|\\$)*`;
-// A value after a name in quotes: JSON's, or a language's that looks like it.
-const MEMBER = String.raw`(?:[a-z]{0,3}${QUOTED}|(?:[^\s,}\]"']|,(?=[^\s"'}\]]))+)`;
-
-const SCHEME = String.raw`(?:bearer|basic|token|digest|negotiate)\s{1,8}`;
-const HEADER = "(?:authorization|cookie)";
-// "=", ":", ":=", "=>", "==" and the like, whole.
-const IS = String.raw`\s{0,8}[:=][:=>]{0,64}(?![:=>])\s{0,8}`;
-// curl's option for a name and a password, also with other short options in front of
-// its letter and with nothing behind it.
-const USER = String.raw`(?<![^\s"'])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)[\s=]{0,8}`;
-
-// The group "kept" in a pattern, where there is one, stays in front of the mark.
 const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
-  { kind: "key", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
+  { kind: "key", pattern: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g },
   // Prefixes that providers give their keys: Anthropic, OpenAI and others that use
   // "sk-", GitHub, GitLab, Slack, Stripe, npm, PyPI, Hugging Face, Google, AWS. The
   // shortest length is low because Claude Code cuts long values itself.
@@ -48,29 +26,219 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   // A JSON web token, or the first part of one. If the dot behind that part had to be
   // there, a long text without one would be read again from each place it could start.
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
-  // The whole rest of a header, since a scheme Keelson doesn't know may have several
-  // parts and quotes of its own. The name in quotes, then the value in quotes:
-  { kind: "token", pattern: new RegExp(String.raw`(?<kept>${HEADER}\\{0,8}["']${IS}(?<v>\\{0,8}["'])(?:${SCHEME})?)(?!\k<v>|\s{0,8}(?:${SCHEME})?${MARK}\k<v>)[^\r\n]+?(?=(?<!\\)\k<v>|[\r\n]|$)`, "gi") },
-  // the name in quotes, and the value not:
-  { kind: "token", pattern: new RegExp(String.raw`(?<kept>${HEADER}\\{0,8}["']${IS})(?![\\"'])${DONE}[^\s,}\]]+`, "gi") },
-  // both in one pair of quotes, up to the one that closes it:
-  { kind: "token", pattern: new RegExp(String.raw`(?<kept>(?<o>\\{0,8}["'])[a-z-]{0,32}${HEADER}${IS}(?:${SCHEME})?)(?!\k<o>|\s{0,8}(?:${SCHEME})?${MARK}\k<o>)[^\r\n]+?(?=(?<!\\)\k<o>|[\r\n]|$)`, "gi") },
-  // and with no quote in front, up to the end of the line.
-  { kind: "token", pattern: new RegExp(String.raw`(?<!["'][a-z-]{0,32})(?<kept>${HEADER}${IS}(?:${SCHEME})?)(?!\s|${SCHEME}|${MARK}(?:["'\r\n]|$))[^\r\n]+`, "gi") },
-  { kind: "password", pattern: new RegExp(String.raw`(?<kept>[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)${DONE}[^\s/"']{1,1024}(?=@)`, "gi") },
-  { kind: "password", pattern: new RegExp(String.raw`(?<kept>${USER}(?<o>\\{0,8}["'])[^:"'[\r\n]{0,256}:)(?!\k<o>)${DONE}[^]+?(?=(?<!\\)\k<o>|$)`, "gi") },
-  // Two numbers are a container's user and group.
-  { kind: "password", pattern: new RegExp(String.raw`(?<kept>${USER}(?!\d+:\d+(?:[\s"']|$))[^\s:[]{0,256}:)${DONE}${WORD}`, "gi") },
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)[^\s/"'@][^\s/"']{0,1023}(?=@)`, "gi") },
 ];
-const NAMED = [
-  // "name": "value"
-  new RegExp(String.raw`(?<kept>(?:${NAMES})[a-z0-9_.-]{0,64}\\{0,8}["']${IS})${DONE}(?:${ESCAPED}|${MEMBER})`, "gi"),
-  // NAME=value, name: value
-  new RegExp(String.raw`(?<kept>(?:${NAMES})[a-z0-9_.-]{0,64}${IS})${DONE}(?:${ESCAPED}|${WORD})`, "gi"),
-  // --name value
-  new RegExp(String.raw`(?<kept>(?<![^\s"'])--?[a-z0-9-]{0,64}(?:${NAMES})[a-z0-9-]{0,64}\s{1,8})(?!-)${DONE}(?:${ESCAPED}|${WORD})`, "gi"),
-];
-const NAMED_KEY = new RegExp(NAMES, "i");
+
+// Values that are secret because of the name in front of them. How such a value is
+// written depends on what the text is (a shell command, JSON, YAML, a program), which
+// nothing here knows, so this takes too much where it has to choose.
+const HEADERS = "authorization|cookie";
+const NAMES = "secret|token|password|passwd|credential|key";
+const NAMED_KEY = new RegExp(`${HEADERS}|${NAMES}`, "i");
+const NAME = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]*`, "gi");
+const OPTION = /(?:^|[\s"'`])--?[a-z0-9-]*$/i;
+const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?[\s=]*/gi;
+// All there is to a value that was replaced before.
+const REPLACED = new RegExp(String.raw`^[\\"'\`\s]*(?:(?:bearer|basic|token|digest|negotiate)\s+)*${MARK}[\\"'\`\s]*$`, "i");
+const MEMBER_REPLACED = new RegExp(String.raw`^${MARK}(?:$|[\s}\])]|,(?:$|[\s"'\\]))`);
+
+const isQuote = (c: string | undefined) => c === '"' || c === "'" || c === "`";
+// What follows a quote that closes, and not one that opens another part of a word.
+const endsWord = (c: string | undefined) => c === undefined || /[\s;|&)}\],]/.test(c);
+
+// Reads a text once from its start, and knows which quote it is in.
+class Reader {
+  readonly text: string;
+  at = 0;
+  quote: string | undefined;
+
+  constructor(text: string) {
+    this.text = text;
+  }
+
+  // Goes on to a place further on.
+  to(end: number): void {
+    while (this.at < end) {
+      const c = this.text[this.at];
+      if (c === "\\") this.at++;
+      else if (c === this.quote) this.quote = undefined;
+      // Not an apostrophe.
+      else if (this.quote === undefined && isQuote(c) && !/[a-z0-9]/i.test(this.text[this.at - 1] ?? "")) this.quote = c;
+      this.at++;
+    }
+    this.at = Math.min(this.at, this.text.length);
+  }
+
+  // Past a pair of quotes, with whatever backslashes are in front of both, or to the end
+  // of the text when it isn't closed. False when none begins here.
+  quoted(): boolean {
+    const start = this.at;
+    let from = start;
+    while (this.text[from] === "\\") from++;
+    if (!isQuote(this.text[from])) return false;
+    const same = this.text.slice(start, from + 1);
+    for (let i = from + 1; i < this.text.length; ) {
+      if (this.text.startsWith(same, i)) {
+        this.at = i + same.length;
+        return true;
+      }
+      // An escaped character, or a longer run of backslashes than the quotes have.
+      if (this.text[i] !== "\\") i++;
+      else if (same.length === 1) i += 2;
+      else {
+        while (this.text[i] === "\\") i++;
+        i++;
+      }
+    }
+    this.at = this.text.length;
+    return true;
+  }
+
+  // Past a list or an object, to the bracket that closes it or the end.
+  bracketed(): boolean {
+    if (!/[[{(]/.test(this.text[this.at] ?? "")) return false;
+    let depth = 0;
+    while (this.at < this.text.length) {
+      const c = this.text[this.at] as string;
+      if (this.quoted()) continue;
+      this.at++;
+      if ("[{(".includes(c)) depth++;
+      else if ("]})".includes(c) && --depth === 0) break;
+    }
+    return true;
+  }
+
+  // Past one word as a shell reads it, its quoted parts and escaped characters included.
+  // A member of a list or an object ends at what separates it from the next.
+  word(member = false): void {
+    const start = this.at;
+    this.bracketed();
+    while (this.at < this.text.length) {
+      const c = this.text[this.at] as string;
+      const next = this.text[this.at + 1];
+      if (/\s/.test(c) || (member && this.at > start && /[,)}\]]/.test(c))) return;
+      if (/[;|&]/.test(c) && (next === undefined || /[\s;|&]/.test(next))) return;
+      if (c === this.quote) {
+        // It closes the one the name is in.
+        if (endsWord(next)) return;
+        this.quote = undefined;
+        this.at++;
+      } else if (isQuote(c)) {
+        if (this.at > start && endsWord(next)) return;
+        this.quoted();
+      } else if (c === "\\" && !(this.at === start && this.quoted())) this.at += 2;
+      else if (c !== "\\") this.at++;
+    }
+    this.at = Math.min(this.at, this.text.length);
+  }
+
+  // Past the rest of the line, or of the quotes this is in and what a shell joins to them.
+  line(): void {
+    const block = /[|>][+-]?[ \t]*\r?\n(?:[ \t]+.*(?:\n|$)|\r?\n)*/y;
+    block.lastIndex = this.at;
+    if (block.test(this.text)) {
+      this.at = block.lastIndex;
+      while (/[\r\n]/.test(this.text[this.at - 1] ?? "")) this.at--;
+      return;
+    }
+    if (this.text[this.at] !== this.quote && !this.quoted()) this.bracketed();
+    while (this.at < this.text.length) {
+      const c = this.text[this.at] as string;
+      if (c === "\n" || c === "\r") return;
+      if (c === this.quote) {
+        if (endsWord(this.text[this.at + 1])) return;
+        this.quote = undefined;
+        this.at++;
+        return this.word();
+      }
+      this.at += c === "\\" ? 2 : 1;
+    }
+    this.at = Math.min(this.at, this.text.length);
+  }
+}
+
+// Replaces those values. `found` is called for each.
+function replaceNamed(text: string, found: () => void): string {
+  const reader = new Reader(text);
+  let out = "";
+  let done = 0;
+  const replace = (from: number, kind: string) => {
+    const value = text.slice(from, reader.at);
+    if (value.trim() === "" || REPLACED.test(value)) return;
+    out += text.slice(done, from) + mark(kind);
+    done = reader.at;
+    found();
+  };
+  const spaces = (at: number) => {
+    while (/\s/.test(text[at] ?? "")) at++;
+    return at;
+  };
+  NAME.lastIndex = 0;
+  for (let m = NAME.exec(text); m !== null; m = NAME.exec(text)) {
+    const kind = m[1] === undefined ? "named" : "token";
+    let at = NAME.lastIndex;
+    const before = text.slice(Math.max(0, m.index - 64), m.index);
+    // Whether nothing but the name's own start is between it and the quote it is in.
+    const opens = /["'`][a-z0-9_.-]*$/i.test(before);
+    let own = at;
+    while (text[own] === "\\") own++;
+    const member = isQuote(text[own]);
+    if (member) at = own + 1;
+    const sign = spaces(at);
+    const is = /(?:[:=][:=>]*|,)/y;
+    is.lastIndex = sign;
+    const op = is.exec(text)?.[0];
+    const value = spaces(sign + (op?.length ?? 0));
+    // The name before a password in a URL, which has been replaced.
+    if (/^\[REDACTED:[a-z]+\]@/.test(text.slice(value, value + 32))) continue;
+    if (op === undefined || op === ",") {
+      // "name", "value" as a program or a list of arguments has it, or --name value.
+      const pair = op === "," && member && /^[a-z]{0,3}\\*["'`]/i.test(text.slice(value, value + 12));
+      const option = op === undefined && !member && sign > at && OPTION.test(before) && text[value] !== "-";
+      if (!pair && !option) continue;
+      reader.to(value);
+      reader.word(pair);
+    } else {
+      reader.to(value);
+      if (member) {
+        if (MEMBER_REPLACED.test(text.slice(value, value + 40))) continue;
+        if (/^(?:[a-z$]{0,3}\\*["'`]|(?!\[REDACTED:)[[{(]|(?:-?[0-9.]+|true|false|null)\s*[,}\]])/i.test(text.slice(value, value + 40))) reader.word(true);
+        else reader.line();
+      } else if (op === "=" && sign === at && value === sign + 1 && !opens && kind === "named") reader.word();
+      else reader.line();
+    }
+    replace(value, kind);
+    NAME.lastIndex = Math.max(reader.at, NAME.lastIndex);
+  }
+  return out + text.slice(done);
+}
+
+// curl's -u name:password, also with other short options in front of the u and with
+// nothing behind it.
+function replaceUsers(text: string, found: () => void): string {
+  let out = "";
+  let done = 0;
+  USER.lastIndex = 0;
+  for (let m = USER.exec(text); m !== null; m = USER.exec(text)) {
+    const reader = new Reader(text);
+    reader.at = USER.lastIndex;
+    reader.word();
+    const word = text.slice(USER.lastIndex, reader.at);
+    const colon = word.indexOf(":") + 1;
+    // Two numbers are a container's user and group.
+    if (colon === 0 || colon === word.length || /^["']?\d+:\d+["']?$/.test(word) || word.slice(0, colon).endsWith("[REDACTED:") || REPLACED.test(word.slice(colon))) {
+      USER.lastIndex = Math.max(reader.at, USER.lastIndex);
+      continue;
+    }
+    // One it is in, and that opened in front of the name, is closed again.
+    const quote = isQuote(word[0]) && !word.slice(1, colon).includes(word[0] as string) ? word[0] : "";
+    out += text.slice(done, USER.lastIndex + colon) + mark("password") + quote;
+    done = reader.at;
+    USER.lastIndex = Math.max(done, USER.lastIndex);
+    found();
+  }
+  return out + text.slice(done);
+}
 
 // Every way a credential the broker holds is looked for: as it is, URL-encoded, and in
 // base64 at each of the three places it can start in a longer encoded text (`user:token`
@@ -107,7 +275,8 @@ export class Redactor {
     const { length } = text;
     if (length > SCANNED) text = text.slice(0, SCANNED);
     for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind);
-    for (const pattern of NAMED) text = this.#replace(text, pattern, "named");
+    const found = () => void this.count++;
+    text = replaceNamed(replaceUsers(text, found), found);
     let kept = length > SCANNED ? Math.max(0, Math.min(LONGEST_STRING, text.length - SPLIT)) : LONGEST_STRING;
     if (length <= SCANNED && text.length <= LONGEST_STRING) return text;
     // Never half of a character that takes two places.
@@ -133,11 +302,9 @@ export class Redactor {
   }
 
   #replace(text: string, pattern: RegExp, kind: string): string {
-    return text.replace(pattern, (...found: unknown[]) => {
+    return text.replace(pattern, () => {
       this.count++;
-      // Last, when the pattern has named groups.
-      const groups = found.at(-1);
-      return `${typeof groups === "object" ? ((groups as { kept?: string }).kept ?? "") : ""}${mark(kind)}`;
+      return mark(kind);
     });
   }
 

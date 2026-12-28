@@ -177,3 +177,30 @@ test("a check doesn't wait for a long write, and the process gets turns during o
   await long;
   assert.equal(events().length, 2000);
 });
+
+test("a mark that can't be taken away again doesn't make written events lost", async () => {
+  const file = logFile(path);
+  let full = true;
+  const w = writer({
+    ...file,
+    append: async (bytes) => (full ? Promise.reject(new Error("no space")) : file.append(bytes)),
+    setMissing: async () => Promise.reject(new Error("not permitted")),
+  });
+  await assert.rejects(w.write([START]), /no space/);
+  full = false;
+  await w.write([START]);
+  await w.write([START]);
+  assert.equal(w.problem, undefined);
+  assert.deepEqual(events().map((e) => e.type), ["log_error", "lifecycle", "lifecycle"]);
+  // And one that was deleted is made again.
+  rmSync(`${path}.missing`);
+  await file.setMissing?.(true);
+  assert.equal(await file.missing?.(), true);
+});
+
+test("a writer is settled once everything given to it is written", async () => {
+  const w = writer();
+  void w.write([START, START, START]);
+  await w.settled();
+  assert.equal(events().length, 3);
+});

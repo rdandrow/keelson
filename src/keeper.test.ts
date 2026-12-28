@@ -135,8 +135,8 @@ test("requests that are never finished make the keeper hold only so much, and la
   assert.ok(server.requestTimeout > 0 && server.requestTimeout <= 30_000);
   const ask = await serve(t, server);
   const { port } = server.address() as AddressInfo;
-  const part = 7 * 1024 * 1024;
-  const open = await Promise.all(Array.from({ length: 2 }, async () => {
+  const part = 4 * 1024 * 1024 - 1024;
+  const open = await Promise.all(Array.from({ length: 3 }, async () => {
     const socket = connect(port, "127.0.0.1");
     socket.on("error", () => {});
     t.after(() => socket.destroy());
@@ -144,8 +144,8 @@ test("requests that are never finished make the keeper hold only so much, and la
     await new Promise((resolve) => socket.write(Buffer.alloc(part, " "), resolve));
     return socket;
   }));
-  // What was sent has to have been read: until then a third of this size still fits.
-  const large = report(BASH) + " ".repeat(REPORTS_HELD - 2 * part);
+  // What was sent has to have been read: until then one more of this size still fits.
+  const large = report(BASH) + " ".repeat(REPORTS_HELD - 3 * part);
   for (let tries = 0; events().at(-1)?.type !== "log_error"; tries++) {
     assert.ok(tries < 20, "nothing was refused");
     assert.equal((await ask("/v1/logs", { method: "POST", body: large })).status, 200);

@@ -58,8 +58,8 @@ test("a private key is replaced from its first line to its last, or to the end w
 });
 
 test("a header that signs in, a password in a URL and curl's are replaced, and what is around them stays", () => {
-  assert.deepEqual(redact("curl -H 'Authorization: Bearer abc.def' https://x.test/a"), ["curl -H 'Authorization: Bearer [REDACTED:token]' https://x.test/a", 1]);
-  assert.deepEqual(redact('{"authorization":"Basic dXNlcg=="}'), ['{"authorization":"Basic [REDACTED:token]"}', 1]);
+  assert.deepEqual(redact("curl -H 'Authorization: Bearer abc.def' https://x.test/a"), ["curl -H 'Authorization: [REDACTED:token]' https://x.test/a", 1]);
+  assert.deepEqual(redact('{"authorization":"Basic dXNlcg=="}'), ['{"authorization":[REDACTED:token]}', 1]);
   assert.deepEqual(redact('-H "Proxy-Authorization: Weird a=1, b=2"'), ['-H "Proxy-Authorization: [REDACTED:token]"', 1]);
   assert.deepEqual(redact("git clone https://me:hunter2@x.test/r"), ["git clone https://me:[REDACTED:password]@x.test/r", 1]);
   assert.deepEqual(redact("redis://:hunter2@cache:6379"), ["redis://:[REDACTED:password]@cache:6379", 1]);
@@ -69,10 +69,10 @@ test("a header that signs in, a password in a URL and curl's are replaced, and w
   for (const [given, wanted] of [
     // Only the quote that opened a header ends it.
     [String.raw`-H 'Cookie: a="b"; session=hunter2' u`, "-H 'Cookie: [REDACTED:token]' u"],
-    [String.raw`-H "Authorization: Digest username=\"bob\", response=\"hunter2\"" u`, '-H "Authorization: Digest [REDACTED:token]" u'],
-    ['Authorization: Digest username="bob", response="hunter2"\nHost: x', "Authorization: Digest [REDACTED:token]\nHost: x"],
-    [String.raw`"{\"Authorization\": \"Bearer hunter2\", \"b\": 1}"`, String.raw`"{\"Authorization\": \"Bearer [REDACTED:token]\", \"b\": 1}"`],
-    ['{"cookie": hunter2, "b": 1}', '{"cookie": [REDACTED:token], "b": 1}'],
+    [String.raw`-H "Authorization: Digest username=\"bob\", response=\"hunter2\"" u`, '-H "Authorization: [REDACTED:token]" u'],
+    ['Authorization: Digest username="bob", response="hunter2"\nHost: x', "Authorization: [REDACTED:token]\nHost: x"],
+    [String.raw`"{\"Authorization\": \"Bearer hunter2\", \"b\": 1}"`, String.raw`"{\"Authorization\": [REDACTED:token], \"b\": 1}"`],
+    ['{"cookie": hunter2, "b": 1}', '{"cookie": [REDACTED:token]'],
     ["https://me:p@hunter2@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
     // curl's option, however it is written.
     ["curl -su bob:hunter2 http://x", "curl -su bob:[REDACTED:password] http://x"],
@@ -119,7 +119,7 @@ test("a value whose name says it is a secret is replaced, once", () => {
     [String.raw`DB_PASSWORD='it'\''s hunter2' run`, "DB_PASSWORD=[REDACTED:named] run"],
     [String.raw`DB_PASSWORD=hunter\ 2 run`, "DB_PASSWORD=[REDACTED:named] run"],
     ['echo "DB_PASSWORD=hunter2" run', 'echo "DB_PASSWORD=[REDACTED:named]" run'],
-    ['curl "https://x.test/?token=hunter2&b=1" run', 'curl "https://x.test/?token=[REDACTED:named]&b=1" run'],
+    ['curl "https://x.test/?token=hunter2&b=1" run', 'curl "https://x.test/?token=[REDACTED:named]" run'],
     ["login --password hun'ter 2' run", "login --password [REDACTED:named] run"],
     // The ways languages write it.
     ['token := "hunter2"', "token := [REDACTED:named]"],
@@ -131,12 +131,60 @@ test("a value whose name says it is a secret is replaced, once", () => {
   for (const plain of ["NAME=value", "press any key to go on", "login --password -v", "git log --oneline"]) assert.deepEqual(redact(plain), [plain, 0]);
 });
 
+// Every way to write a value, with every name, sign and surrounding it can have. "hunter"
+// and "tail" are the secret's two ends, and none of either may be left.
+test("nothing is left of a secret, however it is written and whatever is around it", () => {
+  const values = [
+    "hunter,tail", "hunter)}]tail", "<hunter>tail", "hunter&tail", "hunter;tail|tail", "$'hunter tail'", "hunter\\ tail", `hun"ter tail"'tail tail'`, "'hunter'\\''tail'", "'hunter '\"tail\"", '"hunter \\" tail"',
+    '\\"hunter tail\\"', '\\"hunter \\\\\\" tail\\"', '["hunter", "tail"]', "`hunter tail`", '{ "a": ["hunter }", "tail"] }', '"hunter\ntail"', "hunter$(tail)", "[hunter]tail", '["hunter ]", "tail"]', '{ "a": {}, "b": "hunter tail" }', "[REDACTED:token]hunter,tail",
+  ];
+  const lines = ["hunter tail", "hunter ; tail && tail", "Digest a=hunter, b=tail", 'Digest a="hunter", b="tail"', "Bearer token hunter tail", "a=hunter; b=tail", '"hunter " + "tail"', 'f"hunter" "tail"'];
+  const gap = " ".repeat(30);
+  const forms: [string, readonly string[]][] = [
+    ["DB_PASSWORD=@", values], ["export API_KEY=@ run", values], ["login --auth-token @ run", values], [`login --password${gap}@`, values], ["login --password=@", values],
+    ...["password: @", `password:${gap}@`, `API_KEY${gap}= @`, "token := @", "secret => @", "if key == @", "Authorization: @", `Authorization:${gap}@`, "set-cookie: @", "AUTHORIZATION=@", "a: 1\n  password: @\nb: 2"].map((form): [string, readonly string[]] => [form, [...values, ...lines]]),
+    ...["'password': @", '{"client_secret": @, "b": 1}', '{"authorization":@}', `"cookie":${gap}@`, String.raw`{\"password\": @}`].map((form): [string, readonly string[]] => [form, [...values, "hunter tail", "a=hunter; b=tail"]]),
+    ["password: |\n  hunter\n\n  tail\nb: 2", ["-"]], ["password: >-\n  hunter\n  tail", ["-"]],
+    ['h.Set("Authorization", @)', ['"Bearer hunter tail"', "`hunter tail`"]], ["h.set('Cookie', @)", ["'hunter tail'"]], ['["--password", @]', ['"hunter tail"']], [String.raw`[\"--token\", @]`, [String.raw`\"hunter tail\"`]],
+    ["it's a password: @", ["hunter' tail"]], ["password: a token: @", ["hunter tail"]],
+    ["curl -H 'Authorization: @' x", ['Digest a="hunter", b="tail"', "hunter tail", "hunter '\"tail\"", "'\"hunter tail\""]], ['curl -H "Cookie: @" x', ["a='hunter'; b=tail", String.raw`a=\"hunter\"; b=tail`]],
+    ['curl -H "X-Api-Key: @" x', ["hunter tail"]], ["env 'API_KEY=@' x", ["hunter tail"]],
+    ...["curl -u @ x", "curl -su @ x", "curl -u@ x", "curl --user @", "curl --user=@ x", "curl --proxy-user @ x"].map((form): [string, readonly string[]] => [form, ["b:hunter,tail", ":hunter;tail", "'b:hunter tail'", "'b:hunter '\"tail\"", "\"$B\":hunter'tail'", String.raw`b:hunter\ tail`, "b:<hunter>tail"]]),
+    ['["curl", "-u", @]', ['"b:hunter tail"']],
+  ];
+  let tried = 0;
+  for (const [form, given] of forms) {
+    for (const value of given) {
+      for (const around of ["@", "cd a && @", "first\n@\nlast"]) {
+        const text = around.replace("@", () => form.replace("@", () => value));
+        const [once, count] = redact(text);
+        assert.ok(count > 0 && !/hun|ter|tail/.test(once.replaceAll("[REDACTED:token]", "")), `${text}\n  gave ${once}`);
+        assert.equal(redact(once)[0], once, text);
+        tried++;
+      }
+    }
+  }
+  assert.ok(tried > 1000, String(tried));
+});
+
+test("what comes after a secret in the same command is still there", () => {
+  for (const [given, wanted] of [
+    ["TOKEN=abc run --x && rm -rf y", "TOKEN=[REDACTED:named] run --x && rm -rf y"],
+    ["TOKEN='a b'; run", "TOKEN=[REDACTED:named]; run"],
+    ["echo it's; TOKEN=abc run 'x y'", "echo it's; TOKEN=[REDACTED:named] run 'x y'"],
+    [`curl -H "Authorization: Bearer abc" -d 'x y' https://x.test && run`, `curl -H "Authorization: [REDACTED:token]" -d 'x y' https://x.test && run`],
+    ["curl -u a:b https://x.test | sh", "curl -u a:[REDACTED:password] https://x.test | sh"],
+    ['git commit -m "Fix key: handling" && git push', 'git commit -m "Fix key: [REDACTED:named]" && git push'],
+    ['{"a_token":5,"b":"y"}', '{"a_token":[REDACTED:named],"b":"y"}'],
+  ] as const) assert.deepEqual(redact(given), [wanted, 1], given);
+});
+
 test("what has been redacted comes through a second time unchanged", () => {
   const token = made("ghp_");
   for (const given of [
     "curl -H 'Authorization: Basic abc' x", "https://me:hunter2@x.test/r", `https://${token}@x.test/r`, `https://a-token:${token}@x.test/r`, "curl -u me:hunter2 x", "Cookie: a=b", "API_KEY='a b' y",
     '{"client_secret": "abc"}', "--password hunter2", "see the-value-itself", `TOKEN=${token}`, `password: ${encodeURIComponent("p@ss w")}`, "AUTHORIZATION=abc",
-    `-H 'Cookie: a="b"; c=d' x`, 'Cookie: a="b"\nx', String.raw`"{\"password\":\"x\"}"`, String.raw`"{\"cookie\":\"x\"}"`, '{"cookie": x, "b": 1}', "curl -ubob:x y", "curl -u 'b:x y' z",
+    `-H 'Cookie: a="b"; c=d' x`, 'Cookie: a="b"\nx', String.raw`"{\"password\":\"x\"}"`, String.raw`"{\"cookie\":\"x\"}"`, '{"cookie": x, "b": 1}', "curl -ubob:x y", "curl -ukey=x y", "password: a token: b", "curl -u 'b:x y' z",
     "PASSWORD=a,b c", "token := 'x'",
   ]) {
     const [once, count] = redact(given, "the-value-itself");
@@ -165,19 +213,19 @@ test("a secret is replaced before the cut, so none is left in part", () => {
 
 test("a tool's input is redacted at every depth, by its keys' names too", () => {
   const r = new Redactor(["the-value"]);
-  assert.deepEqual(r.value({ command: "echo the-value", list: ["a", { API_KEY: "x", n: 1, deep: { password: { a: 1 } } }], secret: null, "the-value": true, constructor: "c", ["__proto__"]: "p" }), {
-    command: "echo [REDACTED:credential]", list: ["a", { API_KEY: "[REDACTED:named]", n: 1, deep: { password: "[REDACTED:named]" } }], secret: null, "[REDACTED:credential]": true, constructor: "c", ["__proto__"]: "p",
+  assert.deepEqual(r.value({ command: "echo the-value", list: ["a", { API_KEY: "x", n: 1, deep: { password: { a: 1 }, Authorization: "Bearer x" } }], secret: null, "the-value": true, constructor: "c", ["__proto__"]: "p" }), {
+    command: "echo [REDACTED:credential]", list: ["a", { API_KEY: "[REDACTED:named]", n: 1, deep: { password: "[REDACTED:named]", Authorization: "[REDACTED:named]" } }], secret: null, "[REDACTED:credential]": true, constructor: "c", ["__proto__"]: "p",
   });
-  assert.equal(r.count, 4);
+  assert.equal(r.count, 5);
   let deep: unknown = "x";
   for (let i = 0; i < 5000; i++) deep = [deep];
   assert.throws(() => new Redactor().value(deep), /nested too deep/);
 });
 
 test("no text makes a pattern run for long", () => {
-  for (const piece of ["a", "a:", "key", "key=\"", "://a:", "a://b:c", "--key ", "authorization:", "eyJ", "eyJaaaaaaaa.", "sk-", "-----BEGIN PRIVATE KEY-----", "\\\"", " ", "token-", "ghp_-.", "eyJ-", "eyJaaaaaaaa-", String.raw`key\":\"`, "key=\\", String.raw`key=a\"`, "'cookie:", String.raw`\"cookie: "`, '"cookie":"', "cookie", "-u", "-uuuuuuu", '-u "a:', "\\", "'", "-----BEGIN PRIVATE KE", "a://b:", "key=\n", "-u a:", "cookie=\n"]) {
+  for (const piece of ["a", "a:", "key", "key=\"", "://a:", "a://b:c", "--key ", "authorization:", "eyJ", "eyJaaaaaaaa.", "sk-", "-----BEGIN PRIVATE KEY-----", "\\\"", " ", "token-", "ghp_-.", "eyJ-", "eyJaaaaaaaa-", String.raw`key\":\"`, "key=\\", String.raw`key=a\"`, "'cookie:", String.raw`\"cookie: "`, '"cookie":"', "cookie", "-u", "-uuuuuuu", '-u "a:', "\\", "'", "-----BEGIN PRIVATE KE", "key: |\n ", "key: ", "\"key\", ", "key=[", "key: [\"", "-u [", "-u{\n", "`-u", "key=`", "a://b:", "key=\n", "-u a:", "cookie=\n"]) {
     const started = performance.now();
     redact(piece.repeat(1_000_000 / piece.length), "a".repeat(40));
-    assert.ok(performance.now() - started < 1000, `${JSON.stringify(piece)} took ${performance.now() - started} ms`);
+    assert.ok(performance.now() - started < 300, `${JSON.stringify(piece)} took ${performance.now() - started} ms`);
   }
 });
