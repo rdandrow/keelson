@@ -211,7 +211,9 @@ including `reason` and every string nested in a `tool_call`'s `input`:
    `CREDENTIAL` or `KEY` (in any case), the value is replaced with `[REDACTED:named]`.
    Nothing says whether a text is a command, JSON, YAML or a program, so where a value's
    end isn't certain this takes too much: the whole word in `NAME=value`, and the rest of
-   the line, or of the quotes it is in, after `name: value` and a header.
+   the line, or of the quotes it is in, after `name: value` and a header. Two keys of an
+   input that come out the same after this are both kept, the later one with `#2` behind
+   it.
 4. **Length.** A string longer than 1,024 characters is cut to its first 1,024, with
    `…[+N chars]` in place of the rest. This is what keeps file contents out of the
    log when a tool's input carries them.

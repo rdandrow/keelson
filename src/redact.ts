@@ -26,7 +26,8 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   // A JSON web token, or the first part of one. If the dot behind that part had to be
   // there, a long text without one would be read again from each place it could start.
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)[^\s/"']{1,1024}(?=@)`, "gi") },
+  // A password may hold a quote, but not one that ends what the URL is in.
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;)\]}])){1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is
@@ -46,6 +47,16 @@ const MEMBER_REPLACED = new RegExp(String.raw`^${MARK}(?:$|[\s}\])]|,(?:$|[\s"'\
 // A bracket that isn't closed within this many characters is taken for one that is
 // closed at the end.
 const FAR = 4096;
+// Looking for where a bracket closes starts again from many places in a text
+// made for it. All of it together may read each character this many times, and then
+// the next bracket is taken for one that is closed at the end too.
+const READINGS = 8;
+
+// How much of that is left for one text, whichever reader does it.
+interface Allowance {
+  left: number;
+}
+const allowance = (text: string): Allowance => ({ left: READINGS * text.length + FAR });
 
 const isQuote = (c: string | undefined) => c === '"' || c === "'" || c === "`";
 // What follows a quote that closes, and not one that opens another part of a word.
@@ -54,11 +65,13 @@ const endsWord = (c: string | undefined) => c === undefined || /[\s;|&)}\],]/.te
 // Reads a text once from its start, and knows which quote it is in.
 class Reader {
   readonly text: string;
+  readonly #allowed: Allowance;
   at = 0;
   quote: string | undefined;
 
-  constructor(text: string) {
+  constructor(text: string, allowed: Allowance) {
     this.text = text;
+    this.#allowed = allowed;
   }
 
   // Goes on to a place further on.
@@ -113,7 +126,7 @@ class Reader {
     let depth = 0;
     while (this.at < this.text.length) {
       const c = this.text[this.at] as string;
-      if (this.at - start > FAR) {
+      if (this.at - start > FAR || this.#allowed.left-- <= 0) {
         this.at = this.text.length;
         return true;
       }
@@ -201,7 +214,7 @@ class Reader {
 
 // Replaces those values. `found` is called for each.
 function replaceNamed(text: string, found: () => void): string {
-  const reader = new Reader(text);
+  const reader = new Reader(text, allowance(text));
   let out = "";
   let done = 0;
   const replace = (from: number, kind: string) => {
@@ -265,9 +278,10 @@ function replaceNamed(text: string, found: () => void): string {
 function replaceUsers(text: string, found: () => void): string {
   let out = "";
   let done = 0;
+  const allowed = allowance(text);
   USER.lastIndex = 0;
   for (let m = USER.exec(text); m !== null; m = USER.exec(text)) {
-    const reader = new Reader(text);
+    const reader = new Reader(text, allowed);
     reader.at = USER.lastIndex;
     reader.word();
     const word = text.slice(USER.lastIndex, reader.at);
@@ -363,12 +377,18 @@ export class Redactor {
     if (typeof given !== "object" || given === null) return given;
     if (depth > MAX_DEPTH) throw new Error("nested too deep");
     if (Array.isArray(given)) return given.map((item) => this.value(item, depth + 1));
-    return Object.fromEntries(
-      Object.entries(given).map(([key, item]) => {
-        if (!NAMED_KEY.test(key) || item === null) return [this.text(key), this.value(item, depth + 1)];
+    const kept = new Map<string, unknown>();
+    for (const [key, item] of Object.entries(given)) {
+      // Two keys can come out the same. The later one gets a number, so neither is lost.
+      const clean = this.text(key);
+      let name = clean;
+      for (let n = 2; kept.has(name); n++) name = `${clean}#${n}`;
+      if (!NAMED_KEY.test(key) || item === null) kept.set(name, this.value(item, depth + 1));
+      else {
         this.count++;
-        return [this.text(key), mark("named")];
-      }),
-    );
+        kept.set(name, mark("named"));
+      }
+    }
+    return Object.fromEntries(kept);
   }
 }

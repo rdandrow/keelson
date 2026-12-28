@@ -234,6 +234,37 @@ test("a tool's input is redacted at every depth, by its keys' names too", () => 
   assert.throws(() => new Redactor().value(deep), /nested too deep/);
 });
 
+test("a password in a URL is replaced when it holds a quote", () => {
+  for (const [given, expected] of [
+    ["git clone https://deploy:it'sHidden@example.com/r.git", "git clone https://deploy:[REDACTED:password]@example.com/r.git"],
+    [`psql "postgres://app:p'w0rd!@db.internal/x"`, 'psql "postgres://app:[REDACTED:password]@db.internal/x"'],
+    ['curl https://u:a"b@h', "curl https://u:[REDACTED:password]@h"],
+    ["curl https://u:'@h/x", "curl https://u:[REDACTED:password]@h/x"],
+  ] as const) assert.deepEqual(redact(given), [expected, 1]);
+  // A quote that ends what the URL is in isn't part of a password.
+  for (const plain of ['["http://localhost:3000","admin@example.com"]', "fetch('http://h:80', 'a@b')", `curl "http://h:80" -H "x: a@b"`, "('http://h:80');a@b"]) assert.deepEqual(redact(plain), [plain, 0]);
+});
+
+test("two keys of an input that come out the same are both kept", () => {
+  const r = new Redactor();
+  const [a, b, c] = [made("ghp_"), made("ghp_", 20), made("ghp_", 16)];
+  assert.deepEqual(r.value({ [a]: "first", [b]: "second", "[REDACTED:token]#2": "third", [c]: "fourth" }), {
+    "[REDACTED:token]": "first", "[REDACTED:token]#2": "second", "[REDACTED:token]#2#2": "[REDACTED:named]", "[REDACTED:token]#3": "fourth",
+  });
+  assert.equal(r.count, 4);
+});
+
+test("a whole report of strings that are slow to read doesn't take long", () => {
+  // As many as one report can hold (src/keeper.ts), each with brackets that never close.
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(1000) + '"' + "a".repeat(2000), '"key": "a"' + "{".repeat(4000)];
+  for (const text of slow) {
+    const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
+    const started = performance.now();
+    new Redactor(["a".repeat(40)]).value(input);
+    assert.ok(performance.now() - started < 3000, `${JSON.stringify(text.slice(0, 16))} took ${performance.now() - started} ms`);
+  }
+});
+
 test("no text makes a pattern run for long", () => {
   for (const piece of ["a", "a:", "key", "key=\"", "://a:", "a://b:c", "--key ", "authorization:", "eyJ", "eyJaaaaaaaa.", "sk-", "-----BEGIN PRIVATE KEY-----", "\\\"", " ", "token-", "ghp_-.", "eyJ-", "eyJaaaaaaaa-", String.raw`key\":\"`, "key=\\", String.raw`key=a\"`, "'cookie:", String.raw`\"cookie: "`, '"cookie":"', "cookie", "-u", "-uuuuuuu", '-u "a:', "\\", "'", "-----BEGIN PRIVATE KE", "key: |\n ", "key: ", "\"key\", ", "key=[", "key: [\"", "-u [", "-u{\n", "`-u", "key=`", "a://b:", "key=\n", "-u a:", "cookie=\n"]) {
     const started = performance.now();
