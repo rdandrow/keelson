@@ -110,7 +110,7 @@ before(() => {
   change(
     "keelson.yaml",
     "    - npm ci\n",
-    "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
+    "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo generated/ >> .git/info/exclude && mkdir -p generated && echo made > generated/x\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
       "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
   );
   change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
@@ -548,7 +548,7 @@ touch one.txt; git status > /dev/null 2>&1 || true; test -s ran; rm ran`);
 
   const r = await down(id);
   assert.equal(r.stdout, `${id}: removed. Saved: changed files, 1 commit, 2 stashes, 1 commit on no branch. keelson up --resume ${id} brings it back\n`);
-  assert.match(r.progress, /not saved, because Git ignores it: \.env, node_modules\/mine\/\n/);
+  assert.match(r.progress, /not saved, because Git ignores it: \.env, generated\/, node_modules\/mine\/\n/);
   assert.deepEqual(leftovers(), []);
   assert.deepEqual(short(await logOf(id)).slice(-2), ["save_work ok", "destroy ok"]);
   assert.match((await keelson(["list", "--saved"])).stdout, new RegExp(`^${id} +${NAME} +\\d+s ago +changed files, 1 commit, 2 stashes, 1 commit on no branch$`, "m"));
@@ -568,6 +568,8 @@ touch one.txt; git status > /dev/null 2>&1 || true; test -s ran; rm ran`);
   assert.equal(facts(back), before);
   // One that setup made there first, and Git ignores unless it is told not to.
   assert.equal(inPart(back, "agent", "cat /workspace/node_modules/made").out, "changed");
+  // One that setup makes again, and only the repository's own settings ignore.
+  assert.equal(inPart(back, "agent", "cat /workspace/generated/x").out, "made");
   assert.equal(inPart(back, "agent", "cd /workspace; ls .env ran .git/evil 2>/dev/null; grep -c evil .git/config; ls .git/hooks | grep -v sample; ls -d node_modules/mine 2>/dev/null; true").out, "0");
   assert.equal(inPart(back, "agent", "cd /workspace; git show --format=%s --name-only $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "a lost one\n\nlost.txt");
   assert.equal(inPart(back, "agent", `cd /workspace; git fsck --no-dangling 2>&1 | grep -v '^notice'; git log -1 --format=%H ${made.out}; ls -d /tmp/tmp.* 2>/dev/null; true`).out, made.out);
@@ -631,6 +633,14 @@ git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q
   // No repository at all, and more than is saved.
   inPart(back, "agent", "cd /workspace; rm -rf lib; head -c 270000000 /dev/urandom > large");
   await assert.rejects(read(base), /is over 256 MB/);
+  // In a commit that was amended it still counts, until what the message says has run.
+  inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small`);
+  const amended = await read(base).then(() => "", (e: Error) => e.message);
+  assert.match(amended, /is over 256 MB/);
+  const advice = inPart(back, "agent", `cd /workspace; ${amended.split("run there: ")[1]}`);
+  assert.equal(advice.code, 0, advice.err);
+  await read(base);
+  inPart(back, "agent", "head -c 270000000 /dev/urandom > /workspace/large");
   inPart(back, "agent", "rm -rf /workspace/large /workspace/.git");
   await assert.rejects(read(base), /there is no Git repository in its checkout/);
   await down(back, "--discard");
@@ -641,6 +651,53 @@ git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q
 // Plan step 1.9: one pass as a user makes it, each command a process of its own and judged
 // by what it prints. It is in this file because every command looks at every instance, and
 // tests in one file run one after another.
+test("work beside other repositories, worktrees and a split index is saved whole or refused, and nothing of theirs runs", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  const made = inPart(id, "agent", `set -e; ${AGENT}
+git branch -D main; git branch main/x; git tag -d a-release; git tag mine
+git init -q lib; cd lib; echo old > f; git add f; git commit -qm lib; cd ..; git add lib 2>/dev/null; rm -rf lib/.git; echo new > lib/new.txt
+git worktree add -q '.wt/a[b' -b wt
+git update-index --split-index; echo first > two.txt; git add two.txt; echo second > two.txt; ls .git/sharedindex.*`);
+  assert.equal(made.code, 0, made.err);
+  const r = await down(id);
+  assert.match(r.progress, /Git ignores it: \.wt\/, generated\/, node_modules\/\n/);
+  assert.doesNotMatch(r.progress, /a merge or a rebase/);
+  const SAVED = /Saved: changed files\. /;
+  assert.match(r.stdout, SAVED);
+  const look = "cd /workspace; git for-each-ref --format='%(refname)' refs/heads refs/tags | sed 's/keelson-[^/]*$//'; cat lib/f lib/new.txt two.txt; git show :two.txt; ls -A .wt 2>/dev/null; true";
+  const back = await again(id);
+  assert.equal(inPart(back, "agent", look).out, "refs/heads/keelson/\nrefs/heads/main/x\nrefs/heads/wt\nrefs/tags/mine\nold\nnew\nsecond\nfirst");
+  // Keelson's own commits aren't taken for work that was lost.
+  assert.match((await down(back)).stdout, SAVED);
+
+  const third = await again(back);
+  const backend = dockerBackend(createTools({ write() {} }));
+  const labels = (await backend.list()).find((g) => g.labels.instance === third)?.labels;
+  assert.ok(labels);
+  const refused = async (script: string, why: RegExp) => {
+    const did = inPart(third, "agent", `set -e; ${AGENT} ${script}`);
+    assert.equal(did.code, 0, did.err);
+    await backend.openCopy(third);
+    try {
+      await assert.rejects(readWork(labels, backend), why);
+      assert.equal(inPart(third, "copy", "ls -d /tmp/planted 2>/dev/null; true").out, "");
+    } finally {
+      await backend.closeCopy(third);
+    }
+  };
+  // The agent's own Git runs what a repository in the index names.
+  await refused(`git init -q sub; cd sub; echo x > f; git add f; git commit -qm sub; cd ..; git add sub 2>/dev/null
+printf '#!/bin/sh\ntouch /tmp/planted\n' > sub/.git/evil; chmod +x sub/.git/evil; git -C sub config core.fsmonitor .git/evil
+git status > /dev/null; ls /tmp/planted`, /sub is a repository of its own with work in it/);
+  await refused("git rm -qf --cached sub; rm -f sub/.git/HEAD", /sub is a repository of its own that Git can't read/);
+  await refused("rm -rf sub; git worktree prune; git worktree add -q .wt/c -b c; echo x > .wt/c/new", /\.wt\/c is a second worktree with work in it/);
+  await refused("cd .wt/c; echo x > README.md; git add README.md; rm new; git show HEAD:README.md > README.md", /\.wt\/c is a second worktree with work in it/);
+  await down(third, "--discard");
+  for (const each of [id, back]) await down(each, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
 test("from a build to a change made in an instance, its removal, and the change in a new one", { skip }, async (t) => {
   if (noImage(t)) return;
   const keelsonProcess = (args: string[], input?: string) => {

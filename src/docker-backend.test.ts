@@ -137,6 +137,8 @@ test("the copy part is made from the agent's image with the group's labels, and 
     "container create --pull never --init --name keelson-sample-1-copy --label keelson.instance=sample-1 --label keelson.project=a b --label keelson.part=copy --network none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges --memory 536870912 --memory-swap 536870912 --workdir /keelson-copy --entrypoint sleep sha256:1 infinity",
     "container start keelson-sample-1-copy",
   ]);
+  // An image can declare a volume, which has no label that finds it later.
+  assert.ok(d.lines().includes("container rm --force --volumes keelson-sample-1-copy"));
   await assert.rejects(docker(() => ({ code: 1, stderr: "in use" })).backend.closeCopy("sample-1"), failure(/can't remove the copy of the instance's files: in use/));
 });
 

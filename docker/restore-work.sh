@@ -15,6 +15,11 @@ done
 $b base64 -d > "$own/bundle"
 git bundle unbundle "$own/bundle" > /dev/null
 
+# The saved branches and tags are all there were: one the agent deleted or renamed doesn't
+# come back, nor stand in the way of another's name.
+git update-ref --no-deref HEAD "$base"
+git for-each-ref --format='delete %(refname)' refs/heads refs/tags | git update-ref --stdin
+
 files='' index='' head=''
 while read -r kind value name; do
 	case $kind in
@@ -31,7 +36,7 @@ while read -r kind value name; do
 	esac
 done < "$own/lines"
 case $head in
-"$was") ;;
+"$was") git symbolic-ref HEAD "$branch" ;;
 refs/*) git symbolic-ref HEAD "$head" ;;
 *) git update-ref --no-deref HEAD "$head" ;;
 esac
@@ -40,6 +45,7 @@ esac
 # as the agent had it. Files Git ignores stay as setup made them.
 fresh "$own/r" /workspace/.git/objects
 [ ! -f .git/shallow ] || $b cp .git/shallow "$own/r/.git/shallow"
+[ ! -f .git/info/exclude ] || $b cp .git/info/exclude "$own/r/.git/info/exclude"
 (
 	export GIT_DIR="$own/r/.git" GIT_WORK_TREE=/workspace
 	git read-tree "$base"

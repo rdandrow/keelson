@@ -239,7 +239,8 @@ repository that has none of them, and which only borrows the first one's objects
 that no attribute applies, so each file is kept byte for byte. The one command given the
 agent's own config reads its refs. **Tested:** with a program planted in ten
 settings and six hooks, which a plain `git status` in the instance ran, it didn't run while
-saving or restoring.
+saving or restoring. Nor did one named by a repository inside the checkout, which Git would
+have entered to see whether it had changed.
 
 **What is kept** is a Git bundle and a record (`work.bundle` and `work.json`): each branch
 and tag, `HEAD`, each stash, commits nothing leads to any more, what was staged, and every file
@@ -250,11 +251,14 @@ files that Git ignores (D33), and that a merge or rebase was going on.
 **When it can't save, it doesn't remove.** The instance stays, stopped, and the message
 says why and what to do: no Git repository, over 256 MB, a store that can't be written, or
 a repository inside the checkout, which Git keeps only as a commit's name. A submodule that is as the base commit has it
-is no obstacle; its commits on other branches aren't looked for.
+is no obstacle; its commits on other branches aren't looked for. A second worktree in the
+checkout with nothing uncommitted is left out and named, and one with changes is refused.
 
 **A restored instance starts from the commit the work was made on**, not the base branch's newest,
 so the agent's changes are the only ones there, and merging a base that moved is a step
-somebody takes knowingly. Its rules, though, are the base branch's as they are now. The work goes in
+somebody takes knowingly. Its rules, though, are the base branch's as they are now. A project with submodules is the
+exception: its image can't be moved to another commit (D25), so once `keelson.lock` is for a
+newer one, `up --resume` needs the manifest and lock file that were for the old one, by path. The work goes in
 before Claude Code first starts there. The old work branch becomes the new instance's. What was
 saved stays until `down --discard` with the old instance's name.
 

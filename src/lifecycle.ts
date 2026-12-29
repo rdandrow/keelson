@@ -126,9 +126,12 @@ async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<v
   await note(labels, { type: "lifecycle", action: "destroy", status: "ok", ...(reason === undefined ? {} : { reason }) }, "store", ctx);
 }
 
-// Signs the owner in, and remembers who that was for the commands on saved work.
-async function signIn(repo: string, ctx: Context): Promise<SignIn> {
+// Signs the owner in: of the instance or the saved work that `of` is about, if it is given.
+// Only then is it remembered who that was, for the commands on saved work: the wrong
+// account would hide the owner's.
+async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promise<SignIn> {
   const signed = await ctx.identity.signIn(repo, ctx.signal);
+  if (of !== undefined) checkOwner(of, signed);
   ctx.lastOwner.write(signed.owner);
   return signed;
 }
@@ -148,8 +151,7 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
   if (work !== undefined && !sameRepo(manifest.project.repo, work.labels.repo)) {
     throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
   }
-  const signed = await signIn(manifest.project.repo, ctx);
-  if (work !== undefined) checkOwner(work.labels, signed);
+  const signed = await signIn(manifest.project.repo, work?.labels, ctx);
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -170,7 +172,11 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     // The rules are the base branch's as it is now, and the code is what the work was
     // done on: a later base is the agent's to merge, not something to find changed.
     const from = work === undefined ? rules : { ...rules, commit: work.labels.commit };
-    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools);
+    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools).catch((e: unknown) => {
+      // One with submodules can't be moved to another commit, and a new build doesn't help.
+      if (!(e instanceof Failure) || work === undefined || lock.source.commit === work.labels.commit) throw e;
+      throw new Failure(`${e.message}. The saved work of ${work.labels.instance} started from ${work.labels.commit}, and keelson.lock is for ${lock.source.commit}. If that is why, check out a keelson.yaml and keelson.lock that were for that commit, and name them: keelson up --resume ${work.labels.instance} <manifest>`);
+    });
     interrupted(signal);
     if (work !== undefined && images.commit !== work.labels.commit) {
       throw new Failure(`the saved work of ${work.labels.instance} started from ${work.labels.commit}, and ${escapeText(sourceDir ?? manifest.project.repo)} is at ${images.commit}. Check that commit out there first`);
@@ -365,9 +371,12 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
   const { instance: id, repo } = group.labels;
   const stored = await ctx.identity.stored(id);
-  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) return { credentials: stored, renewed: false };
-  const signed = await signIn(repo, ctx);
-  checkOwner(group.labels, signed);
+  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
+    // What `down` saves is looked for under who used Keelson last.
+    ctx.lastOwner.write({ login: group.labels.owner, id: Number(group.labels.ownerId) });
+    return { credentials: stored, renewed: false };
+  }
+  const signed = await signIn(repo, group.labels, ctx);
   await ctx.identity.keep(id, signed);
   return { credentials: signed.credentials, renewed: true };
 }

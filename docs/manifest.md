@@ -221,12 +221,15 @@ them can't be saved, and `down` says so instead of removing the instance.
   hooks, a merge or rebase that was going on (its files are), and anything outside
   `/workspace` but the conversations.
 - **When it can't save, nothing is removed.** It says why, and leaves the instance stopped.
-  A Git repository inside the checkout is one reason, and more than 256 MB another.
+  A Git repository inside the checkout is one reason, a second worktree there with
+  uncommitted changes another, and more than 256 MB a third. A large file that was committed
+  or stashed counts until Git has deleted it, and the message says how.
 
 `keelson up --resume <instance>` makes a new instance with that work and its conversations,
 on the commit the work was made on, under the rules the base branch has now. The rules come from
 `project.repo`, or from a manifest given after the name, with `--source` if you use it:
-that checkout must be at the same commit. Saved work isn't redacted, and stays until
+that checkout must be at the same commit. If the project has submodules and `keelson.lock`
+has been built again since, give a manifest whose lock file is for the commit the work was made on. Saved work isn't redacted, and stays until
 `down --discard <instance>`.
 
 What happens in an instance is logged on your machine too, under `events` in the same

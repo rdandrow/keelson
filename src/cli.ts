@@ -309,7 +309,10 @@ async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Pr
     } catch (e) {
       if (!(e instanceof NoInstance)) throw e;
       work = await savedInstance(resumed, ctx);
-      if (work === undefined) throw new Failure(`${e.message}, and keelson list --saved the removed ones whose work is saved`);
+      if (work === undefined) {
+        const owner = ctx.lastOwner.read();
+        throw new Failure(`${e.message}, and keelson list --saved the removed ones whose work is saved${owner === undefined ? "" : `, for ${escapeText(owner.login)}, who used Keelson last on this machine`}`);
+      }
     }
   }
   const target = p.argument ?? work?.labels.repo;

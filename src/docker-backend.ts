@@ -125,7 +125,7 @@ export function dockerBackend(tools: Tools): Backend {
   };
 
   const closeCopy = async (id: string) => {
-    const r = await run("docker", ["container", "rm", "--force", container(id, "copy")]);
+    const r = await run("docker", ["container", "rm", "--force", "--volumes", container(id, "copy")]);
     if (r.code !== 0 && !GONE.test(r.stderr)) throw new Failure(`can't remove the copy of the instance's files: ${escapeText(firstLine(r.stderr))}`);
   };
 

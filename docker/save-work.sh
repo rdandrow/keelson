@@ -3,7 +3,8 @@
 # (plan step 1.8). src/saved-work.ts puts own-git.sh in front, runs it in a container made
 # for it, with no network, on a copy of the agent's /workspace, and reads what it prints.
 #   $1 the commit the instance started from  $2 the most bytes to print  $3 the copy
-# shellcheck disable=SC2154,SC2016 # own and b are set in own-git.sh; $1 is for awk
+# shellcheck disable=SC2154,SC2016,SC2030,SC2031 # own and b are set in own-git.sh; $1 is for
+# awk; `clean` sets GIT_DIR for itself only
 base=$1 most=$2 work=$3
 repo=$work/.git
 [ -d "$repo" ] && [ ! -L "$repo" ] || say "there is no Git repository in its checkout"
@@ -32,7 +33,12 @@ while read -r c; do git update-ref "refs/keelson/stash/$c" "$c"; done < "$own/st
 commits_in() { git --git-dir="$1" cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)' | $b awk '$1 == "commit" { print $2 }'; }
 commits_in "$GIT_DIR" > "$own/all"
 { git rev-list --all; git rev-list "$base"; commits_in /workspace/.git; } > "$own/reached"
-$b awk 'NR == FNR { seen[$1]; next } !($1 in seen)' "$own/reached" "$own/all" > "$own/unreached"
+$b awk 'NR == FNR { seen[$1]; next } !($1 in seen)' "$own/reached" "$own/all" > "$own/unread"
+: > "$own/unreached"
+# Nor are the two that `keep` makes below, which a restore brings into the next instance.
+if [ -s "$own/unread" ]; then
+	git log --no-walk --stdin --format='%H %ae %s' < "$own/unread" | $b awk '!($2 == "keelson@localhost" && $3 == "keelson:" && ($4 == "files" || $4 == "index") && NF == 4) { print $1 }' > "$own/unreached"
+fi
 : > "$own/lost"
 if [ -s "$own/unreached" ]; then
 	git rev-list --no-walk --parents --stdin < "$own/unreached" | $b awk '{ all[$1]; for (i = 2; i <= NF; i++) parent[$i] } END { for (c in all) if (!(c in parent)) print c }' | $b sort > "$own/tips"
@@ -42,40 +48,114 @@ if [ -s "$own/unreached" ]; then
 	done < "$own/tips"
 fi
 
-# What is staged. During a merge there may be no one version of it to keep.
-index=
+# What is staged. During a merge there may be no one version of it to keep. An index can be
+# in two files, the second named in the first.
+index='' unmerged=''
 if [ -f "$repo/index" ]; then
 	$b cat "$repo/index" > "$own/index"
-	index=$(GIT_INDEX_FILE="$own/index" git write-tree 2>/dev/null) || index=
+	for shared in "$repo"/sharedindex.*; do
+		[ ! -f "$shared" ] || $b cat "$shared" > "$GIT_DIR/${shared##*/}"
+	done
+	unmerged=$(GIT_INDEX_FILE="$own/index" git ls-files --unmerged)
+	[ -n "$unmerged" ] || index=$(GIT_INDEX_FILE="$own/index" git write-tree) || say "what is staged in it can't be read"
 fi
 
-# The files: all that Git tracks or would add. From what is staged, so that a tracked file
-# stays one when a pattern ignores it.
-export GIT_INDEX_FILE="$own/files"
-git read-tree "${index:-${at:-$base}}"
-git -c advice.addEmbeddedRepo=false add --all .
-files=$(git write-tree)
-tree=$(git rev-parse "${at:-$base}^{tree}")
-
-# A repository inside this one is only a commit's name in it. One that is as the base
-# commit has it, a submodule, comes back with the base commit. Another can't be saved.
-same() { (
+# A repository inside this one is only a commit's name in it: "<commit> <stage>\t<path>".
+nested() { git -c core.quotePath=false ls-files --stage | $b sed -n 's/^160000 //p'; }
+# Adds all that is in this directory to the index. Git runs `git status` in a repository
+# that is in the index already, with that one's own config, which names programs. So those
+# leave it first: then Git only reads which commit each is at. One whose .git is gone is
+# a directory like any other, and Git would pass over its files without a word.
+add_all() {
+	names=$($b mktemp "$own/XXXXXX")
+	nested > "$names" || return 1
+	while IFS= read -r line; do
+		p=${line#*	}
+		case $p in '"'*) say "$p is a repository of its own, which can't be saved" ;; esac
+		# An empty directory is a submodule that was never checked out.
+		[ -n "$($b ls -A "./$p" 2> /dev/null || true)" ] || continue
+		git update-index --force-remove -- "$p" || return 1
+	done < "$names"
+	git -c advice.addEmbeddedRepo=false add --all . || return 1
+	# One that a pattern ignores wasn't added again.
+	while IFS= read -r line; do
+		c=${line%% *}; p=${line#*	}
+		[ -e "$p/.git" ] && [ -z "$(git --literal-pathspecs ls-files -- "$p")" ] || continue
+		git update-index --add --cacheinfo "160000,$c,$p" || return 1
+	done < "$names"
+	# A repository Git can't read here, because its .git is broken or names a place that isn't
+	# in the copy, has had its files added as this one's.
+	$b find . -path ./.git -prune -o -name .git -prune -print > "$names" || return 1
+	while IFS= read -r p; do
+		p=${p#./}; p=${p%/.git}
+		if git --literal-pathspecs ls-files --stage -- "$p" | $b grep -qv '^160000 '; then say "$p is a repository of its own that Git can't read, which can't be saved"; fi
+	done < "$names"
+}
+# Whether the files in directory $1 are those of commit $3, those Git ignores aside. $2 is
+# where its repository is.
+clean() { (
+	r=$($b mktemp -d "$own/XXXXXX")
+	fresh "$r" "$2/objects"
+	[ ! -f "$2/info/exclude" ] || $b cat "$2/info/exclude" > "$r/.git/info/exclude"
+	export GIT_DIR="$r/.git" GIT_WORK_TREE="$1" GIT_INDEX_FILE="$r/index"
+	cd "$1" && git read-tree "$3" && add_all && [ "$(git write-tree)" = "$(git rev-parse "$3^{tree}")" ] || exit 1
+	nested > "$r/nested"
+	while IFS= read -r line; do
+		p=${line#*	}
+		[ ! -e "$p/.git" ] || same "$1/$p" "${line%% *}" || exit 1
+	done < "$r/nested"
+) 2> /dev/null; }
+# The same for a repository inside another.
+same() {
 	d=$1/.git
 	if [ -f "$d" ]; then
 		d=$($b sed -n 's/^gitdir: //p' "$d")
 		case $d in /*) ;; *) d=$1/$d ;; esac
 	fi
-	$b rm -rf "$own/n"
-	fresh "$own/n" "$($b realpath "$d")/objects"
-	export GIT_DIR="$own/n/.git" GIT_WORK_TREE="$work/$1" GIT_INDEX_FILE="$own/n/index"
-	cd "$1" && git read-tree "$2" && git add --all . && [ "$(git write-tree)" = "$(git rev-parse "$2^{tree}")" ]
-) 2>/dev/null; }
-git ls-files --stage | $b sed -n 's/^160000 //p' > "$own/nested"
+	d=$($b realpath "$d" 2> /dev/null) && clean "$1" "$d" "$2"
+}
+
+# A second worktree in the checkout. Its commits are this repository's and are kept. With
+# nothing else in it, it is left out as an ignored directory is, and named with them.
+for meta in "$repo"/worktrees/*; do
+	[ -f "$meta/gitdir" ] || continue
+	p=$($b cat "$meta/gitdir"); p=${p%/.git}
+	case $p in
+	/workspace/*) p=${p#/workspace/} ;;
+	/*) continue ;;
+	*) p=$($b realpath "$meta/$p" 2> /dev/null) || continue; case $p in "$work"/*) p=${p#"$work"/} ;; *) continue ;; esac ;;
+	esac
+	[ -f "$p/.git" ] || continue
+	c=$(theirs --git-dir="$meta" rev-parse --quiet --verify 'HEAD^{commit}') || c=
+	staged=
+	if [ -f "$meta/index" ]; then
+		$b cat "$meta/index" > "$own/staged"
+		for shared in "$meta"/sharedindex.*; do
+			[ ! -f "$shared" ] || $b cat "$shared" > "$GIT_DIR/${shared##*/}"
+		done
+		staged=$(GIT_INDEX_FILE="$own/staged" git write-tree 2> /dev/null) || staged=
+	fi
+	if [ -z "$c" ] || [ "$staged" != "$(git rev-parse "$c^{tree}")" ] || ! clean "$work/$p" "$repo" "$c"; then
+		say "$p is a second worktree with work in it that isn't committed, which can't be saved"
+	fi
+	printf '/%s/\n' "$p" | $b sed 's/[][*?\\]/\\&/g' >> "$GIT_DIR/info/exclude"
+done
+
+# The files: all that Git tracks or would add. From what is staged, so that a tracked file
+# stays one when a pattern ignores it.
+export GIT_INDEX_FILE="$own/files"
+git read-tree "${index:-${at:-$base}}"
+add_all
+files=$(git write-tree)
+tree=$(git rev-parse "${at:-$base}^{tree}")
+
+# One that is as the base commit has it, a submodule, comes back with the base commit.
+# Another repository can't be saved.
+nested > "$own/nested"
 while IFS= read -r line; do
 	c=${line%% *}; p=${line#*	}
-	case $p in '"'*) say "$p is a repository of its own, which can't be saved" ;; esac
 	[ -e "$p/.git" ] || continue
-	if [ "$(git rev-parse --quiet --verify "$base:$p" || true)" != "$c" ] || ! same "$p" "$c"; then
+	if [ "$(git rev-parse --quiet --verify "$base:$p" || true)" != "$c" ] || ! same "$work/$p" "$c"; then
 		say "$p is a repository of its own with work in it, which can't be saved"
 	fi
 done < "$own/nested"
@@ -92,12 +172,13 @@ $b sed 's/^/stash /' "$own/stash"
 $b sed 's/^/lost /' "$own/lost"
 echo "commits $commits"
 if [ "$files" != "$tree" ] || [ "${index:-$tree}" != "$tree" ]; then echo changed; fi
-if [ -z "$index" ]; then echo unfinished; fi
+if [ -n "$unmerged" ]; then echo unfinished; fi
 for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
 	if [ -e "$repo/$f" ]; then echo unfinished; fi
 done
-# As few names as can be: a directory with nothing else in it is one.
-git ls-files --others --ignored --exclude-standard --directory > "$own/ignored"
+# As few names as can be: a directory with nothing else in it is one. Git can name what is in
+# it as well.
+git ls-files --others --ignored --exclude-standard --directory | $b awk 'dir != "" && index($0, dir) == 1 { next } { dir = /\/$/ ? $0 : ""; print }' > "$own/ignored"
 echo "ignored $($b wc -l < "$own/ignored")"
 $b head -n 100 "$own/ignored" | $b sed 's/^/left /'
 printf 'bundle '

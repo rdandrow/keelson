@@ -2,6 +2,7 @@
 // memory. What Docker does is tested in lifecycle.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import type { Backend, Group, Part, PartState, Spec } from "./backend.ts";
 import { memoryLastOwner, fakeIdentity, FAKE_OWNER, NO_CREDENTIALS } from "./fake-identity.test-helper.ts";
 import type { Identity } from "./identity.ts";
@@ -534,8 +535,26 @@ test("saved work goes only to its owner, and into its own project", async () => 
   w.ctx.identity.signIn = async () => ({ owner: { login: "other", id: 2 }, credentials: NO_CREDENTIALS });
   await assert.rejects(up(RULES, { work: w.work }, w.ctx), failure(/belongs to dev-owner, and you signed in as other/));
   assert.deepEqual(w.calls, []);
-  // The one who signed in last has none.
-  assert.deepEqual(await listSaved(w.ctx), []);
+  // The wrong account doesn't hide it from its owner.
+  assert.deepEqual(await listSaved(w.ctx), [w.work]);
+});
+
+test("work is found again by whoever's instance it was, though another account was used since", async () => {
+  const w = await running({ answer: (call) => (call === SAVE ? { stdout: WORKED } : undefined) });
+  w.ctx.lastOwner.write({ login: "other", id: 2 });
+  const saved = await down(w.id, { discard: false }, w.ctx);
+  assert.deepEqual(await savedInstance(w.id, w.ctx), saved);
+  assert.deepEqual(w.ctx.lastOwner.read(), { login: "dev-owner", id: 1 });
+});
+
+test("work that the lock file's image can't be taken back to says which lock file can", async () => {
+  const w = await removed();
+  const moved = { ...RULES, lock: { ...lock, source: { ...lock.source, commit: hex("9", 40) } } };
+  w.ctx.keelsonRoot = fileURLToPath(new URL("..", import.meta.url));
+  const exec = w.ctx.tools.exec;
+  w.ctx.tools.exec = async (command, args, options) => (args.includes("build") || args.includes("buildx") ? { code: 1, stdout: "", stderr: "has submodules" } : exec(command, args, options));
+  await assert.rejects(up(moved, { work: w.work }, w.ctx), failure(new RegExp(`started from ${COMMIT}, and keelson\\.lock is for ${hex("9", 40)}\\. .*check out a keelson\\.yaml and keelson\\.lock`)));
+  assert.equal(w.groups.size, 0);
 });
 
 test("work that can't be put back leaves no instance, and stays saved", async () => {
