@@ -238,6 +238,8 @@ file beside the log, as far as a full disk lets it).
   end in a carriage return alone.
 - A block's first line with a `#` comment and no line end behind it takes about 15 ms to
   read in a string of 16,000 characters, so a report full of them holds the keeper for about 4 seconds.
+- `user[password]: value` stays. With `=` it is replaced: with a colon it is also how a link
+  in Markdown is written.
 - A URL's password stays when it holds a `/` that isn't encoded, which is how a path looks.
 - A URL's password stays when it holds a quote with a space, a comma, a semicolon, a colon
   or a closing bracket behind it, or when the user name in front of it holds a quote.

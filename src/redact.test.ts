@@ -129,6 +129,9 @@ test("a value whose name says it is a secret is replaced, once", () => {
   ] as const) {
     assert.deepEqual(redact(given), [wanted, wanted.split("[REDACTED:").length - 1], given);
   }
+  // What replaced a value before is no name, whatever is behind it.
+  assert.deepEqual(redact("echo eyJmb28iOiJiYXIifQ== | base64 -d && npm test"), ["echo [REDACTED:token]== | base64 -d && npm test", 1]);
+  assert.deepEqual(redact("DATA=eyJmb28iOiJiYXIifQ==\nnpm test"), ["DATA=[REDACTED:token]==\nnpm test", 1]);
   for (const plain of ["NAME=value", "press any key to go on", "login --password -v", "git log --oneline"]) assert.deepEqual(redact(plain), [plain, 0]);
 });
 
@@ -274,7 +277,19 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     [String.raw`printf 'http://db\npassword:hunter@tail'`, String.raw`printf 'http://db\npassword:[REDACTED:named]'`],
     ["http://h?token:;;hunter@tail x", "http://h?token:[REDACTED:named]"],
     [`curl "http://h?token:a"|hunter@tail" x`, `curl "http://h?token:[REDACTED:named]" x`],
+    // No more than the value goes.
+    ["(curl http://h:80?key=a(b@tail && run)", "(curl http://h:[REDACTED:password]key=[REDACTED:named] && run)"],
+    [`curl http://h:80?key=a"|b@tail && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [`https://me:${made("ghp_")}=@x.test/r`, "https://me:[REDACTED:password]@x.test/r"],
     ["https://my-token:hunter@x.test/r", "https://my-token:[REDACTED:password]@x.test/r"],
+    [String.raw`curl http://localhost\?user\[password\]\=hunter`, String.raw`curl http://localhost\?user\[password\]\=[REDACTED:named]`],
+    [String.raw`curl http://localhost:80\?user\[password\]\=hunter@tail`, String.raw`curl http://localhost:[REDACTED:password]key\]\=[REDACTED:named]`],
+    ["http://h?token[]=hunter&token[0]=tail", "http://h?token[]=[REDACTED:named]"],
+    ["http://h:80?token%3Dhunter@tail x", "http://h:[REDACTED:password]key%3D[REDACTED:named] x"],
+    ["http://db,password:hunter@tail", "http://db,password:[REDACTED:named]"],
+    ["http://h?token=:hunter@tail", "http://h?token=:[REDACTED:named]"],
+    [`http://h:80?key${"a".repeat(70)}=hunter@tail`, "http://h:[REDACTED:password]key=[REDACTED:named]"],
+    ["http://h:80?key=[a]b)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
     ["http://localhost:3000?user[password]=hunter@tail", "http://localhost:[REDACTED:password]key]=[REDACTED:named]"],
     ["http://localhost:3000/x?user%5Bpassword%5D=hunter@tail&a=b", "http://localhost:3000/x?user%5Bpassword%5D=[REDACTED:named]"],
     ["http://h:80?key=a`)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
@@ -288,8 +303,8 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     assert.equal(redact(once)[0], once, given);
   }
   for (const name of ["api_key", "TOKEN", "password", "client_secret", "Authorization", "my.credential"]) {
-    for (const sign of ["=", ":", ":=", '\\":\\"', "==", "\\=", "]=", "%5D="]) {
-      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail"]) {
+    for (const sign of ["=", ":", ":=", '\\":\\"', "==", "\\=", "]=", "%5D=", "[]=", "%5B0%5D%3D", "\\]\\=", "%3D"]) {
+      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail", "[a]b)hunter@tail", "$(hunter@tail tail)"]) {
         for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, String.raw`http://h\n#`, "http://h?#", "x=http://u:p?#", 'curl "http://h:80?#" x']) {
           // With no port, only a colon makes the name look like a user's.
           if (!/:\w+[?#\\]|:80/.test(around) && !sign.startsWith(":")) continue;
@@ -324,7 +339,7 @@ test("a block of lines under a secret's name is replaced whichever way its lines
 
 test("a whole report of strings that are slow to read doesn't take long", () => {
   // At least as much as one report can hold (src/keeper.ts), each with brackets that never close.
-  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), '"key": "a"' + "{".repeat(4000)];
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
     const started = performance.now();
