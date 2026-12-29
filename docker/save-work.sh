@@ -116,11 +116,18 @@ ignored() {
 		in=$1 $b awk 'dir != "" && index($0, dir) == 1 { next } { dir = /\/$/ ? $0 : ""; if (/^"/) print "\"" ENVIRON["in"] substr($0, 2); else print ENVIRON["in"] $0 }'
 }
 # A file that a sparse checkout leaves out isn't there, and wasn't deleted. Puts those back
-# into the index that add_all made, from $1, the repository's own.
+# into the index that add_all made, from $1, the repository's own. Not one whose place
+# something else has now, a file where its directory was or the other way round: Git would
+# drop that to make room. Names are compared without the quotes Git puts round some.
 sparse() {
 	GIT_INDEX_FILE=$1 git ls-files -t --stage | $b sed -n 's/^S //p' > "$own/sparse" || return 1
 	git ls-files --stage > "$own/there" || return 1
-	$b awk -F '\t' 'FILENAME == ARGV[1] { there[$2]; next } !($2 in there)' "$own/there" "$own/sparse" | git update-index --index-info
+	$b awk -F '\t' '
+		{ name = $2; if (name ~ /^"/) name = substr(name, 2, length(name) - 2) }
+		FILENAME == ARGV[1] { there[name]; while (sub(/\/[^\/]*$/, "", name)) above[name]; next }
+		name in there || name in above { next }
+		{ while (sub(/\/[^\/]*$/, "", name)) if (name in there) next; print }
+	' "$own/there" "$own/sparse" | git update-index --index-info
 }
 : > "$own/inside"
 # Whether the files in directory $1, and what is staged in its index $4, are those of commit

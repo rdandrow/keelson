@@ -708,17 +708,18 @@ test("a sparse checkout, a broken commit and what is inside another checkout are
   const id = await up();
   // Git leaves out a file only once its index is newer than the file.
   const made = inPart(id, "agent", `set -e; ${AGENT} sleep 1; git update-index --refresh > /dev/null || true
-git sparse-checkout set --no-cone '/*' '!/test/'; ls -d test 2>/dev/null || true; git status --porcelain
+git sparse-checkout set --no-cone '/*' '!/test/' '!/src/'; ls -d test src 2>/dev/null || true; git status --porcelain
 git update-index --skip-worktree README.md; echo mine >> README.md
 echo whole > whole; git add whole; git commit -qm 'a whole one'; echo cut > cut; git add cut; git commit -qm 'one Git cut'; blob=$(git rev-parse HEAD:cut); git reset -q --hard HEAD~2; echo mine >> README.md
 rm -f .git/objects/$(echo $blob | cut -c1-2)/$(echo $blob | cut -c3-)
-git worktree add -q wt -b wt; echo SECRET=1 > wt/.env; mkdir -p wt/node_modules; echo x > wt/node_modules/x`);
+git worktree add -q wt -b wt; echo SECRET=1 > wt/.env; mkdir -p wt/node_modules; echo x > wt/node_modules/x
+echo mine > test; git update-index --skip-worktree CLAUDE.md; rm CLAUDE.md; mkdir CLAUDE.md; echo mine > CLAUDE.md/new`);
   assert.deepEqual([made.code, made.out], [0, ""], made.err);
   const r = await down(id);
   assert.match(r.stdout, /Saved: changed files, 1 commit on no branch\. /);
   assert.match(r.progress, /Git ignores it: .*wt\/\.env, wt\/node_modules\/\n/);
   const back = await again(id);
-  assert.equal(inPart(back, "agent", "cd /workspace; git status --porcelain; tail -n 1 README.md; git log -1 --format=%s $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "M README.md\nmine\na whole one");
+  assert.equal(inPart(back, "agent", "cd /workspace; git status --porcelain; cat test CLAUDE.md/new; tail -n 1 README.md; git log -1 --format=%s $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "D CLAUDE.md\n M README.md\n D test/server.test.js\n D test/todos.test.js\n?? test\nmine\nmine\nmine\na whole one");
 
   const backend = dockerBackend(createTools({ write() {} }));
   const labels = (await backend.list()).find((g) => g.labels.instance === back)?.labels;
