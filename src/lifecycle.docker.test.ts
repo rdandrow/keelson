@@ -14,6 +14,7 @@ import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, s
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
 import type { Identity } from "./identity.ts";
+import { parseEventLine, type KeelsonEvent } from "./event-log.ts";
 import { endSessions, measureContext, openSession, restoreSessions } from "./session.ts";
 import { localStore } from "./state-store.ts";
 import type { Tools } from "./tools.ts";
@@ -27,8 +28,9 @@ const NAME = "keelson-lifecycle-test";
 const REGISTRY = `localhost/${NAME}`;
 
 let repo = "";
-// What the tests' commands keep, apart from the owner's own store.
-const stateDir = mkdtempSync(join(tmpdir(), "keelson-lifecycle-state-"));
+// What the tests' commands keep, apart from the owner's own store. Its name holds what
+// Docker's --mount would read as more options.
+const stateDir = mkdtempSync(join(tmpdir(), 'keelson-lifecycle-"state",-'));
 const stateStore = localStore(join(stateDir, "keelson"));
 let limited = false;
 const manifest = () => join(repo, "keelson.yaml");
@@ -159,7 +161,9 @@ test("up makes a closed instance on its own branch, with the manifest's limits, 
   assert.match(outside, /^\d+\.\d+\.\d+\.\d+$/);
   assert.equal(get(id, "keeper", `http://${outside}:8080/`), "ECONNREFUSED");
   // Nothing of the host's is in either container, and neither has Docker's socket.
-  for (const part of ["agent", "keeper"]) assert.equal(state(id, part, "{{json .Mounts}}"), "[]");
+  // The keeper has one directory, this instance's own event log.
+  assert.equal(state(id, "agent", "{{json .Mounts}}"), "[]");
+  assert.deepEqual((JSON.parse(state(id, "keeper", "{{json .Mounts}}")) as { Destination: string }[]).map((m) => m.Destination), ["/var/lib/keelson/events"]);
 
   // A second instance beside it can't reach this one's keeper, by name or address.
   const other = await up();
@@ -261,7 +265,7 @@ test("an up that is interrupted removes what it made", { skip }, async (t) => {
   if (noImage(t)) return;
   // As a terminal's Ctrl-C does it: the signal goes to the command and to the Docker
   // command it is running.
-  const child = spawn(process.execPath, [DEV, "up", manifest(), "--source", repo], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.execPath, [DEV, "up", manifest(), "--source", repo], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, XDG_STATE_HOME: stateDir } });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
   const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
@@ -439,6 +443,65 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell/);
   inPart(id, "agent", `rm ${conversation}/large`);
   await down(id);
+});
+
+// An instance's log as its owner has it, every line checked.
+const logOf = async (id: string): Promise<KeelsonEvent[]> =>
+  String(await stateStore.get(`1/${NAME}/events/${id}/log.jsonl`)).trimEnd().split("\n").map((line, i) => {
+    const r = parseEventLine(line);
+    assert.ok(r.ok && r.event.seq === i, line);
+    return r.event;
+  });
+const short = (events: KeelsonEvent[]) =>
+  events.map((e) => (e.type === "lifecycle" ? `${e.action} ${e.status}` : e.type === "tool_call" ? `${e.tool} ${e.status}` : e.type === "outcome" ? `${e.kind} ${e.status}` : e.type));
+
+test("what an instance does is in a log the agent can't reach, without the secret it was given", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  const secret = `ghp_${"a1B2c3D4".repeat(5)}`;
+  await keelson(["run", id, call("Write", { file_path: "/workspace/made.txt", content: `TOKEN=${secret}` })]);
+  await keelson(["run", id, call("Write", { file_path: "/etc/x", content: "x" })]);
+  await keelson(["run", id, call("Read", { file_path: "/workspace/none" })]);
+  assert.equal(inPart(id, "agent", "cat /workspace/made.txt").out, `TOKEN=${secret}`);
+  const events = await logOf(id);
+  assert.deepEqual(short(events).filter((e) => e !== "usage"), [
+    "create ok", "start ok", "Write ok", "run_finished ok", "Write refused", "run_finished ok", "Read error", "run_finished ok",
+  ]);
+  const write = events.find((e) => e.type === "tool_call");
+  assert.deepEqual(write?.type === "tool_call" && [write.input, write.redactions], [{ file_path: "/workspace/made.txt", content: "TOKEN=[REDACTED:token]" }, 1]);
+  const usage = events.filter((e) => e.type === "usage");
+  // Two model requests for each run, by the runtime's own word, in the session its run names.
+  assert.deepEqual(usage.map((e) => e.source), Array.from({ length: 6 }, () => "runtime"));
+  assert.equal(new Set(events.filter((e) => e.type !== "lifecycle").map((e) => e.session)).size, 3);
+
+  // A session on a terminal reports too, and what it did last arrives when it is ended.
+  inPart(id, "agent", `node -e 'const f="/root/.claude.json",fs=require("fs"),j=JSON.parse(fs.readFileSync(f));j.projects={...j.projects,"/workspace":{...j.projects?.["/workspace"],hasTrustDialogAccepted:true}};fs.writeFileSync(f,JSON.stringify(j))'`);
+  const open = openSession(true).map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
+  inPart(id, "agent", `cat > /tmp/open.sh <<'KEELSON'\n${open}\nKEELSON`);
+  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "sh", "-c", `(sleep 4; printf 'CALL Read {"file_path":"/workspace/README.md"}'; sleep 1; printf '\\r'; sleep 600) | script -qc 'sh /tmp/open.sh' /tmp/screen`]);
+  await until("the terminal's call", () => /RESULT [^\n]*# keelson-sample/.test(inPart(id, "agent", "cat ~/.claude/projects/-workspace/*.jsonl").out));
+  sh("docker", ["exec", `keelson-${id}-agent`, ...endSessions()]);
+  assert.equal(short(await logOf(id)).filter((e) => e === "Read ok").length, 1);
+
+  // Neither side's container has another instance's log, or a way to this one's.
+  const other = await up();
+  assert.equal(inPart(id, "keeper", "ls /var/lib/keelson/events; find / -name log.jsonl -not -path '/proc/*' 2>/dev/null").out, "log.jsonl\nlog.jsonl.missing\n/var/lib/keelson/events/log.jsonl");
+  assert.equal(inPart(id, "agent", "ls -d /var/lib/keelson 2>/dev/null; find / -name log.jsonl -not -path '/proc/*' 2>/dev/null; true").out, "");
+  assert.equal(get(id, "agent", "http://keeper:4318/log"), "404");
+  assert.notEqual(inPart(id, "keeper", "id -u").out, "0");
+  await down(other);
+  assert.deepEqual(short(await logOf(other)), ["create ok", "start ok", "destroy ok"]);
+
+  // It goes on after the keeper's crash. Until the owner's next command it can't look for
+  // the credentials, so a call is logged without its input.
+  inPart(id, "keeper", "kill -9 $(cat /proc/1/task/1/children)");
+  await until("the keeper", () => get(id, "agent", "http://keeper:8080/") === "503");
+  inPart(id, "agent", `cd /workspace; claude -p '${call("Read", { file_path: "/workspace/README.md" })}' < /dev/null`);
+  const last = (await logOf(id)).filter((e) => e.type === "tool_call").at(-1);
+  assert.deepEqual(last?.type === "tool_call" && [last.status, last.input, last.redactions], ["ok", undefined, 1]);
+  await down(id, "--discard");
+  assert.equal(short(await logOf(id)).at(-1), "destroy ok");
 });
 
 test("an instance with either part paused says so, and the first resume starts it", { skip }, async (t) => {

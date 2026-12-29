@@ -40,6 +40,11 @@ went wrong on the way. Use it with `kit-dev:work-step`.
   words as its arguments.
 - **A path from the user is made absolute before Docker sees it.** Docker and Git run
   in the temporary build context, not in the user's directory.
+- **A setting that turns something on doesn't pin what it depends on.** For a mechanism
+  the managed settings rely on, list the variables its binary reads (`grep -aoE` for the
+  prefix), set each in a shell with the managed settings in place, and pin the ones that
+  change the outcome. The event log's export had
+  five, and a proxy variable besides, which only a trial between two containers showed (step 1.6).
 - **Pin what the build downloads**: a base image by digest (in the Dockerfile, where
   Dependabot bumps it), anything else by a checksum checked in the build.
 

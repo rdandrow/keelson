@@ -195,3 +195,29 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   one pipe buffer that starts at an odd byte and holds two-byte characters. Evidence: here
   a helper merged four PRs earlier did this, and it mattered only once the agent's own
   text came through it: about 100 KB of "é" printed four replacement characters.
+- KC-58 [open] 2026-12-28 (kit-testing:review-tests, untrusted-input.md): Test a redactor
+  with secrets written the way shells and languages write them: JSON with escaped quotes
+  inside a double-quoted argument, `$'...'`, adjacent quoted parts, an escaped space,
+  `:=` and `=>`, a header that holds quotes of its own, short options run together
+  (`curl -su`). A pattern that takes the first piece leaves the rest beside the mark, so the line looks
+  redacted. Cross names, signs, ways of quoting and surroundings in one test that asks
+  only that no part of the secret is left. Evidence: here a review found nine such forms after a suite with some forty
+  samples passed, and the next found eight more, some new, in the patterns that fixed
+  them. One scanner that knows which quote it is in, and takes too much when unsure,
+  replaced nine patterns. The grid needs unbalanced quotes in front of the secret as well:
+  a third review found four forms behind those.
+- KC-59 [open] 2026-12-28 (kit-testing:review-tests, untrusted-input.md, Hostile input and
+  timing): Don't pick the hostile inputs by hand. Repeat every one-, two- and three-part
+  combination of the patterns' own building blocks to the largest size and report the
+  slowest; the same generator, with random texts, checks that a second pass changes
+  nothing. Evidence: here twenty hand-picked pieces missed `eyJ-`, which took
+  the process 26 seconds a request; the sweep of about 35,000 runs in two minutes.
+- KC-60 [open] 2026-12-28 (kit-dev:work-step, checking-tools.md): Before saying that a setting can't
+  be overridden, list the other variables that the same mechanism reads (`grep -aoE` on
+  the binary for their prefix) and try each. Evidence: here "nothing in a shell turns it
+  off" was tested with the switch itself, and five other variables lost the data. One, a
+  proxy, did so only when the receiver was on another host than the sender.
+- KC-61 [open] 2026-12-28 (kit-testing:review-tests): A test that starts the repo's own
+  command needs the user's state directory pointed elsewhere (`XDG_STATE_HOME`, `HOME`),
+  or it writes among the developer's real files. Evidence: here a test of an interrupted
+  command would have done so once the command began to keep a log.

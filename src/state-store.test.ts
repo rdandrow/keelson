@@ -31,6 +31,24 @@ test("an object is read back as it was written, replaced whole, and deleted", as
   assert.equal(await store.get("1/p/sessions/i/a.jsonl"), undefined);
 });
 
+test("an event log grows at its end, and only that instance's directory is handed to its keeper", async () => {
+  const store = localStore(join(dir, "keelson"));
+  await store.append("1/p/events/i/log.jsonl", Buffer.from("a\n"));
+  await store.append("1/p/events/i/log.jsonl", Buffer.from("b\n"));
+  assert.equal(String(await store.get("1/p/events/i/log.jsonl")), "a\nb\n");
+  assert.equal(mode(join(dir, "keelson/1/p/events/i/log.jsonl")), "600");
+  // Made when it isn't there yet, with the user who can write in it.
+  const mount = await store.mount("1/p/events/new/");
+  assert.equal(mount.source, join(dir, "keelson/1/p/events/new"));
+  assert.equal(mode(mount.source), "700");
+  const { uid, gid } = statSync(mount.source);
+  if (process.getuid?.() !== 0) assert.equal(mount.user, `${process.getuid?.()}:${process.getgid?.()}`);
+  else assert.deepEqual([mount.user, uid, gid], ["1000:1000", 1000, 1000]);
+  await assert.rejects(store.mount("1/p/events/new"), /ends in/);
+  await assert.rejects(store.mount("1/../../"), Failure);
+  await assert.rejects(store.append("../x", Buffer.from("")), Failure);
+});
+
 test("only the owner's account can open the store, even one made earlier with another mode", async () => {
   const root = join(dir, "keelson");
   mkdirSync(root);

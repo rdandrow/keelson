@@ -126,7 +126,7 @@ export function runLimits(labels: Labels): RunLimits {
 
 export type Outcome =
   // Claude Code reported an end: what it said last, and the tools it was refused.
-  | { kind: "ended"; ok: boolean; text: string; refused: string[]; turns: boolean }
+  | { kind: "ended"; ok: boolean; text: string; refused: string[]; turns: boolean; session?: string }
   | { kind: "time" | "stopped" | "busy" | "no-conversation" }
   | { kind: "failed"; why: string };
 
@@ -149,6 +149,7 @@ export function readOutcome(r: { code: number; stdout: string; stderr: string },
       text: typeof result["result"] === "string" ? result["result"] : "",
       refused: [...new Set(denials.map((d) => String(d?.tool_name)))],
       turns: result["subtype"] === "error_max_turns",
+      ...(typeof result["session_id"] === "string" && result["session_id"] !== "" ? { session: result["session_id"] } : {}),
     };
   }
   // 143 and 137: ended by a signal, from the timer, another command or the owner.

@@ -45,6 +45,9 @@ current source of work.
   sessions in an instance, and what is read from their output. `src/state-store.ts` is
   where what outlives an instance is kept. `src/model-stub.test-helper.ts` stands in for the
   model's API in an instance: no test or trial needs a key.
+- `src/event-writer.ts`: the event log's writer, which the keeper runs. `src/redact.ts` is
+  what is taken out of a line first, and `src/telemetry.ts` turns what Claude Code reports
+  into events. A new kind of event goes through the `contract-change` skill.
 - `src/lifecycle.ts`: what `up`, `list`, `attach`, `run` and `down` do, over the backend interface
   (`src/backend.ts`), whose Docker implementation is `src/docker-backend.ts`.
   `src/keeper.ts` runs in the keeper's container, `src/rules.ts` reads a base branch's

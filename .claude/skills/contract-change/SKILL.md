@@ -13,8 +13,9 @@ Read the format's **Versions** section (`docs/manifest.md`, `docs/lock.md`,
 `docs/event-log.md`).
 
 - Version 0 of the manifest may change in place until Keelson's first release (plan
-  step 9.2). Version 0 of the event log may change in place until step 1.6 writes the
-  first real log.
+  step 9.2). In version 0 of the event log, the common fields and the types something
+  writes are fixed since step 1.6. `gate`, `approval` and `model_choice` may change in
+  place until the step that first writes them.
 - After that, a change that makes a valid file invalid, or changes what a field means,
   gets a new schema file (`schemas/<name>.v<n>.schema.json`) and a new version number.
   The old file stays, and Keelson keeps reading it or converts it (step 9.3).
@@ -42,6 +43,11 @@ Read the format's **Versions** section (`docs/manifest.md`, `docs/lock.md`,
 
 If the field carries a project fact that core needs, this is also where `CLAUDE.md`
 rule 1 is met: the field exists and is documented before core reads it.
+
+For an event that Keelson starts to write: its text goes through `EventWriter`, which
+redacts it, and nothing else may append to a log. Say in `docs/event-log.md` whose word it
+is: Keelson's, or the instance's. A reason in it is Keelson's own words, never the agent's
+output. Then read the line back from a real instance's log (`instance-trial`).
 
 ## 3. Refuse what a schema validator lets through
 

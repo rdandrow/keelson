@@ -98,7 +98,10 @@ a gap.
 | Threat | Addressed by |
 |---|---|
 | The gate hook crashes, times out or prints bad output, and Claude Code runs the call anyway (its default) | 3.1 the hook blocks on failure and has one code path for every answer, with a case per failure; 3.3 the broker enforces regardless |
-| The agent edits its settings, hooks, policy or event log. Claude Code re-reads settings files during a session, so one edit removes a hook set there | 3.2 the gate is set in managed settings the agent's user can't write, 1.6 log written from outside |
+| The agent edits its settings, hooks, policy or event log. Claude Code re-reads settings files during a session, so one edit removes a hook set there | 3.2 the gate is set in managed settings the agent's user can't write, 1.6 the log is written from outside, on a directory its container has no way to |
+| A program in the instance reports calls that never happened, or runs Claude Code without its reports, so the log misleads | 1.6 a report can only add `tool_call` and `usage` lines, which the format says are the agent's word; 3.1 and 3.3 log each decision themselves. A residual risk until then |
+| A program in the instance makes the keeper hold or work through so much that it stops answering, or uses up the machine's memory | 1.6 limits on a report's size, on what all of them hold together and on how long one may take, no redaction pattern that can run for long, and a memory limit on the keeper's container; one that is ended comes back locked |
+| The event log can't be written, and work goes on unrecorded | 1.6 `up` starts nothing without its first line, and the broker and the CLI refuse new work; 3.7 pauses a session that is already open |
 | The gate fails or is bypassed | Fails closed (3.1), 3.7 refuses to start or pauses without it, 3.9 evals |
 | The keeper (`docs/architecture.md`) stops, and nothing enforces or logs | 3.4 the keeper is the instance's only route out, so nothing is reachable while it's down; 3.7 a supervisor in the instance stops the agent; 1.3 the CLI stops an instance it finds without one |
 | The keeper restarts and comes back without its credentials | 1.3 and 1.5: it is `locked` and the broker refuses until the owner's CLI hands them back |
@@ -195,6 +198,9 @@ Accepted for V1.
 - **Session history isn't redacted.** It is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept
   for its owner only, until they delete it, and a secret the agent read is in it.
+- **A program in the instance can fill the owner's disk through the log.** Nothing limits
+  how many reports it sends: a limit would let it end the log by reaching it. The run and
+  idle limits (1.4, 2.4) bound the time it has.
 - **Event logs are kept until someone deletes them.** A log holds the owner's
   identity, file paths and command lines, and Keelson deletes none on its own in V1
   (`docs/event-log.md`).
@@ -215,8 +221,6 @@ None of these blocks starting Phase 1. Each is answered in the step named.
 
 - How strong the isolation is on Docker compared with a VM, and what that allows
   prompt-free mode to do on each backend (3.6, 8.7).
-- Who registers the GitHub App that owners sign in through. Steps 1.1 to 1.4 are
-  built with a fake sign-in and don't need it; 1.5 does (`docs/credentials.md`).
 - Whether a hook in managed settings survives every way of starting Claude Code, in a
   container as an unprivileged user (3.2). The broker enforces either way.
 - Who can approve a gated action in S3 collab threads.

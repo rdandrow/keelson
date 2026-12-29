@@ -10,6 +10,8 @@ export function memoryStore(objects = new Map<string, Buffer>()): StateStore {
   return {
     place: "/the/store",
     put: async (key, bytes) => void objects.set(check(key), bytes),
+    append: async (key, bytes) => void objects.set(check(key), Buffer.concat([objects.get(key) ?? Buffer.alloc(0), bytes])),
+    mount: async (prefix) => ({ source: `/the/store/${check(prefix)}`, user: "501:20" }),
     get: async (key) => objects.get(check(key)),
     list: async (prefix) => [...objects.keys()].filter((key) => key.startsWith(check(prefix))).sort(),
     async delete(key) {

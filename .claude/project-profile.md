@@ -28,7 +28,7 @@ Docker only.
   - When the version changes: a change that makes a valid file invalid, or changes what a
     field means, gets a new number and a new schema file, and the old file stays. Until
     then version 0 may change in place: the manifest and the lock file until Keelson's
-    first release (plan step 9.2), the event log until step 1.6 writes the first real log.
+    first release (plan step 9.2). In the event log only the types nothing writes yet may.
     Each doc's **Versions** section has the rule
 
 ## Run
@@ -224,8 +224,13 @@ Docker only.
   - A container state nobody put there on purpose: `docker pause` each part, then run
     every command. Finding behind it: PR #14, a paused keeper made the first
     `up --resume` fail and the second work
+  - A time limit that a test checks one input at a time: fill one whole request with
+    the slowest input that passes it, and time the request. Finding behind it: PR #16,
+    each string was redacted within its 100 ms, and a report of a thousand of them kept
+    the keeper from answering for over 30 seconds
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints
-- **Report:** chat only. Posting it as a PR comment headed "Audit report" needs the
-  user's go-ahead
+- **Report:** posted as a PR comment headed "Audit report", once the audit is complete
+  (its fixes made, when the owner asked for them), with no go-ahead of its own. Scan it
+  first (`CLAUDE.md`, **Before opening a PR**, step 7)

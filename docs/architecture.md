@@ -84,8 +84,8 @@ group made for it, and 1.8 adds the part.
 
 ## The state store interface (seam 6)
 
-Everything that must outlive an instance goes through five calls (`src/state-store.ts`;
-`append` joins them in 1.6) on keys of the form
+Everything that must outlive an instance goes through five calls (`src/state-store.ts`),
+and a sixth, `mount`, that connects a keeper (below), on keys of the form
 `<owner id>/<project>/<kind>/<name>`. The kinds are `events`, `memory`, `pending` (memory not
 yet reviewed), `work` and `sessions`. Under every kind but `memory`, a name has the
 form `<instance id>/<rest>`, so each instance's objects sit under a prefix of their
@@ -117,14 +117,20 @@ context, at `up` (**Sessions**).
 
 **How the keeper reaches the store.** A store implementation says how a keeper is
 connected to it, and the CLI puts that in the `spec`. The local directory answers
-with a mount: this instance's own directories under `events`, `pending`, `work` and
-`sessions`, and the owner's reviewed `memory` for the project, read-only. Memory the
-instance writes goes to `pending` (4.2). A test in 1.6 shows a keeper can't read
-another instance's directories. Nothing is mounted into the
-agent's container. A remote store answers with a URL and a short-lived credential
+with a mount: a directory of this instance's own, and nothing beside it. Each step mounts
+what its part of the keeper needs. 1.6 mounts the instance's `events`; 1.8 decides about
+`work`, and 4.1 and 4.2 about `pending` and the owner's reviewed `memory`, read-only.
+`sessions` is never mounted: the CLI writes it, and it holds everything the agent read.
+Memory the instance writes goes to `pending` (4.2). Nothing is mounted into the
+agent's container. The keeper runs as the owner's own user ID, so that it can write in a
+directory only that account can open; for an owner who is root the directory is given to
+the image's ordinary user instead. **Tested** (1.6): the keeper writes there on Docker
+Desktop, and CI repeats it on Linux; it finds no other instance's log, and the agent's
+container finds none. **Unverified:** Docker without root, or with user namespaces, where
+an ID in a container isn't the same one outside; `up` refuses there if the log can't be
+written. A remote store answers with a URL and a short-lived credential
 limited to the same paths (7.2). Plan §3's rule against host mounts for state is
-reworded to allow exactly this one, since the local store can't work without it. **Unverified:** the mount works on Docker Desktop as it
-does on Linux; 1.6 tests it with the first log line.
+reworded to allow exactly this one, since the local store can't work without it.
 
 ## Identity (D14)
 
@@ -238,6 +244,17 @@ between CLI commands, and there is **one per instance**.
 writer (1.6), the idle timer (2.4), approval
 timeouts (3.5), memory checkpoints (4.2), and the spending limit (3.7).
 
+**The event log** (1.6, `src/event-writer.ts`). Claude Code reports each tool call and
+model request to the keeper on a port of its own (OpenTelemetry's log export, set in the
+image's managed settings), and the CLI hands over what it did through `exec`. The writer
+numbers each line, redacts it and appends it. It reads the log's end before each write,
+since the CLI writes the lines about an instance whose keeper isn't running. A report can
+only add lines of two types, `tool_call` and `usage`, so nothing in the instance can write
+a `lifecycle` or `gate` line. What unfinished reports make the keeper hold is limited, and
+its container has a memory limit of its own, 512 MB. Before anything new starts the CLI
+asks for the keeper's status, for which it tries whether another line would fit. When the log can't be written the broker refuses, and the
+status the CLI reads says so.
+
 **Why a container per instance, and not one process per host:**
 
 - It is the same on a laptop and on a cloud host, which a background process on the
@@ -316,7 +333,8 @@ front of it.
 3. The CLI sends the keeper its credentials over `exec`'s input stream. They are
    never in an environment variable, a label, an image or a file: `docker inspect`
    shows the first three to anyone with access to Docker.
-4. The keeper reports unlocked, and the services and the agent's container start. `up`
+4. The keeper reports unlocked and logs that the instance was made. Then the services and
+   the agent's container start. `up`
    then creates the work branch, `keelson/<instance>`, in the agent's container.
 
 A failure or an interrupt at any point removes the group and the instance's own image.
@@ -343,8 +361,8 @@ ones the manifest gives, which is what a manifest edited after the build looks l
 ### After a crash, a restart or a sleep
 
 The keeper keeps the credentials in memory only, so every restart of it ends in the
-`locked` state: the instance is intact, the broker refuses every request, and the
-refusals are logged (kept on the keeper's volume until it can reach a remote store
+`locked` state: the instance is intact, the broker refuses every request, and 3.3 logs
+the refusals (with a remote store, kept on the keeper's volume until it can reach it
 again). The next CLI command the owner runs (`attach`, `run`, `list`,
 `approvals`) hands the credentials back. Nothing else needs recovering, because the
 keeper's other state is in the store or on its volume:
@@ -435,7 +453,8 @@ The plan's steps now say these.
   `unguarded` instance.
 - **1.5 Broker.** It runs in the keeper. Credentials arrive over `exec`'s input.
   A relay in the agent's container carries `gh`'s socket to it.
-- **1.6 Event log writer.** It runs in the keeper and reaches the store as above.
+- **1.6 Event log writer.** It runs in the keeper and reaches the store as above, with
+  its own directory only.
 - **2.1 Test environment**, **2.2 Preview URL.** Services are parts of the group on
   a second internal network, with no route out. The preview URL comes in through
   the keeper.
@@ -463,7 +482,6 @@ The plan's steps now say these.
 | The backend can start a Compose file's services on a second internal network as parts of the group | 2.1 |
 | The heartbeat isn't tripped by a laptop waking | 3.7 |
 | What Docker Desktop does to running containers across a long sleep on battery, where macOS goes into standby (a short one on mains power froze and thawed both: 1.3) | 3.7, with the heartbeat's test |
-| The local store's directory mounts into the keeper on Docker Desktop | 1.6 |
 | Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
 | Each internal network's gateway address reaches no host service, from the agent's container and from a service, on Linux and on Docker Desktop | 3.4 |

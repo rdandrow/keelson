@@ -51,6 +51,10 @@ check trusts, and a wrong one accepts another signer. Say so in the PR.
   `hasCompletedOnboarding` field, where conversations are kept and what they are named,
   and that Claude Code's process is `/usr/local/bin/claude`. A failure here is a behavior change: find it in the release notes before
   touching the test.
+- **What the event log rests on:** the fields of the OpenTelemetry reports, how a long
+  input is cut, and which `OTEL_` variables a shell can still change
+  (`docs/runtime-claude-code.md`, section 4). List the `OTEL_` names in the new binary and
+  try each that is new.
 - **Each answer the page labels "Tested"**, by the method in its **How the trials
   were run** and in `design-step` sections 3 to 3b. Re-run every one for a change of
   minor version; for a patch, at least those the release notes touch, and say which

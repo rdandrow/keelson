@@ -6,8 +6,10 @@ import type { Backend, Group, Part, PartState, Spec } from "./backend.ts";
 import { fakeIdentity, FAKE_OWNER, NO_CREDENTIALS } from "./fake-identity.test-helper.ts";
 import type { Identity } from "./identity.ts";
 import { managedSettings, setupScript, TOOLBOX } from "./image.ts";
+import { parseEventLine } from "./event-log.ts";
+import { EventWriter } from "./event-writer.ts";
 import { Keeper } from "./keeper.ts";
-import { attach, down, list, resume, run, up, type Context } from "./lifecycle.ts";
+import { attach, down, eventsPrefix, list, resume, run, up, type Context } from "./lifecycle.ts";
 import type { Lock } from "./lock.ts";
 import { validateManifest } from "./manifest.ts";
 import type { Rules } from "./rules.ts";
@@ -71,7 +73,12 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       note(`start ${part}`);
       group(id).parts[part] = "running";
       // Whatever a keeper held is gone when its process starts again.
-      if (part === "keeper") keepers.set(id, new Keeper());
+      if (part === "keeper") {
+        const { labels } = group(id);
+        const key = `${eventsPrefix(labels)}log.jsonl`;
+        const end = { tail: async () => objects.get(key) ?? Buffer.alloc(0), append: async (bytes: Buffer) => void (await memoryStore(objects).append(key, bytes)) };
+        keepers.set(id, new Keeper(new EventWriter(labels, end)));
+      }
     },
     async stop(id, part) {
       note(`stop ${part}`);
@@ -90,6 +97,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       if (part === "keeper") {
         const keeper = keepers.get(id) as Keeper;
         if (command.at(-1) === "unlock") keeper.unlock(input ?? "");
+        if (command.at(-1) === "log") await keeper.log.write([JSON.parse(input ?? "")]);
         return ok({ stdout: JSON.stringify(keeper.status()) });
       }
       return ok({ stdout: command.includes("rev-list") ? "0\n" : call === "agent: keelson-context" ? CONTEXT : "" });
@@ -133,7 +141,17 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
     ...(more.signal === undefined ? {} : { signal: more.signal }),
   };
   const set = (id: string, part: Part, state: PartState) => void (group(id).parts[part] = state);
-  return { ctx, objects, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
+  // An instance's log, one line for each event: what happened, how it went and why.
+  const logOf = (id: string) => {
+    const [key] = [...objects.keys()].filter((k) => k.endsWith(`/events/${id}/log.jsonl`));
+    return String(objects.get(key ?? "") ?? "").split("\n").filter(Boolean).map((line, i) => {
+      const r = parseEventLine(line);
+      assert.ok(r.ok && r.event.seq === i && r.event.instance === id && r.event.owner === FAKE_OWNER.login, line);
+      const { event: e } = r;
+      return [e.type === "lifecycle" ? e.action : e.type === "outcome" ? e.kind : e.type, "status" in e ? e.status : "", e.reason ?? ""].filter(Boolean).join(" ");
+    });
+  };
+  return { ctx, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
 }
 
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
@@ -143,7 +161,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
   const labels = await up(RULES, {}, w.ctx);
   assert.match(labels.instance, /^sample-[0-9a-f]{8}$/);
   assert.deepEqual(w.calls, [
-    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "start agent",
+    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "keeper: log", "start agent", "keeper: log",
     `agent: switch --quiet --create keelson/${labels.instance}`, "agent: keelson-settings", "agent: keelson-prepare", "agent: keelson-context",
   ]);
   assert.deepEqual(w.specs, [
@@ -156,6 +174,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
       keeper: `keelson-keeper:linux-arm64-${hex("e", 12)}@sha256:${hex("e")}`,
       cpu: 1.5,
       memory: "512m",
+      mount: { source: `/the/store/1/sample/events/${labels.instance}/`, target: "/var/lib/keelson/events", user: "501:20" },
     },
   ]);
   assert.deepEqual([...w.kept.keys()], [labels.instance]);
@@ -178,7 +197,7 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
   // Each call a whole `up` makes, failed in turn.
   const whole = world();
   await up(RULES, {}, whole.ctx);
-  assert.equal(whole.calls.length, 10);
+  assert.equal(whole.calls.length, 12);
   for (const [i, call] of whole.calls.entries()) {
     let n = 0;
     const w = world({
@@ -364,7 +383,7 @@ test("resume starts the keeper, unlocks it, then the agent's container", async (
     w.set(w.id, "keeper", keeper);
     w.calls.length = 0;
     await resume(w.id, w.ctx);
-    assert.deepEqual(w.calls, ["start keeper", "keeper: status", "keeper: unlock", "keeper: status", "start agent"]);
+    assert.deepEqual(w.calls, ["start keeper", "keeper: status", "keeper: unlock", "keeper: status", "start agent", "keeper: log"]);
   }
   // Found unguarded: stopped first, then started with a keeper.
   w.set(w.id, "keeper", "stopped");
@@ -515,7 +534,7 @@ test("up measures the starting context, keeps it for list, and warns when it is 
   const w = world();
   const { instance: id } = await up(RULES, {}, w.ctx);
   assert.deepEqual((await list(w.ctx)).map((i) => i.context), [13100]);
-  assert.deepEqual([...w.objects.keys()], [`${saved(id)}context.json`]);
+  assert.deepEqual([...w.objects.keys()].filter((k) => !k.includes("/events/")), [`${saved(id)}context.json`]);
   assert.ok(!w.logs.some((l) => l.includes("context_budget_tokens")));
   for (const [budget, over] of [[13100, false], [13099, true]] as const) {
     const b = world();
@@ -583,7 +602,8 @@ test("an interrupted run is ended in the instance, and what it said is saved", a
     return exec(id, part, command, input);
   };
   await assert.rejects(run(w.id, "x", { resume: false }, w.ctx), failure(/^interrupted$/));
-  assert.deepEqual(w.calls.slice(-2), ["agent: keelson-end", "agent: keelson-save 268435456"]);
+  assert.deepEqual(w.calls.slice(-3), ["agent: keelson-end", "keeper: log", "agent: keelson-save 268435456"]);
+  assert.equal(w.logOf(w.id).at(-1), "run_finished failed its owner interrupted it");
 });
 
 test("a run that was interrupted before it began starts nothing in the instance", async () => {
@@ -711,4 +731,141 @@ test("down removes nothing when the conversations can't be saved", async () => {
   assert.equal(w.groups.size, 1);
   await down(w.id, { discard: true }, w.ctx);
   assert.equal(w.groups.size, 0);
+});
+
+test("an instance's log says when it was made, started, stopped, resumed and removed, and outlives it", async () => {
+  const w = await running();
+  const first = String(w.objects.get(`1/sample/events/${w.id}/log.jsonl`)).split("\n")[0] as string;
+  const { v, seq, ts, ...create } = JSON.parse(first) as Record<string, unknown>;
+  assert.deepEqual(create, { instance: w.id, owner: FAKE_OWNER.login, type: "lifecycle", action: "create", status: "ok", project: "sample", backend: "docker", image: `sha256:${hex("d")}`, keelson: "0.1.0" });
+  // No keeper runs, so the command writes the stop itself.
+  w.set(w.id, "keeper", "stopped");
+  await list(w.ctx);
+  await list(w.ctx);
+  await resume(w.id, w.ctx);
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual(w.logOf(w.id), ["create ok", "start ok", "stop ok its keeper wasn't running", "resume ok", "destroy ok"]);
+});
+
+test("an up or a resume that fails, and a removal that does, say so in the log with the reason", async () => {
+  const w = world({ answer: (call) => { if (call === "start agent") throw new Failure("no room"); } });
+  await assert.rejects(up(RULES, {}, w.ctx), failure(/no room/));
+  const [key] = [...w.objects.keys()];
+  assert.deepEqual(w.logOf((key as string).split("/")[3] as string), ["create ok", "destroy ok up didn't finish: no room"]);
+
+  // The keeper may be left, and is the one to write then.
+  for (const [keeper, by] of [["running", 1], ["missing", 0]] as const) {
+    const left = await running({ answer: (call) => { if (call === "destroy") throw new Failure("in use"); } });
+    const { destroy } = left.ctx.backend;
+    left.ctx.backend.destroy = async (id) => {
+      left.set(id, "keeper", keeper);
+      return destroy(id);
+    };
+    await assert.rejects(down(left.id, { discard: true }, left.ctx), failure(/^in use$/));
+    assert.equal(left.logOf(left.id).at(-1), "destroy failed in use");
+    assert.equal(left.calls.filter((c) => c === "keeper: log").length, by);
+  }
+
+  let broken = false;
+  const r = await running({ answer: (call) => { if (broken && call === "start agent") throw new Failure("no room"); } });
+  r.set(r.id, "agent", "stopped");
+  broken = true;
+  await assert.rejects(resume(r.id, r.ctx), failure(/no room/));
+  assert.equal(r.logOf(r.id).at(-1), "resume failed no room");
+});
+
+test("a run's end is logged with its session, and one that never began isn't", async () => {
+  const cases = [
+    [{ stdout: result({ session_id: "s1", result: "the agent's own words" }) }, "run_finished ok"],
+    [{ stdout: result({ session_id: "s1", subtype: "error_max_turns", is_error: true }), code: 1 }, "run_finished stopped_at_limit limits.run.max_turns"],
+    [{ stdout: result({ session_id: "s1", is_error: true }), code: 1 }, "run_finished failed"],
+    [{ code: 143 }, "run_finished failed it was ended before it finished"],
+    [{ code: 1, stderr: "the agent's own words" }, "run_finished failed Claude Code didn't report a result"],
+    [{ code: 75 }, "start ok"],
+    [{ code: 76 }, "start ok"],
+  ] as const;
+  for (const [reply, line] of cases) {
+    const w = await running({ answer: (call) => (call.startsWith("agent: keelson-run") ? reply : undefined) });
+    await run(w.id, "x", { resume: false }, w.ctx);
+    assert.equal(w.logOf(w.id).at(-1), line);
+    const text = String(w.objects.get(`1/sample/events/${w.id}/log.jsonl`));
+    assert.ok(!text.includes("own words"));
+    assert.equal(text.includes('"session":"s1"'), "stdout" in reply);
+  }
+});
+
+test("nothing new runs in an instance whose log can't be written, and it can still be removed", async () => {
+  // An up whose keeper can't write never starts the agent's container.
+  const never = world({ answer: (call) => (call === "keeper: status" ? { stdout: '{"locked":[],"unlogged":"no space"}' } : undefined) });
+  await assert.rejects(up(RULES, {}, never.ctx), failure(/the event log of sample-\S+ can't be written, so nothing new runs in it: no space/));
+  assert.ok(!never.calls.includes("start agent"));
+  const refused = world({ answer: (call) => (call === "keeper: log" ? { code: 1, stdout: '{"error":"no space"}' } : undefined) });
+  await assert.rejects(up(RULES, {}, refused.ctx), failure(/can't write to the event log of/));
+  assert.ok(!refused.calls.includes("start agent"));
+
+  let full = false;
+  const w = await running({ answer: (call) => (full && call === "keeper: status" ? { stdout: '{"locked":[],"unlogged":"no space"}' } : undefined) });
+  full = true;
+  assert.deepEqual((await list(w.ctx)).map((i) => [i.status, i.unlogged]), [["running", "no space"]]);
+  assert.match(w.logs.at(-1) ?? "", /can't be written, so nothing new runs in it: no space/);
+  for (const use of [() => attach(w.id, CLAUDE, w.ctx), () => run(w.id, "x", { resume: false }, w.ctx)]) await assert.rejects(use(), failure(/can't be written/));
+  // Losing the line about a removal is said, and doesn't stop it.
+  w.ctx.store.append = async () => Promise.reject(new Failure("no space"));
+  await down(w.id, { discard: false }, w.ctx);
+  assert.equal(w.groups.size, 0);
+  assert.match(w.logs.at(-1) ?? "", /can't write to the event log of sample-\S+: no space/);
+});
+
+test("a run's end is logged when its keeper stopped or crashed meanwhile", async () => {
+  // Stopped: the command writes it. Crashed: the keeper does, once it is back.
+  const docker = { code: 1, stderr: "Error response from daemon: Container 1a2b is restarting, wait until the container is running" };
+  for (const [state, byKeeper, refusal] of [["stopped", 0, docker], ["restarting", 2, docker], ["restarting", 2, { code: 3, stderr: "connect ECONNREFUSED" }], ["restarting", 2, { code: 126, stderr: "OCI runtime exec failed: exec failed: cannot exec in a stopped container" }]] as const) {
+    let refuse = false;
+    const w = await running({
+      answer: (call) => {
+        if (call.startsWith("agent: keelson-run")) {
+          w.set(w.id, "keeper", state);
+          refuse = state === "restarting";
+          return { stdout: result({ session_id: "s1" }) };
+        }
+        if (call === "keeper: log" && refuse) {
+          refuse = false;
+          return refusal;
+        }
+        return undefined;
+      },
+    });
+    const before = w.calls.filter((c) => c === "keeper: log").length;
+    await run(w.id, "x", { resume: false }, w.ctx);
+    assert.equal(w.logOf(w.id).at(-1), "run_finished ok", state);
+    assert.equal(w.calls.filter((c) => c === "keeper: log").length - before, byKeeper);
+  }
+  // After any other failure the keeper may have it, so it isn't sent again.
+  let ran = false;
+  const w = await running({
+    answer: (call) => {
+      if (call.startsWith("agent: keelson-run")) ran = true;
+      return ran && call === "keeper: log" ? { code: 1, stderr: "the keeper didn't answer" } : undefined;
+    },
+  });
+  w.calls.length = 0;
+  await run(w.id, "x", { resume: false }, w.ctx);
+  assert.equal(w.calls.filter((c) => c === "keeper: log").length, 1);
+  assert.ok(w.logs.some((line) => /can't write to the event log of/.test(line)));
+});
+
+test("an instance from before there was an event log says how to get its files out", async () => {
+  let old = false;
+  const w = await running({ answer: (call) => (old && call === "keeper: log" ? { code: 2, stderr: "unknown command: log" } : undefined) });
+  w.set(w.id, "agent", "stopped");
+  old = true;
+  await assert.rejects(resume(w.id, w.ctx), failure(/kept no event log.*docker cp keelson-sample-\S+-agent:\/workspace/));
+});
+
+test("events a stopped keeper lost are said to be missing in the line about its instance's end", async () => {
+  const w = await running();
+  w.objects.set(`1/sample/events/${w.id}/log.jsonl.missing`, Buffer.from("1"));
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual(w.logOf(w.id).slice(-2), ["log_error the log couldn't be written, and its writer was restarted before it could say what is missing", "destroy ok"]);
+  assert.ok(!w.objects.has(`1/sample/events/${w.id}/log.jsonl.missing`));
 });
