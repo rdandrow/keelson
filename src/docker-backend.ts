@@ -2,7 +2,7 @@
 // the same labels, and the labels are the only record of it: there is no file of
 // Keelson's own to go stale.
 import { tmpdir } from "node:os";
-import { PARTS, type Backend, type Group, type Labels, type Part, type PartState, type Spec } from "./backend.ts";
+import { COPIES, PARTS, type AnyPart, type Backend, type Group, type Labels, type Part, type PartState, type Spec } from "./backend.ts";
 import { parsePlatform } from "./build.ts";
 import { KEEPER_HOST } from "./keeper.ts";
 import { escapeText } from "./schema.ts";
@@ -30,7 +30,7 @@ export function labelArgs(labels: Labels): string[] {
 
 const KEEPER_MEMORY = "512m";
 
-const container = (id: string, part: Part) => `keelson-${id}-${part}`;
+const container = (id: string, part: AnyPart) => `keelson-${id}-${part}`;
 
 // The agent and the keeper share "agent", the agent and the test environment's
 // services share "services", and only the keeper is on "outside". The first two are
@@ -124,6 +124,11 @@ export function dockerBackend(tools: Tools): Backend {
     await docker("connect the agent's container", ["network", "connect", network(id, "services"), container(id, "agent")]);
   };
 
+  const closeCopy = async (id: string) => {
+    const r = await run("docker", ["container", "rm", "--force", container(id, "copy")]);
+    if (r.code !== 0 && !GONE.test(r.stderr)) throw new Failure(`can't remove the copy of the instance's files: ${escapeText(firstLine(r.stderr))}`);
+  };
+
   return {
     async platform() {
       const out = await docker("reach Docker", ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]);
@@ -154,6 +159,33 @@ export function dockerBackend(tools: Tools): Backend {
       const r = await run("docker", ["container", "exec", ...flags, container(id, part), ...command], { interactive: true });
       return r.code;
     },
+    async openCopy(id) {
+      await closeCopy(id);
+      const agent = container(id, "agent");
+      const [image, memory, ...labels] = (
+        await docker("read the agent's container", ["container", "inspect", "--format", `{{.Image}}\n{{.HostConfig.Memory}}{{range $k, $v := .Config.Labels}}\n{{$k}}={{$v}}{{end}}`, agent])
+      ).split("\n") as [string, string, ...string[]];
+      await docker("make a container for the copy", [
+        "container", "create", "--pull", "never", "--init", "--name", container(id, "copy"),
+        // The group's, so that whatever removes the group removes this one too.
+        ...labels.filter((label) => label.startsWith("keelson.") && !label.startsWith(`${PART_LABEL}=`)).flatMap((label) => ["--label", label]),
+        "--label", `${PART_LABEL}=copy`,
+        // The files keep their owners, and root reads another's only with this right.
+        "--network", "none", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges",
+        "--memory", memory, "--memory-swap", memory, "--workdir", COPIES,
+        "--entrypoint", "sleep", image, "infinity",
+      ]);
+      await docker("start the container for the copy", ["container", "start", container(id, "copy")]);
+    },
+    async copy(id, path) {
+      // From one container to the other, never into a file of this machine's.
+      const from = { command: "docker", args: ["container", "cp", `${container(id, "agent")}:${path}`, "-"] };
+      const r = await run("docker", ["container", "cp", "-", `${container(id, "copy")}:${COPIES}`], { from });
+      if (r.code === 0) return true;
+      if (/^Error response from daemon: Could not find the file /.test(r.stderr)) return false;
+      throw new Failure(`can't copy ${escapeText(path)} out of the instance: ${escapeText(firstLine(r.stderr))}`);
+    },
+    closeCopy,
     async list() {
       const groups = new Map<string, Group>();
       for (const { kind, ls } of KINDS) {

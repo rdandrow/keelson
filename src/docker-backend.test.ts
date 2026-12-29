@@ -129,3 +129,21 @@ test("the platform is Docker's, and one there are no images for is refused", asy
   await assert.rejects(docker(() => ({ stdout: "windows/amd64\n" })).backend.platform(), failure(/runs windows\/amd64/));
   await assert.rejects(docker(() => ({ code: 1, stderr: "no daemon" })).backend.platform(), failure(/can't reach Docker: no daemon/));
 });
+
+test("the copy part is made from the agent's image with the group's labels, and has no network and few rights", async () => {
+  const d = docker(([, verb]) => (verb === "inspect" ? { stdout: "sha256:1\n536870912\nkeelson.instance=sample-1\nkeelson.part=agent\nkeelson.project=a b\nother=x\n" } : verb === "rm" ? { code: 1, stderr: "Error response from daemon: No such container: keelson-sample-1-copy\n" } : undefined));
+  await d.backend.openCopy("sample-1");
+  assert.deepEqual(d.lines().slice(2), [
+    "container create --pull never --init --name keelson-sample-1-copy --label keelson.instance=sample-1 --label keelson.project=a b --label keelson.part=copy --network none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges --memory 536870912 --memory-swap 536870912 --workdir /keelson-copy --entrypoint sleep sha256:1 infinity",
+    "container start keelson-sample-1-copy",
+  ]);
+  await assert.rejects(docker(() => ({ code: 1, stderr: "in use" })).backend.closeCopy("sample-1"), failure(/can't remove the copy of the instance's files: in use/));
+});
+
+test("a copy goes from container to container, and only a file that isn't there is told apart from a failure", async () => {
+  const d = docker();
+  assert.equal(await d.backend.copy("sample-1", "/workspace"), true);
+  assert.deepEqual([d.lines(), d.calls[0]?.options.from], [["container cp - keelson-sample-1-copy:/keelson-copy"], { command: "docker", args: ["container", "cp", "keelson-sample-1-agent:/workspace", "-"] }]);
+  assert.equal(await docker(() => ({ code: 1, stderr: "Error response from daemon: Could not find the file /x in container keelson-sample-1-agent" })).backend.copy("sample-1", "/x"), false);
+  await assert.rejects(docker(() => ({ code: 1, stderr: "no space left" })).backend.copy("sample-1", "/x"), failure(/can't copy \/x out of the instance: no space left/));
+});

@@ -22,7 +22,7 @@ export interface Rules {
 }
 
 // A repository's address with what doesn't change where it leads taken off.
-function sameRepo(a: string, b: string): boolean {
+export function sameRepo(a: string, b: string): boolean {
   const plain = (url: string) => url.replace(/\/+$/, "").replace(/\.git$/, "").toLowerCase();
   return plain(a) === plain(b);
 }

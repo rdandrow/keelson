@@ -2,7 +2,7 @@
 // tests after that: a fixed owner, and no GitHub token or model key. Tests and
 // scripts/dev-keelson.ts use it. The keelson command never does, and has no setting
 // for it.
-import type { Identity, SignIn } from "./identity.ts";
+import type { Identity, LastOwner, Owner, SignIn } from "./identity.ts";
 import type { Credentials } from "./keeper.ts";
 
 export const FAKE_OWNER = { login: "dev-owner", id: 1 };
@@ -19,4 +19,8 @@ export function fakeIdentity(more: Partial<Identity> = {}): Identity {
     async forget() {},
     ...more,
   };
+}
+
+export function memoryLastOwner(owner?: Owner): LastOwner {
+  return { read: () => owner, write: (o) => void (owner = o) };
 }

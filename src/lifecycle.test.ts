@@ -3,17 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Backend, Group, Part, PartState, Spec } from "./backend.ts";
-import { fakeIdentity, FAKE_OWNER, NO_CREDENTIALS } from "./fake-identity.test-helper.ts";
+import { memoryLastOwner, fakeIdentity, FAKE_OWNER, NO_CREDENTIALS } from "./fake-identity.test-helper.ts";
 import type { Identity } from "./identity.ts";
 import { managedSettings, setupScript, TOOLBOX } from "./image.ts";
 import { parseEventLine } from "./event-log.ts";
 import { EventWriter } from "./event-writer.ts";
 import { Keeper } from "./keeper.ts";
-import { attach, down, eventsPrefix, list, resume, run, up, type Context } from "./lifecycle.ts";
+import { attach, down, eventsPrefix, list, listSaved, resume, run, savedInstance, up, type Context } from "./lifecycle.ts";
 import type { Lock } from "./lock.ts";
 import { validateManifest } from "./manifest.ts";
 import type { Rules } from "./rules.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
+import { workPrefix, type SavedWork } from "./saved-work.ts";
 import { sessionPrefix } from "./session.ts";
 import { Failure, type ExecResult, type Tools } from "./tools.ts";
 
@@ -41,6 +42,12 @@ const RULES: Rules = { manifest, lock, commit: COMMIT };
 
 const result = (more: object) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", permission_denials: [], ...more });
 const CONTEXT = result({ result: "## Context Usage\n\n**Model:** m  \n**Tokens:** 13.1k / 1m (1%)\n" });
+
+// What save-work.sh prints of an instance nothing was done in, and of one with work.
+const FILES = hex("f", 40);
+const CLEAN = `files ${FILES}\nindex ${FILES}\nhead refs/heads/main\ncommits 0\nignored 0\nbundle ${Buffer.from("a bundle").toString("base64")}\n`;
+const WORKED = CLEAN.replace("commits 0", `ref ${hex("2", 40)} refs/heads/side\ncommits 2\nchanged`);
+const SAVE = `copy: keelson-save-work ${COMMIT} 268435456 /keelson-copy/workspace`;
 
 // A backend in memory, with a real Keeper answering in each group. `answer` can
 // replace what a command in a part gives, or throw to fail a call.
@@ -100,7 +107,16 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
         if (command.at(-1) === "log") await keeper.log.write([JSON.parse(input ?? "")]);
         return ok({ stdout: JSON.stringify(keeper.status()) });
       }
-      return ok({ stdout: command.includes("rev-list") ? "0\n" : call === "agent: keelson-context" ? CONTEXT : "" });
+      return ok({ stdout: { [SAVE]: CLEAN, "copy: keelson-where": "/root/.claude/projects/-workspace\n", "agent: keelson-context": CONTEXT }[call] ?? "" });
+    },
+    async openCopy() {
+      note("open copy");
+    },
+    async copy(_id, path) {
+      return note(`copy ${path}`)?.code !== 1;
+    },
+    async closeCopy() {
+      note("close copy");
     },
     async attach(_id, part, command) {
       note(`attach ${part}: ${command[0] === TOOLBOX ? command.slice(4).join(" ") : command[0]}`);
@@ -123,6 +139,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   const ctx: Context = {
     backend,
     store: memoryStore(objects),
+    lastOwner: memoryLastOwner(),
     tools,
     identity: fakeIdentity({
       async keep(id, signIn) {
@@ -282,7 +299,6 @@ test("an agent's container without a running keeper is stopped by every command 
   }
   for (const command of [
     (id: string, ctx: Context) => attach(id, CLAUDE, ctx),
-    (id: string, ctx: Context) => down(id, { discard: false }, ctx),
     (_id: string, ctx: Context) => assert.rejects(attach("another", CLAUDE, ctx)).then(() => Promise.reject(new Failure("done"))),
   ]) {
     const w = await running();
@@ -415,40 +431,140 @@ test("resume refuses an instance that was never finished or lost its keeper", as
   assert.ok(!w.calls.some((c) => c.startsWith("start")));
 });
 
-test("down removes an instance with nothing unsaved, and forgets its sign-in", async () => {
+const SAVING = ["agent: keelson-end", "stop agent", "open copy", "copy: keelson-where", "copy /root/.claude/projects/-workspace", "copy: keelson-save 268435456 /keelson-copy/-workspace", "copy /workspace", SAVE];
+
+test("down stops an instance, reads a copy of its files, and removes it when nothing was done in it", async () => {
   const w = await running();
-  await down(w.id, { discard: false }, w.ctx);
+  assert.equal(await down(w.id, { discard: false }, w.ctx), undefined);
   assert.deepEqual([w.groups.size, w.kept.size], [0, 0]);
-  // Checked again once no session can write.
-  const checked = ["agent: status --porcelain", `agent: rev-list --count HEAD --all --not ${COMMIT}`];
-  assert.deepEqual(w.calls, ["keeper: status", ...checked, "agent: keelson-end", ...checked, "agent: keelson-save 268435456", "destroy"]);
+  assert.deepEqual(w.calls, ["keeper: status", ...SAVING, "close copy", "destroy"]);
+  assert.deepEqual([...w.objects.keys()].filter((key) => key.includes("/work/")), []);
 });
 
-test("down refuses unsaved work, and work it can't check, until told to discard it", async () => {
-  const cases: [string, RegExp, Partial<ExecResult>][] = [
-    ["agent: status", /has uncommitted changes\. /, { stdout: " M file\n" }],
-    ["agent: status", /can't be checked/, { code: 128 }],
-    ["agent: rev-list", /has commits nothing else has\. /, { stdout: "2\n" }],
-    ["agent: rev-list", /has commits nothing else has\. /, { stdout: "" }],
-    ["agent: rev-list", /can't be checked/, { code: 128 }],
-  ];
-  for (const [at, why, reply] of cases) {
-    const w = await running({ answer: (call) => (call.startsWith(at) ? reply : undefined) });
+test("down saves the work before it removes anything, whatever state the instance is in", async () => {
+  for (const [agent, keeper] of [["running", "running"], ["stopped", "running"], ["stopped", "stopped"], ["stopped", "missing"], ["paused", "running"], ["running", "stopped"]] as const) {
+    let kept: string[] = [];
+    const w = await running({ answer: (call) => (call === SAVE ? { stdout: WORKED } : void (call === "destroy" && (kept = [...w.objects.keys()].filter((key) => key.includes("/work/"))))) });
+    w.set(w.id, "agent", agent);
+    w.set(w.id, "keeper", keeper);
+    const { labels } = structuredClone(w.groups.get(w.id) as Group);
+    const saved = await down(w.id, { discard: false }, w.ctx);
+    const what = `${agent} ${keeper}`;
+    assert.deepEqual(saved, {
+      v: 0, labels, branch: `keelson/${w.id}`, saved: "2026-01-02T03:04:05.000Z", changed: true, commits: 2, stashes: 0, lost: 0,
+      lines: [`files ${FILES}`, `index ${FILES}`, "head refs/heads/main", `ref ${hex("2", 40)} refs/heads/side`],
+    }, what);
+    assert.deepEqual(kept, [`${workPrefix(labels)}work.bundle`, `${workPrefix(labels)}work.json`], what);
+    assert.equal(String(w.objects.get(`${workPrefix(labels)}work.bundle`)), "a bundle");
+    assert.deepEqual(await listSaved(w.ctx), [saved], what);
+    // A session can only be ended where one can run.
+    assert.equal(w.calls.includes("agent: keelson-end"), agent === "running" && keeper === "running", what);
+    assert.deepEqual(w.logOf(w.id).slice(-2), ["save_work ok", "destroy ok"], what);
+  }
+});
+
+test("an instance whose work can't be saved isn't removed, until it is discarded", async () => {
+  for (const [at, why, reply] of [
+    [SAVE, /: there is no Git repository in its checkout\. It is stopped: keelson up --resume/, { code: 1, stderr: "warning: x\nkeelson: there is no Git repository in its checkout\n" }],
+    [SAVE, /: Git ended with code 9/, { code: 9 }],
+    [SAVE, /is over 256 MB/, { code: 77 }],
+    [SAVE, /couldn't be read whole/, { stdout: "" }],
+    ["copy /workspace", /it has no \/workspace/, { code: 1 }],
+    ["copy: keelson-where", /can't tell where/, { code: 1 }],
+    ["copy: keelson-save 268435456 /keelson-copy/-workspace", /can't read the conversations .*gone wrong/, { code: 1, stderr: "gone wrong" }],
+  ] as [string, RegExp, Partial<ExecResult>][]) {
+    const w = await running({ answer: (call) => (call === at ? reply : undefined) });
     await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(why));
-    assert.deepEqual([w.groups.size, w.kept.size], [1, 1]);
+    assert.deepEqual([w.groups.size, w.kept.size, w.calls.at(-2)], [1, 1, "close copy"], String(why));
+    assert.match(w.logOf(w.id).at(-1) as string, /^save_work failed ./);
     await down(w.id, { discard: true }, w.ctx);
     assert.equal(w.groups.size, 0);
   }
-  const w = await running();
-  w.set(w.id, "agent", "stopped");
-  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/is stopped, so it can't be checked/));
-  // One that never ran has no work in it.
-  w.set(w.id, "agent", "created");
+  const full = await running();
+  full.ctx.store.put = async () => Promise.reject(new Failure("the disk is full"));
+  await assert.rejects(down(full.id, { discard: false }, full.ctx), Failure).then(() => assert.fail("nothing to keep"), () => {});
+});
+
+test("an instance whose container never ran, or is gone, is removed with nothing to save", async () => {
+  for (const agent of ["created", "missing"] as const) {
+    const w = await running();
+    w.set(w.id, "agent", agent);
+    await down(w.id, { discard: false }, w.ctx);
+    assert.deepEqual([w.groups.size, w.calls], [0, ["destroy"]]);
+    assert.equal(w.logs.some((line) => /is gone, so there is nothing to save/.test(line)), agent === "missing");
+  }
+});
+
+test("conversations alone are saved work, and files Git ignores are named before anything is removed", async () => {
+  const w = await running({ answer: (call) => (call === SAVE ? { stdout: CLEAN.replace("ignored 0", `ignored 12\nunfinished\nunfinished\n${Array.from({ length: 12 }, (_, i) => `left f${i}\n`).join("")}`.trimEnd()) } : call === "destroy" ? void (told = [...w.logs]) : undefined) });
+  let told: string[] = [];
+  await w.ctx.store.put(`${sessionPrefix((w.groups.get(w.id) as Group).labels)}history/a.json`, Buffer.from("{}"));
+  assert.equal((await down(w.id, { discard: false }, w.ctx))?.changed, false);
+  assert.match(told.join("\n"), /not saved, because Git ignores it: f0, f1, .*f9 and 2 more\na merge or a rebase was going on/);
+});
+
+// Work saved from an instance that is gone.
+async function removed(more: Parameters<typeof world>[0] = {}) {
+  const w = await running({ ...more, answer: (call) => more.answer?.(call) ?? (call === SAVE ? { stdout: WORKED } : undefined) });
+  const work = (await down(w.id, { discard: false }, w.ctx)) as SavedWork;
   w.calls.length = 0;
-  await down(w.id, { discard: false }, w.ctx);
+  w.inputs.length = 0;
+  return { ...w, work };
+}
+
+test("saved work goes into a new instance, on the commit it was made on and before Claude Code starts there", async () => {
+  const w = await removed();
+  await w.ctx.store.put(`${sessionPrefix(w.work.labels)}history/a.json`, Buffer.from('{"a.jsonl":"eA=="}'));
+  const { instance: id, commit } = await up({ ...RULES, commit: hex("9", 40) }, { work: w.work }, w.ctx);
+  assert.equal(commit, COMMIT);
+  assert.deepEqual(w.calls.slice(w.calls.findIndex((c) => c.startsWith("agent: switch"))), [
+    `agent: switch --quiet --create keelson/${id}`, `agent: keelson-restore-work ${COMMIT} keelson/${id} keelson/${w.id}`, "agent: keelson-restore a.jsonl 0", "keeper: log",
+    "agent: keelson-settings", "agent: keelson-prepare", "agent: keelson-context",
+  ]);
+  assert.equal(w.inputs[0], `${w.work.lines.join("\n")}\n\n${Buffer.from("a bundle").toString("base64")}\n`);
+  assert.equal(w.logOf(id).at(-1), `restore_work ok from ${w.id}`);
+  // It stays saved: the new instance has only a copy.
+  assert.deepEqual(await savedInstance(w.id, w.ctx), w.work);
+});
+
+test("saved work goes only to its owner, and into its own project", async () => {
+  const w = await removed();
+  const other = { ...manifest, project: { ...manifest.project, repo: "https://github.com/example/other" } };
+  await assert.rejects(up({ manifest: other, lock: { ...lock, source: { ...lock.source, repo: other.project.repo } } }, { work: w.work }, w.ctx), failure(/is for https:\/\/github\.com\/example\/sample, and this manifest for/));
+  w.ctx.identity.signIn = async () => ({ owner: { login: "other", id: 2 }, credentials: NO_CREDENTIALS });
+  await assert.rejects(up(RULES, { work: w.work }, w.ctx), failure(/belongs to dev-owner, and you signed in as other/));
+  assert.deepEqual(w.calls, []);
+  // The one who signed in last has none.
+  assert.deepEqual(await listSaved(w.ctx), []);
+});
+
+test("work that can't be put back leaves no instance, and stays saved", async () => {
+  const w = await removed({ answer: (call) => (call.startsWith("agent: keelson-restore-work") ? { code: 1, stderr: "warning: a\nfatal: no room" } : undefined) });
+  await assert.rejects(up(RULES, { work: w.work }, w.ctx), failure(/can't put the saved work of sample-\S+ into sample-\S+: fatal: no room/));
   assert.equal(w.groups.size, 0);
-  // Nor anything to run a command in.
-  assert.ok(!w.calls.some((c) => c.startsWith("agent: ")), w.calls.join());
+  assert.deepEqual(await listSaved(w.ctx), [w.work]);
+  w.objects.delete(`${workPrefix(w.work.labels)}work.bundle`);
+  await assert.rejects(up(RULES, { work: w.work }, w.ctx), failure(/has no bundle/));
+});
+
+test("a removed instance's work is deleted only when its owner says so", async () => {
+  const w = await removed();
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/is removed already, and its work is saved: keelson up --resume/));
+  const theirs = `1/sample/work/${w.id}0/work.json`;
+  await w.ctx.store.put(theirs, Buffer.from("x"));
+  const similar = `1/a/work/a${w.id}/work.json`;
+  await w.ctx.store.put(similar, Buffer.from(JSON.stringify(w.work)));
+  assert.deepEqual(await savedInstance(w.id, w.ctx), w.work);
+  // Its record is another's: it would bring back what isn't there.
+  assert.deepEqual(await listSaved(w.ctx), [w.work]);
+  await w.ctx.store.delete(similar);
+  await w.ctx.store.put(`${sessionPrefix(w.work.labels)}history/a.json`, Buffer.from("x"));
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual([...w.objects.keys()].filter((key) => !key.includes("/events/")), [theirs]);
+  // One that can't be read doesn't hide the others.
+  w.objects.set(`1/sample/work/${w.id}/work.json`, Buffer.from(JSON.stringify(w.work)));
+  assert.deepEqual(await listSaved(w.ctx), [w.work]);
+  assert.match(w.logs.at(-1) as string, /work\.json in the state store can't be read/);
 });
 
 test("an owner whose stored sign-in expired signs in again to use the instance, and needn't to remove it", async () => {
@@ -469,7 +585,8 @@ test("an owner whose stored sign-in expired signs in again to use the instance, 
 });
 
 test("an instance whose agent can't be stopped is reported, and the others can still be used", async () => {
-  const w = await running({ answer: (call) => { if (call === "stop agent") throw new Failure("timed out"); } });
+  let broken = true;
+  const w = await running({ answer: (call) => { if (broken && call === "stop agent") throw new Failure("timed out"); } });
   const { instance: other } = await up(RULES, {}, w.ctx);
   w.set(w.id, "keeper", "stopped");
   assert.deepEqual(await statuses(w.ctx), [["unguarded"], ["running"]]);
@@ -477,6 +594,9 @@ test("an instance whose agent can't be stopped is reported, and the others can s
   for (const use of [() => attach(w.id, CLAUDE, w.ctx), () => resume(w.id, w.ctx), () => down(w.id, { discard: false }, w.ctx)]) {
     await assert.rejects(use(), failure(/couldn't be stopped: timed out/));
   }
+  // Nor is one whose files may still change taken for saved.
+  await assert.rejects(down(other, { discard: false }, w.ctx), failure(/timed out\. Try again, or keelson down --discard/));
+  broken = false;
   await down(other, { discard: false }, w.ctx);
   await down(w.id, { discard: true }, w.ctx);
   assert.equal(w.groups.size, 0);
@@ -507,7 +627,9 @@ test("down forgets the sign-in of an instance that is already gone only when tol
   assert.equal(w.kept.size, 2);
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/there is no instance .*down --discard/));
   assert.equal(w.kept.size, 2);
-  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/there is no instance .*is deleted\. Conversations saved from it stay in \/the\/store/));
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual([...w.objects.keys()].filter((key) => key.includes(`/sessions/${w.id}/`)), []);
+  await assert.rejects(down(w.id, { discard: true }, w.ctx), failure(/there is no instance .*nothing of it is saved\. Any sign-in .* is deleted/));
   assert.deepEqual([...w.kept.keys()], [other]);
 });
 
@@ -645,7 +767,6 @@ test("a paused agent's container is shown as that, can't be used, and starts aga
     if (keeper === "running") {
       assert.deepEqual(await statuses(w.ctx), [["paused"]]);
       await assert.rejects(attach(w.id, CLAUDE, w.ctx), failure(/is paused\. Start it with keelson up --resume/));
-      await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/is paused, so it can't be checked/));
     }
     w.set(w.id, "keeper", keeper);
     w.calls.length = 0;
@@ -672,13 +793,6 @@ test("down keeps the conversations, and --discard deletes them with the instance
   await down(w.id, { discard: true }, w.ctx);
   assert.deepEqual([...w.objects.keys()].filter((k) => k.startsWith(saved(w.id))), []);
   assert.ok(w.objects.has(theirs));
-});
-
-test("down refuses what a session wrote while it was being ended", async () => {
-  let ended = false;
-  const w = await running({ answer: (call) => (call === "agent: keelson-end" ? void (ended = true) : ended && call.startsWith("agent: status") ? { stdout: "?? new\n" } : undefined) });
-  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/has uncommitted changes/));
-  assert.equal(w.groups.size, 1);
 });
 
 test("a discard also deletes what another terminal saved while the instance was being removed", async () => {
@@ -723,14 +837,6 @@ test("up marks the first start done beside what the image already set, and stops
     assert.deepEqual(w.inputs.map((text) => JSON.parse(text)), [wrote]);
   }
   for (const had of ["{", "[]", "null"]) await assert.rejects(up(RULES, {}, settings(had).ctx), failure(/\.claude\.json can't be read/));
-});
-
-test("down removes nothing when the conversations can't be saved", async () => {
-  const w = await running({ answer: (call) => (call.startsWith("agent: keelson-save 268435456") ? { code: 1, stderr: "gone wrong" } : undefined) });
-  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/can't read the conversations .*gone wrong/));
-  assert.equal(w.groups.size, 1);
-  await down(w.id, { discard: true }, w.ctx);
-  assert.equal(w.groups.size, 0);
 });
 
 test("an instance's log says when it was made, started, stopped, resumed and removed, and outlives it", async () => {

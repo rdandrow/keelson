@@ -4,14 +4,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Backend, Group, PartState } from "./backend.ts";
 import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
-import { fakeIdentity } from "./fake-identity.test-helper.ts";
+import { FAKE_OWNER, fakeIdentity, memoryLastOwner } from "./fake-identity.test-helper.ts";
 import { TOOLBOX } from "./image.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
 import { Failure } from "./tools.ts";
 
 const MANIFEST = 'version: 0\nkeelson: ">=0.1"\nproject:\n  name: sample\n  repo: https://github.com/example/sample\nruntime: claude-code\nimage:\n  base: node:24-bookworm\n';
 
-function io(groups: Group[] = [], files: Record<string, string> = {}, locked: string[] = [], ran = ""): BuildIo & Partial<InstanceIo> & { calls: string[] } {
+const NOTHING_DONE = `files ${"f".repeat(40)}\nhead refs/heads/main\ncommits 0\nignored 0\nbundle eA==\n`;
+
+function io(groups: Group[] = [], files: Record<string, string> = {}, locked: string[] = [], ran = "", printed = NOTHING_DONE): BuildIo & Partial<InstanceIo> & { calls: string[] } {
   const calls: string[] = [];
   const backend: Backend = {
     platform: async () => "linux/arm64",
@@ -21,17 +23,21 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
     async destroy(id) {
       calls.push(`destroy ${id}`);
     },
-    exec: async (_id, _part, command) => ({ code: 0, stdout: command[0] === "node" ? JSON.stringify({ locked }) : command.includes("rev-list") ? "0" : command[4] === "keelson-run" ? ran : "", stderr: "" }),
+    exec: async (_id, _part, command) => ({ code: 0, stdout: command[0] === "node" ? JSON.stringify({ locked }) : ({ "keelson-run": ran, "keelson-where": "/h/-workspace", "keelson-save-work": printed })[command[4] ?? ""] ?? "", stderr: "" }),
     async attach(_id, _part, command) {
       calls.push(`attach ${command[0] === TOOLBOX ? command.slice(4).join(" ") : command[0]}`);
       return 5;
     },
+    async openCopy() {},
+    copy: async () => true,
+    async closeCopy() {},
     list: async () => groups,
   };
   return {
     calls,
     backend,
     store: memoryStore(new Map([["1/p/sessions/sample-1/context.json", Buffer.from('{"tokens":13149}')]])),
+    lastOwner: memoryLastOwner(FAKE_OWNER),
     identity: fakeIdentity({ stored: async () => (locked.length > 0 ? undefined : { github: null, model: null }) }),
     now: () => new Date("2026-01-03T00:00:00Z"),
     readFile(path) {
@@ -44,7 +50,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   };
 }
 const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
-  labels: { instance, owner, ownerId: "1", project: "p", repo: "r", commit: "c", created, version: "v", runMaxTurns: "100", runMaxTime: "1h" },
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h" },
   parts: { agent, keeper: "running" },
 });
 
@@ -76,8 +82,8 @@ test("wrong arguments are usage errors, and nothing is looked at", async () => {
     [["up", "a", "--source"], /--source needs a value/],
     [["up", "a", "--source", "b", "--source", "c"], /--source was given twice/],
     [["up", "--discard", "a"], /unknown option: --discard/],
-    [["up", "--resume", "a", "b"], /--resume takes an instance and nothing else/],
-    [["up", "--resume", "a", "--source", "b"], /--resume takes an instance and nothing else/],
+    [["up", "--resume", "a", "b", "c"], /unexpected argument: c/],
+    [["list", "--saved", "a"], /unexpected argument: a/],
     [["up", "https://github.com/a/b", "--source", "."], /--source goes with a manifest's path/],
     [["up", "http://github.com/a/b"], /https:\/\/ with no sign-in/],
     [["up", "https://token@github.com/a/b"], /https:\/\/ with no sign-in/],
@@ -160,4 +166,21 @@ test("run prints the answer's own lines, and what its owner has to know apart fr
   assert.match((await say({ is_error: true, result: "API Error" })).stderr, /reported that the task failed/);
   const nothing = await main(["run", "sample-1", "x"], io([group("sample-1", "")]));
   assert.deepEqual([nothing.code, nothing.stderr], [1, "keelson: Claude Code didn't finish the task: it ended with code 0 and said nothing\n"]);
+});
+
+test("down says what it saved, list --saved shows it, and up --resume looks for its rules in the project's repository", async () => {
+  const f = io([group("sample-1", "")], {}, [], "", NOTHING_DONE.replace("commits 0", `changed\nstash ${"a".repeat(40)}\nlost ${"b".repeat(40)}\nlost ${"c".repeat(40)}\ncommits 1`));
+  const what = "changed files, 1 commit, 1 stash, 2 commits on no branch";
+  assert.deepEqual(await main(["down", "sample-1"], f), { code: 0, stdout: `sample-1: removed. Saved: ${what}. keelson up --resume sample-1 brings it back\n`, stderr: "" });
+  const gone: typeof f = { ...f, backend: { ...(f.backend as Backend), list: async () => [] }, now: () => new Date("2026-01-03T02:00:00Z") };
+  assert.deepEqual(await main(["list", "--saved"], gone), { code: 0, stdout: `INSTANCE  PROJECT  SAVED   WORK\nsample-1  p        2h ago  ${what}\n`, stderr: "" });
+  const ran: string[] = [];
+  gone.tools = { ...gone.tools, exec: async (command, args) => (ran.push([command, ...args].join(" ")), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
+  assert.match((await main(["up", "--resume", "sample-1"], gone)).stderr, /no network/);
+  assert.equal(ran.at(-1), "git ls-remote --symref -- https://github.com/example/sample HEAD");
+  // Or in a manifest that is named.
+  assert.match((await main(["up", "--resume", "sample-1", "p/keelson.yaml"], gone)).stderr, /can't read p\/keelson\.yaml/);
+  assert.match((await main(["up", "--resume", "sample-2"], gone)).stderr, /there is no instance sample-2\. keelson list shows them, and keelson list --saved the removed ones/);
+  assert.deepEqual(await main(["down", "--discard", "sample-1"], gone), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
+  assert.deepEqual(await main(["list", "--saved"], gone), { code: 0, stdout: "No saved work.\n", stderr: "" });
 });

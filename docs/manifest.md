@@ -172,8 +172,9 @@ keelson up <manifest> --source .               # and the commit checked out here
 keelson list                                   # every instance: owner, age, context, status
 keelson attach <instance>                      # Claude Code in it; --new, or --shell for a shell
 keelson run <instance> "<task>"                # one task with nobody watching; --continue
-keelson down <instance>                        # remove it; --discard if it holds work
-keelson up --resume <instance>                 # start a stopped or paused one again
+keelson down <instance>                        # save its work and remove it; --discard saves nothing
+keelson up --resume <instance>                 # start a stopped one again, or a removed one's work in a new one
+keelson list --saved                           # the removed ones whose work is saved
 ```
 
 `keelson up` (plan step 1.3) makes an instance from the image `keelson.lock` names for
@@ -208,10 +209,25 @@ Code reports success, and it refuses to start while another session is open.
 Conversations are saved on your machine after each `attach` and `run` and at `down`, in
 `~/.local/state/keelson` (or under `$XDG_STATE_HOME`), readable by your account only. They
 hold everything the agent read, secrets included, and stay until you delete them;
-`down --discard` deletes that instance's, and must be given while the instance exists:
-afterwards, delete its directory there by hand. Over 256 MB of them can't be saved, and
-`down` says so instead of removing the instance. No command puts them into a new instance until
-step 1.8.
+`down --discard` deletes that instance's, before or after it was removed. Over 256 MB of
+them can't be saved, and `down` says so instead of removing the instance.
+
+`down` saves the work in `/workspace` in the same place, then removes the instance:
+
+- **Saved:** every branch and tag, stashes, commits that no branch leads to any more, what is staged, and
+  each file as it is, new ones too.
+- **Not saved: files Git ignores**, such as a `.env` or `node_modules`. `down` names them before it
+  removes them, and doesn't wait for an answer: copy what you need out first. Nor are the repository's own Git settings and
+  hooks, a merge or rebase that was going on (its files are), and anything outside
+  `/workspace` but the conversations.
+- **When it can't save, nothing is removed.** It says why, and leaves the instance stopped.
+  A Git repository inside the checkout is one reason, and more than 256 MB another.
+
+`keelson up --resume <instance>` makes a new instance with that work and its conversations,
+on the commit the work was made on, under the rules the base branch has now. The rules come from
+`project.repo`, or from a manifest given after the name, with `--source` if you use it:
+that checkout must be at the same commit. Saved work isn't redacted, and stays until
+`down --discard <instance>`.
 
 What happens in an instance is logged on your machine too, under `events` in the same
 directory: when it was made, stopped and removed, how each run ended, each tool call and
@@ -221,12 +237,6 @@ longer want it. If the log can't be written, a full disk for one, nothing new ru
 instance, and `list` says why.
 
 Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
-Until step 1.8 saves work, `down` refuses to remove an instance with uncommitted
-changes or new commits, or a stopped one it can't check, without `--discard`. The check
-is Git's, in `/workspace`, and it sees nothing else: a file Git ignores (a `.env`,
-anything under `node_modules`), a commit no branch or tag leads to any more, and every
-file outside `/workspace`, the agent's memory among them but not its conversations, are
-removed without a word.
 
 ## Fields
 
@@ -258,7 +268,7 @@ with no default and "no" under Required is simply absent when left out.
 | `network.egress_allow` | no | none | 3.4 | Domain names the instance may reach, with no scheme, port, path or wildcard. An IP address isn't accepted. With none, the instance reaches only what the broker offers. Can't list a service the broker holds a credential for, which 3.4 checks |
 | `limits.cpu` | no | `2` | 1.3 | CPUs the instance may use. May be a fraction |
 | `limits.memory` | no | `4g` | 1.3 | Memory the instance may use |
-| `limits.idle_timeout` | no | `30m` | 2.4 | An instance idle this long is saved and stopped. Its work is saved first, and `up --resume` brings it back |
+| `limits.idle_timeout` | no | `30m` | 2.4 | An instance idle this long is stopped. Its files are kept, and `up --resume` brings it back |
 | `limits.run.max_turns` | no | `100` | 1.4 | A headless run stops at this many turns, or at `max_time`, whichever comes first |
 | `limits.run.max_time` | no | `1h` | 1.4 | An instance keeps the limits it was made with |
 | `limits.max_lifetime` | no | `24h` | 8.6 | The longest a cloud instance lives |

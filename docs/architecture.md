@@ -78,9 +78,12 @@ for the keeper only**, which the state store's implementation supplies (see belo
 Nothing from the host's file system reaches the agent's container, and no host port
 is fixed (plan §3).
 
-The interface deliberately has no "run this image" call. Step 1.8 needs a throwaway
-container to run Git on a copy of the agent's repo. That is an `exec` in a part of the
-group made for it, and 1.8 adds the part.
+The interface deliberately has no "run this image" call. Saving work (1.8) needs a
+throwaway container to run Git on a copy of the agent's repository, so the group has a
+third part for that, `copy`, with three calls: `openCopy` makes it, `copy` brings one
+directory of the agent's container into it, and `closeCopy` removes it. It is made from
+the instance's own image, as built, with no network and no credentials, and carries the
+group's labels, so whatever removes the group removes it too (**Saved work**).
 
 ## The state store interface (seam 6)
 
@@ -110,17 +113,17 @@ too. Only the owner's account can open it. A key holds letters, digits, `.`, `_`
 `/` only, because an instance names some of its objects and a key becomes a path here.
 
 **Who writes.** While an instance runs, its keeper appends the event log and writes
-memory checkpoints and saved work. At `down` the CLI checks that the last of them
-arrived before it destroys anything. The CLI itself writes the `sessions` kind: the
+memory checkpoints. The CLI writes the `work` kind, at `down`, before it destroys
+anything, and the `sessions` kind: the
 conversations, after each `attach` and `run` and at `down`, and the size of the starting
 context, at `up` (**Sessions**).
 
 **How the keeper reaches the store.** A store implementation says how a keeper is
 connected to it, and the CLI puts that in the `spec`. The local directory answers
 with a mount: a directory of this instance's own, and nothing beside it. Each step mounts
-what its part of the keeper needs. 1.6 mounts the instance's `events`; 1.8 decides about
-`work`, and 4.1 and 4.2 about `pending` and the owner's reviewed `memory`, read-only.
-`sessions` is never mounted: the CLI writes it, and it holds everything the agent read.
+what its part of the keeper needs. 1.6 mounts the instance's `events`, and 4.1 and 4.2 about `pending` and the owner's reviewed `memory`, read-only.
+`sessions` and `work` are never mounted: the CLI writes them, and they hold everything the
+agent read or made.
 Memory the instance writes goes to `pending` (4.2). Nothing is mounted into the
 agent's container. The keeper runs as the owner's own user ID, so that it can write in a
 directory only that account can open; for an owner who is root the directory is given to
@@ -151,8 +154,8 @@ only `up` signs in. So:
   of being the owner. On a machine without it, or to use an instance once it has
   expired, the owner signs in again for that instance.
 - A command on local data with no instance (`list --saved`, reviewing memory) uses
-  the owner the CLI recorded at the last sign-in: a login and an ID in its own
-  settings, which is no secret. That is remembered, not proven. It is enough because
+  the owner the CLI recorded at the last sign-in: a login and an ID in `owner.json`,
+  beside the local store, which is no secret. That is remembered, not proven. It is enough because
   the local store is files on the owner's own machine, protected by that machine.
 - Anything shared proves it. The remote store and another member's instances check
   a real sign-in that leads to the same GitHub ID (7.2, 7.6).
@@ -216,6 +219,47 @@ instance whoever owns it: that only closes something, and costs no work.
 
 An instance that has been torn down no longer exists in the backend. Its saved work
 is in the state store, and `list --saved` reads it from there.
+
+## Saved work (1.8)
+
+`down` saves an instance's work and then removes it. `up --resume` puts it into a new
+one. The code is `src/saved-work.ts`, `docker/save-work.sh` and `docker/restore-work.sh`.
+
+**There is one way to save, for a running instance and for one that died.** The session
+is asked to end, the agent's container is stopped, and `/workspace` and the conversations
+are copied from it into the `copy` part, container to container. Git runs there. So nothing
+writes while the files are read, a broken or changed Git in the instance doesn't matter,
+and the case that is hard to test, the crash, is the case that always runs. Cost: the
+whole checkout is copied, ignored files too. **Tested:** 40,000 files and 480 MB of them
+took 16 seconds, and the sample 2.
+
+**The agent's repository names programs, and none runs.** Hooks, filters, `core.fsmonitor` and
+the rest come from a repository's own config. The scripts work through a second
+repository that has none of them, and which only borrows the first one's objects. It says
+that no attribute applies, so each file is kept byte for byte. The one command given the
+agent's own config reads its refs. **Tested:** with a program planted in ten
+settings and six hooks, which a plain `git status` in the instance ran, it didn't run while
+saving or restoring.
+
+**What is kept** is a Git bundle and a record (`work.bundle` and `work.json`): each branch
+and tag, `HEAD`, each stash, commits nothing leads to any more, what was staged, and every file
+Git doesn't ignore. The bundle leaves out the commit the instance started from and all
+before it. Git's config and hooks aren't kept. `down` names what isn't kept before it removes anything:
+files that Git ignores (D33), and that a merge or rebase was going on.
+
+**When it can't save, it doesn't remove.** The instance stays, stopped, and the message
+says why and what to do: no Git repository, over 256 MB, a store that can't be written, or
+a repository inside the checkout, which Git keeps only as a commit's name. A submodule that is as the base commit has it
+is no obstacle; its commits on other branches aren't looked for.
+
+**A restored instance starts from the commit the work was made on**, not the base branch's newest,
+so the agent's changes are the only ones there, and merging a base that moved is a step
+somebody takes knowingly. Its rules, though, are the base branch's as they are now. The work goes in
+before Claude Code first starts there. The old work branch becomes the new instance's. What was
+saved stays until `down --discard` with the old instance's name.
+
+**A stop saves nothing by itself.** The files of a stopped container are kept, and `down` or
+`up --resume` finds them.
 
 ## Identical instances (7.4)
 
@@ -411,10 +455,9 @@ any shell.
 - **Only the checkout's own conversations are saved**, the ones `attach` can open. A
   session started by hand in another directory isn't, nor is Claude Code's own memory,
   which 4.2 collects for review.
-- **`down` checks for unsaved work twice**: before it ends a session, so a refusal leaves
-  the session alone, and after, since the session could write until then.
 - **A command that never came back saves nothing.** What was said after a closed terminal
-  is in the instance until the next `attach`, `run` or `down` saves it.
+  is in the instance until the next `attach`, `run` or `down` saves it. `down` finds it in
+  a stopped instance too.
 
 ### What notices a dead keeper
 
@@ -432,14 +475,15 @@ Three things, none of which the agent can reach:
 ### Stopping without the backend's powers
 
 The keeper can't stop a container, and an idle timeout (2.4) has to. So the keeper
-asks the supervisor to save work and exit. The supervisor is the container's first
+asks the supervisor to exit. The supervisor is the container's first
 process, and the container stops when it exits. The keeper writes the last log
 lines and exits with success, so the backend doesn't restart it. Both are then `stopped`, with nothing running, and `down` or
 `up --resume` deals with what is left. On a cloud host, the host shuts itself down
 when both have exited (8.6).
 
-Saved work on this path comes out of the instance as a bundle the supervisor makes.
-It is the agent's data, read as data and never run (plan §3, 1.8).
+Nothing is saved on this path: the files are kept in the stopped container, and `down`
+saves them from there (**Saved work**). On a cloud host 8.6 has to save before the host
+goes.
 
 ## What this changes
 
@@ -458,8 +502,9 @@ The plan's steps now say these.
 - **2.1 Test environment**, **2.2 Preview URL.** Services are parts of the group on
   a second internal network, with no route out. The preview URL comes in through
   the keeper.
-- **2.4 Idle timeout.** The keeper asks the supervisor to save and exit, and both
+- **2.4 Idle timeout.** The keeper asks the supervisor to exit, and both
   exit with success so nothing restarts them.
+- **1.8 Saved work.** The group's third part, `copy`.
 - **1.9 End-to-end test in CI.** It runs with the fake sign-in.
 - **3.4 Egress.** The proxy runs in the keeper. A test shows the gateway address of
   each internal network reaches nothing on the host, from the agent's container and
@@ -485,7 +530,7 @@ The plan's steps now say these.
 | Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
 | Each internal network's gateway address reaches no host service, from the agent's container and from a service, on Linux and on Docker Desktop | 3.4 |
-| One machine can host the group on AWS, and the interface needs no eighth call | 1.11 |
+| One machine can host the group on AWS, and the interface needs no more calls | 1.11 |
 
 None of these blocks Phase 1: each is the first test of the step that builds the
 part. If a long sleep behaves differently from the short one tested, the keeper's design doesn't

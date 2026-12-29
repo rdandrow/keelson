@@ -3,7 +3,7 @@
 // agent's container by the image's own static shell (TOOLBOX), because a project's image
 // may have any shell or none of these tools. What they print is the agent's word: it is
 // read as data and never run.
-import type { Backend, Labels } from "./backend.ts";
+import type { AnyPart, Backend, Labels } from "./backend.ts";
 import { TOOLBOX, WORKSPACE } from "./image.ts";
 import { escapeText } from "./schema.ts";
 import { validKey, type StateStore } from "./state-store.ts";
@@ -219,6 +219,9 @@ export async function savedContext(labels: Labels, store: StateStore): Promise<n
   }
 }
 
+// Whether any conversation of an instance is saved.
+export const hasSessions = async (labels: Labels, store: StateStore) => (await store.list(`${sessionPrefix(labels)}${HISTORY}`)).length > 0;
+
 // Copies the instance's conversations to the owner's store, each as one object named by
 // its ID: its file and those in the directory beside it, by name. The agent can make any
 // file there, so no name of its choosing becomes a key, and no archive it could shape is
@@ -227,10 +230,11 @@ export async function savedContext(labels: Labels, store: StateStore): Promise<n
 //
 // A conversation that is no longer in the instance stays saved: Claude Code deletes old
 // ones itself, and the owner's are theirs to delete (plan D30).
-export async function saveSessions(labels: Labels, backend: Backend, store: StateStore): Promise<void> {
-  const r = await backend.exec(labels.instance, "agent", script(
+export async function saveSessions(labels: Labels, backend: Backend, store: StateStore, at: { part: AnyPart; path?: string } = { part: "agent" }): Promise<void> {
+  const r = await backend.exec(labels.instance, at.part, script(
     "save",
     `
+here=\${2:-$here}
 [ -d "$here" ] || exit 0
 cd "$here" || exit 1
 ids() {
@@ -255,7 +259,7 @@ for id in $(ids); do
 	done' $b
 done
 `,
-    String(MOST_BYTES),
+    String(MOST_BYTES), ...(at.path === undefined ? [] : [at.path]),
   ));
   if (r.code === TOO_LARGE) {
     throw new Failure(`the conversations in ${labels.instance} are over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete some in it (keelson attach --shell ${labels.instance}, then ~/.claude/projects)`);
@@ -280,12 +284,19 @@ done
   }
 }
 
+// Where conversations are, as the "copy" part of an instance says it.
+export async function sessionDirectory(id: string, backend: Backend): Promise<string> {
+  const r = await backend.exec(id, "copy", script("where", 'echo "$here"\n'));
+  if (r.code !== 0 || !r.stdout.startsWith("/")) throw new Failure(`can't tell where ${id} keeps its conversations: ${escapeText(firstLine(r.stderr))}`);
+  return r.stdout.trimEnd();
+}
+
 const CONVERSATION = /^[0-9a-f-]{36}$/;
 const ownFile = (id: string, path: string) => validKey(path) && (path === `${id}.jsonl` || path.startsWith(`${id}/`));
 
 // Puts one instance's saved conversations into another, where `openSession` finds the
 // latest. The new instance has no file of the agent's yet, so a path can't lead through
-// a link. Plan step 1.8 gives it a command, with the saved work.
+// a link.
 export async function restoreSessions(from: Labels, to: string, backend: Backend, store: StateStore): Promise<void> {
   const prefix = `${sessionPrefix(from)}${HISTORY}`;
   for (const key of await store.list(prefix)) {
