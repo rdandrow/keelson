@@ -230,6 +230,21 @@ again, one for each type with how many there were. After a restart in between, o
 the `original_type` `unknown` says that some are missing (the keeper marks that in a
 file beside the log, as far as a full disk lets it).
 
+**Known limits.** These are left as they are:
+
+- The start of a URL's password stays when Claude Code's own cut of a long value falls
+  inside the password, because the `@` that shows it was one is gone.
+- A YAML block under a secret's name (`password: |`) stays, but for its `|`, when its lines
+  end in a carriage return alone.
+- A block's first line with a `#` comment and no line end behind it takes about 15 ms to
+  read in a string of 16,000 characters, so a report full of them holds the keeper for about 4 seconds.
+- A URL's password stays when it holds a quote with a space, a comma, a semicolon, a colon
+  or a closing bracket behind it, or when the user name in front of it holds a quote.
+
+Where a URL's password or query has a secret's name in it (`localhost:8080?api_key=...`),
+what is between the host and the secret is replaced too, and the name is shown as `key` or
+`authorization`: it could be part of a password.
+
 Pattern matching misses secrets in unusual or encoded forms (see the threat model's
 residual risks). The first defence is that credentials stay outside the instance
 (step 1.5), so there is little for the agent to leak into its own log.

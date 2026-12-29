@@ -40,6 +40,9 @@ const NAMED_KEY = new RegExp(`${HEADERS}|${NAMES}`, "i");
 const NAME = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]*`, "gi");
 const OPTION = /(?:^|[\s"'`])--?[a-z0-9_.-]*$/i;
 const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?(?:[\s=]|\\\r?\n)*/gi;
+// One of those names with its sign and a value, in what was taken for a URL's password. It
+// may be behind a port and not in a password: "localhost:8080?api_key=a@b".
+const NAMED_VALUE = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]{0,64}([\\"'\`]*[:=])(?![\s;|&])([^]*)`, "i");
 // All there is to a value that was replaced before.
 const REPLACED = new RegExp(String.raw`^[\\"'\`\s]*(?:(?:bearer|basic|token|digest|negotiate)\s+)*${MARK}[\\"'\`\s]*$`, "i");
 const MARKS = new RegExp(MARK, "g");
@@ -326,6 +329,13 @@ export function credentialForms(value: string): string[] {
   return [...forms].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
+// Nothing of the password is in it, which may only look as if it had a name in it: the name
+// is another, and of the value there are only the quotes and brackets that say where it ends.
+function namedPart(password: string): string {
+  const named = NAMED_VALUE.exec(password);
+  return named === null ? "" : `${named[1] === undefined ? "key" : "authorization"}${named[2]}${(named[3] as string).replace(/[^\\"'`$()[\]{}]/g, "x")}`;
+}
+
 export class Redactor {
   readonly #forms: readonly string[];
   // How many values were replaced or cut.
@@ -344,7 +354,9 @@ export class Redactor {
     }
     const { length } = text;
     if (length > SCANNED) text = text.slice(0, SCANNED);
-    for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind);
+    // From such a name on, a URL's password is left for replaceNamed, which knows where the
+    // value ends: it may be behind the "@".
+    for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind, kind === "password" ? namedPart : undefined);
     const found = () => void this.count++;
     text = replaceNamed(replaceUsers(text, found), found);
     let kept = length > SCANNED ? Math.max(0, Math.min(LONGEST_STRING, text.length - SPLIT)) : LONGEST_STRING;
@@ -371,10 +383,11 @@ export class Redactor {
     return text;
   }
 
-  #replace(text: string, pattern: RegExp, kind: string): string {
-    return text.replace(pattern, () => {
+  // `rest` says what of the end of a match stays.
+  #replace(text: string, pattern: RegExp, kind: string, rest?: (found: string) => string): string {
+    return text.replace(pattern, (found: string) => {
       this.count++;
-      return mark(kind);
+      return mark(kind) + (rest?.(found) ?? "");
     });
   }
 

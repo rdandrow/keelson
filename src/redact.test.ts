@@ -254,6 +254,41 @@ test("a password in a URL is replaced when it holds a quote", () => {
   }
 });
 
+// "localhost:8080?api_key=abc@" reads as a name and a password too.
+test("a secret in a URL's query, or behind a URL, is replaced to its own end when it holds an @", () => {
+  for (const [given, wanted] of [
+    ["curl http://localhost:8080?api_key=hunter@tail", "curl http://localhost:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://localhost:8080?a=1&token=hunter@tail" -d x && run`, `curl "http://localhost:[REDACTED:password]key=[REDACTED:named]" -d x && run`],
+    [String.raw`printf 'http://db:5432\npassword:hunter@tail'`, String.raw`printf 'http://db:[REDACTED:password]key:[REDACTED:named]'`],
+    // A password that has such a name in it: nothing in front of the name is left either.
+    ["git clone https://me:hunter?key=x@tail/r", "git clone https://me:[REDACTED:password]key=[REDACTED:named]"],
+    // What looks like the name may be the password's own middle.
+    ["https://me:xkeyHunter9=@x.test/r", "https://me:[REDACTED:password]key=[REDACTED:named]"],
+    ["https://me:cookieHunter:9@x.test/r", "https://me:[REDACTED:password]authorization:[REDACTED:token]"],
+    ["https://me:x?key=b;;tail@x.test/r", "https://me:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://h:80?key='hunter@tail tail'" x`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" x`],
+    // With no value of its own behind the sign, it is a password like any other.
+    ["https://me:hunterkey=;;tail@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
+    ["https://me:my-secret-key@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
+  ] as const) {
+    const [once] = redact(given);
+    assert.equal(once, wanted, given);
+    assert.equal(redact(once)[0], once, given);
+  }
+  for (const name of ["api_key", "TOKEN", "password", "client_secret", "Authorization", "my.credential"]) {
+    for (const sign of ["=", ":", ":=", '\\":\\"', "=="]) {
+      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail"]) {
+        for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, "x=http://u:p?#", 'curl "http://h:80?#" x']) {
+          const text = around.replace(/#(?=("| x|$))/, () => `${name}${sign}${value}`);
+          const [once] = redact(text);
+          assert.ok(!/hunter|tail/.test(once), `${text}\n  gave ${once}`);
+          assert.equal(redact(once)[0], once, text);
+        }
+      }
+    }
+  }
+});
+
 test("two keys of an input that come out the same are both kept", () => {
   const r = new Redactor();
   const [a, b, c] = [made("ghp_"), made("ghp_", 20), made("ghp_", 16)];
