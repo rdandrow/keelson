@@ -16,6 +16,8 @@ export interface ExecOptions {
   // What the command reads on its standard input. A secret goes to a command this
   // way: arguments and variables can be read by others on the machine.
   input?: string;
+  // Another command, whose output is what this one reads. If it fails, that is the result.
+  from?: { command: string; args: readonly string[] };
   // Hand the command the user's own terminal. Its output isn't captured.
   interactive?: boolean;
 }

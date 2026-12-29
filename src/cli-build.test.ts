@@ -2,6 +2,7 @@
 // build.test.ts, and against a real Docker in build.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -194,4 +195,18 @@ test("a shown command's standard output reaches the user's progress and is still
   // Options reach the child: its directory, and variables added to the environment.
   const where = await tools.exec(process.execPath, ["-e", "console.log(process.cwd() + ' ' + process.env.KEELSON_TEST_VAR)"], { cwd: tmpdir(), env: { KEELSON_TEST_VAR: "set" } });
   assert.equal(where.stdout, `${realpathSync(tmpdir())} set\n`);
+});
+
+test("a command can read another's output, byte for byte, and fails when either does", { timeout: 20_000 }, async () => {
+  const tools = createTools({ write() {} });
+  const node = (code: string) => ({ command: process.execPath, args: ["-e", code] });
+  const hash = 'const h=require("crypto").createHash("sha256");process.stdin.on("data",(c)=>h.update(c)).on("end",()=>console.log(h.digest("hex")))';
+  const run = (source: string, reader: string) => tools.exec(process.execPath, ["-e", reader], { from: node(source) });
+  // More than a pipe holds, and not text.
+  const bytes = createHash("sha256").update(Buffer.alloc(3_000_000, Buffer.from([0xff, 0, 0xc3]))).digest("hex");
+  assert.deepEqual(await run("process.stdout.write(Buffer.alloc(3_000_000, Buffer.from([0xff, 0, 0xc3])))", hash), { code: 0, stdout: `${bytes}\n`, stderr: "" });
+  assert.deepEqual(await run('console.error("gone"); process.exitCode = 4', hash), { code: 4, stdout: "", stderr: "gone\n" });
+  const reader = await run('setInterval(() => process.stdout.write("x".repeat(1e5)), 1); process.stdout.on("error", () => process.exit(1))', 'console.error("full"); process.exit(5)');
+  assert.deepEqual([reader.code, reader.stderr], [5, "full\n"]);
+  await assert.rejects(tools.exec(process.execPath, ["-e", hash], { from: { command: "/not/there", args: [] } }), /ENOENT/);
 });

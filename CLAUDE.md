@@ -43,7 +43,9 @@ current source of work.
   re-running the trials in `docs/runtime-claude-code.md` (a test ties the two).
 - `src/session.ts`: the scripts that open, run, end, measure and save Claude Code's
   sessions in an instance, and what is read from their output. `src/state-store.ts` is
-  where what outlives an instance is kept. `src/model-stub.test-helper.ts` stands in for the
+  where what outlives an instance is kept. `src/saved-work.ts` saves an instance's work at
+  `down` and puts it into a new one, with `docker/save-work.sh` and
+  `docker/restore-work.sh`, which run in containers and never on this machine. `src/model-stub.test-helper.ts` stands in for the
   model's API in an instance: no test or trial needs a key.
 - `src/event-writer.ts`: the event log's writer, which the keeper runs. `src/redact.ts` is
   what is taken out of a line first, and `src/telemetry.ts` turns what Claude Code reports
@@ -57,7 +59,9 @@ current source of work.
 - `scripts/dev-keelson.ts`: the command with a stand-in for the sign-in, for trying an
   instance by hand (the `instance-trial` skill). Nothing in `src/cli.ts` may turn that on.
 - `src/lifecycle.docker.test.ts`: runs instances of the sample on a real Docker, under the
-  same conditions as the next file. Its restart test stops everything Docker runs, so it
+  same conditions as the next file. One test goes from `build` to `down` and back as a user
+  would (plan step 1.9). A new test that runs instances goes in this file: every command looks at
+  every instance, so two files would disturb each other. Its restart test stops everything Docker runs, so it
   runs only where `KEELSON_RESTART_DOCKER` gives the command: a step of its own in CI.
 - `src/build.docker.test.ts`: builds the sample's image with a real Docker and looks
   inside it. The checks the hook's tests start in throwaway clones skip it. It is skipped where Docker isn't running, except on CI's Linux runner,

@@ -221,3 +221,22 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   command needs the user's state directory pointed elsewhere (`XDG_STATE_HOME`, `HOME`),
   or it writes among the developer's real files. Evidence: here a test of an interrupted
   command would have done so once the command began to keep a log.
+- KC-62 [open] 2026-12-28 (kit-testing:review-tests, Flakiness): Tests that act on state the
+  whole machine shares (every container, every instance) belong in one file that runs
+  serially: runners start files in parallel, so a second file changes what the first is
+  counting. Evidence: here an end-to-end test in a file of its own broke another file's.
+- KC-63 [open] 2026-12-28 (kit-dev:work-step, a new "reading an untrusted repository" file):
+  Running Git on a repository someone else controls runs programs its config names, at
+  `git status` and `git add`. Work through a second repository with no config, which
+  borrows the first one's objects, turn filters off in its `info/attributes`, and take
+  nested repositories out of its index before `git add`, which otherwise runs
+  `git status` in each with that one's own config. Evidence: here a planted
+  `core.fsmonitor` in a nested repository ran after the outer one was covered.
+- KC-64 [open] 2026-12-28 (kit-dev:work-step, step 6): In a script with `pipefail`, a check of
+  the form `if producer | grep -q x` misses its match on long input: `grep` stops
+  reading, the producer dies of SIGPIPE, and the pipeline fails. Test such a check with
+  thousands of lines. Evidence: here it would have lost a repository's history silently.
+- KC-65 [open] 2026-12-28 (kit-dev:work-step, step 2): A long local run on a laptop needs
+  `caffeinate -i` (macOS), and a slow or failed run needs `pmset -g log` read before the
+  code is suspected. Evidence: here a test took 29 minutes across a sleep. Docker tests skip,
+  and the runner exits 0, when Docker Hub's limit is reached: compare the skip count.

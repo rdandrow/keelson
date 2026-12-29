@@ -1,6 +1,8 @@
-// What the tests that need a real Docker share: whether they run, and cleaning up the
-// images they made.
+// What the tests that need a real Docker share: whether they run, cleaning up the images
+// they made, and looking into an instance.
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import type { Platform } from "./lock.ts";
 
 // A program that isn't installed gives no output at all, not empty text.
@@ -34,3 +36,20 @@ export const removeNew = (name: string, before: string[]) => {
 // that reason says nothing about the code.
 export const rateLimited = (r: { status: number | null; stderr: string }) => r.status !== 0 && !mustRun && r.stderr.includes("429 Too Many Requests");
 export const RATE_LIMIT = "Docker Hub's rate limit was reached: run it again later, or sign in with docker login";
+
+// Runs a script in a part of an instance.
+export const inPart = (id: string, part: string, script: string) => {
+  const r = sh("docker", ["exec", `keelson-${id}-${part}`, "sh", "-c", script]);
+  return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+};
+
+// Starts the stand-in for the model in an instance, and points Claude Code at it by its
+// user settings: an attached session takes no address from its own environment.
+export function withModel(id: string): void {
+  const stub = readFileSync(new URL("./model-stub.test-helper.ts", import.meta.url), "utf8");
+  const env = { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9100", ANTHROPIC_AUTH_TOKEN: "placeholder" } };
+  assert.equal(sh("docker", ["exec", "-i", `keelson-${id}-agent`, "sh", "-c", "cat > /tmp/stub.ts"], undefined, stub).status, 0);
+  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "node", "/tmp/stub.ts", "9100"]);
+  const r = inPart(id, "agent", `echo '${JSON.stringify(env)}' > ~/.claude/settings.json; for i in $(seq 50); do node -e 'fetch("http://127.0.0.1:9100").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
+  assert.equal(r.code, 0, r.err);
+}
