@@ -257,6 +257,20 @@ test("a password in a URL is replaced when it holds a quote", () => {
   }
 });
 
+test("a password in a URL is replaced when the user name holds an @ or a bracket", () => {
+  for (const [given, expected] of [
+    ["git clone https://me@corp.test:hunter@h.test/r", "git clone https://me@corp.test:[REDACTED:password]@h.test/r"],
+    ["psql postgres://me@corp.test:hun@ter@db:5432/x", "psql postgres://me@corp.test:[REDACTED:password]@db:5432/x"],
+    ["https://m[e]:hunter@h.test/r", "https://m[e]:[REDACTED:password]@h.test/r"],
+  ] as const) {
+    assert.deepEqual(redact(given), [expected, 1]);
+    assert.deepEqual(redact(expected), [expected, 0]);
+  }
+  // What replaced a user name before isn't read as one with a password in it.
+  assert.deepEqual(redact(`https://${made("ghp_")}@h.test/r`), ["https://[REDACTED:token]@h.test/r", 1]);
+  for (const plain of ["git clone ssh://git@h.test:22/r@v1", "https://me@h.test/r", "http://[::1]:80/a@b"]) assert.deepEqual(redact(plain), [plain, 0]);
+});
+
 // "localhost:8080?api_key=abc@" reads as a name and a password too.
 test("a secret in a URL's query, or behind a URL, is replaced to its own end when it holds an @", () => {
   for (const [given, wanted] of [
