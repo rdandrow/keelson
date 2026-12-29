@@ -353,10 +353,12 @@ export function credentialForms(value: string): string[] {
 // end a word: this value goes on behind it.
 function open(value: string): string {
   const stack: string[] = [];
+  // Where the backslashes at i end. Kept from one step to the next, so a run is read once.
+  let own = 0;
   for (let i = 0; i < value.length; ) {
     const c = value[i] as string;
     const top = stack.at(-1);
-    let own = i;
+    own = Math.max(own, i);
     while (value[own] === "\\") own++;
     if (isQuote(top?.at(-1))) {
       const quote = top as string;

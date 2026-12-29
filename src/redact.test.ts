@@ -364,7 +364,7 @@ test("a block of lines under a secret's name is replaced whichever way its lines
 
 test("a whole report of strings that are slow to read doesn't take long", () => {
   // At least as much as one report can hold (src/keeper.ts), each with brackets that never close.
-  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), "a://[REDACTED:token]".repeat(800), `http://h:key[${"a".repeat(64)}`.repeat(200), '"key": "a"' + "{".repeat(4000)];
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), `http://h:key=a${"\\".repeat(1010)}@`.repeat(15), `http://h:key='${"\\".repeat(1010)}@`.repeat(15), "a://[REDACTED:token]".repeat(800), `http://h:key[${"a".repeat(64)}`.repeat(200), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
     const started = performance.now();
