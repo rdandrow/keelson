@@ -213,6 +213,10 @@ Docker only.
     where the check doesn't look (an ignored file, outside the directory it reads, a
     commit no branch has), and run the command. Finding behind it: PR #14, `down` with
     no `--discard` removed an instance holding a `.env` and files outside `/workspace`
+  - Anything that saves an agent's repository: put in it a second worktree, a repository
+    inside it (with a broken `.git` too), a split index, a renamed `main` and a large commit
+    that was amended. Finding behind it: step 1.8's reviews, where each lost work or
+    stopped it from coming back
   - A binary copied from one build stage to another: read its ELF header in an image built
     for the other platform. Finding behind it: PR #10's toolbox came from a stage that
     runs on the builder's platform, and worked wherever it was tried, on the machine that

@@ -92,7 +92,8 @@ export async function readWork(labels: Labels, backend: Backend): Promise<Return
   const { instance: id, commit } = labels;
   if (!(await backend.copy(id, WORKSPACE))) throw new Failure(`it has no ${WORKSPACE}`);
   const r = await backend.exec(id, "copy", script("save-work.sh", commit, String(MOST_BYTES), `${COPIES}/${basename(WORKSPACE)}`));
-  if (r.code === TOO_LARGE) throw new Failure(`it is over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete or ignore what needn't be kept. What was ever committed or stashed counts too, until no ref leads to it and this has run there, which deletes every commit that no ref leads to: git reflog expire --expire=now HEAD $(git for-each-ref --format='%(refname)' refs/heads) && git gc --prune=now`);
+  // Set this way and not by "reflog expire --all", the limit leaves the stashes alone.
+  if (r.code === TOO_LARGE) throw new Failure(`it is over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete or ignore what needn't be kept. What was ever committed or stashed counts too, until no ref leads to it and this has run there, which deletes every commit that no ref leads to: git -c gc.reflogExpire=now -c gc.reflogExpireUnreachable=now gc --prune=now`);
   if (r.code !== 0) throw new Failure(problem(r.stderr) || `Git ended with code ${r.code}`);
   return parseWork(r.stdout);
 }

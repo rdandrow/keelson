@@ -636,11 +636,14 @@ git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q
   // In a commit that was amended it still counts, until what the message says has run.
   const stashed = inPart(back, "agent", `set -e; ${AGENT} for n in 1 2; do echo $n >> README.md; git stash -q; done; git stash list --format=%H`);
   assert.equal(stashed.out.split("\n").length, 2, stashed.err);
-  inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small`);
+  inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
+git worktree add -q /tmp/wt -b in-worktree; cd /tmp/wt; head -c 270000000 /dev/urandom > large; git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
+cd /workspace; git -c core.logAllRefUpdates=false branch no-log; git symbolic-ref HEAD refs/heads/unborn`);
   const amended = await read(base).then(() => "", (e: Error) => e.message);
   assert.match(amended, /is over 256 MB/);
   const advice = inPart(back, "agent", `cd /workspace; ${amended.split("no ref leads to: ")[1]}`);
   assert.equal(advice.code, 0, advice.err);
+  inPart(back, "agent", `cd /workspace; git symbolic-ref HEAD refs/heads/keelson/${back}; git worktree remove --force /tmp/wt`);
   assert.equal((await read(base)).stashes, 2);
   assert.equal(inPart(back, "agent", "git -C /workspace stash list --format=%H").out, stashed.out);
   inPart(back, "agent", "head -c 270000000 /dev/urandom > /workspace/large");

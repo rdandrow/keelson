@@ -136,7 +136,9 @@ async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promi
   return signed;
 }
 
-// Not worth failing a command for: one that removes an instance may be what frees the disk.
+const ownerOf = ({ owner, ownerId }: Labels): Owner => ({ login: owner, id: Number(ownerId) });
+
+// Not worth failing most commands for: one that removes an instance may be what frees the disk.
 function remember(owner: Owner, ctx: Context): void {
   try {
     ctx.lastOwner.write(owner);
@@ -382,7 +384,7 @@ async function authorize({ group }: Instance, ctx: Context, use = true): Promise
   const stored = await ctx.identity.stored(id);
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
-    remember({ login: group.labels.owner, id: Number(group.labels.ownerId) }, ctx);
+    remember(ownerOf(group.labels), ctx);
     return { credentials: stored, renewed: false };
   }
   const signed = await signIn(repo, group.labels, ctx);
@@ -506,6 +508,12 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     await discardSaved(labels, ctx);
   } else {
     if (instance.problem !== undefined) throw new Failure(instance.problem);
+    // Saved work is looked for under this owner, so not knowing them would lose it.
+    try {
+      ctx.lastOwner.write(ownerOf(labels));
+    } catch (e) {
+      throw new Failure(`${id} isn't removed, since its saved work couldn't be found again: ${text(e)}`);
+    }
     saved = await save(instance, ctx);
   }
   await destroy(labels, ctx);

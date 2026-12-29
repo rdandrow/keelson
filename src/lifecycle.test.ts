@@ -552,6 +552,9 @@ test("an instance can be removed where who used it can't be written down", async
   w.ctx.lastOwner.write = () => {
     throw new Failure("the disk is full");
   };
+  // Unless something is to be saved, which nobody would find.
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/isn't removed, since its saved work couldn't be found again: the disk is full/));
+  assert.deepEqual([w.groups.size, w.calls.includes("stop agent")], [1, false]);
   await down(w.id, { discard: true }, w.ctx);
   assert.equal(w.groups.size, 0);
   assert.match(w.logs.join("\n"), /the disk is full/);
