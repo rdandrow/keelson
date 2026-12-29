@@ -42,7 +42,10 @@ const OPTION = /(?:^|[\s"'`])--?[a-z0-9_.-]*$/i;
 const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?(?:[\s=]|\\\r?\n)*/gi;
 // One of those names with its sign and a value, in what was taken for a URL's password. It
 // may be behind a port and not in a password: "localhost:8080?api_key=a@b".
-const NAMED_VALUE = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]{0,64}([\\"'\`]*[:=])(?![\s;|&])([^]*)`, "i");
+const NAMED_VALUE = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]{0,64}(\\*(?:["'\`]\]?)?[:=]|(?:\]|%5D)=)(?![\s;|&])([^]*)`, "i");
+// The end of what was taken for a URL's user name and is one of those names in a query or a
+// joined line: "db?password:a@b".
+const NAMED_USER = new RegExp(String.raw`:\/\/[^\s/:@"'[]*[?#&\\][^\s/:@"'[]*(?:${HEADERS}|${NAMES})[a-z0-9_.-]*\\*:$`, "i");
 // All there is to a value that was replaced before.
 const REPLACED = new RegExp(String.raw`^[\\"'\`\s]*(?:(?:bearer|basic|token|digest|negotiate)\s+)*${MARK}[\\"'\`\s]*$`, "i");
 const MARKS = new RegExp(MARK, "g");
@@ -254,6 +257,9 @@ function replaceNamed(text: string, found: () => void): string {
     const member = isQuote(text[own]);
     // name["key"] = value, too.
     if (member) at = own + (text[own + 1] === "]" ? 2 : 1);
+    // name\\=value, as a shell escapes it, and a[name]=value in a query.
+    else if (/[:=]/.test(text[own] ?? "")) at = own;
+    else at += /^(?:\]|%5D)(?==)/i.exec(text.slice(at, at + 4))?.[0].length ?? 0;
     const sign = spaces(at);
     const is = /(?:[:=][:=>]*|,)/y;
     is.lastIndex = sign;
@@ -329,11 +335,14 @@ export function credentialForms(value: string): string[] {
   return [...forms].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
-// Nothing of the password is in it, which may only look as if it had a name in it: the name
-// is another, and of the value there are only the quotes and brackets that say where it ends.
+// Nothing of the password is in it, which may only look as if it had a name in it.
+// A value's shape: only the quotes and brackets that say where it ends. One goes on behind
+// this, so a quote that would end a word is no quote, nor is what it closes.
+const masked = (value: string) => value.replace(/^[^]*["'`](?=[\s;|&)}\],])/, "x").replace(/[^\\"'`$()[\]{}]/g, "x");
+
 function namedPart(password: string): string {
   const named = NAMED_VALUE.exec(password);
-  return named === null ? "" : `${named[1] === undefined ? "key" : "authorization"}${named[2]}${(named[3] as string).replace(/[^\\"'`$()[\]{}]/g, "x")}`;
+  return named === null ? "" : `${named[1] === undefined ? "key" : "authorization"}${named[2]}${masked(named[3] as string)}`;
 }
 
 export class Redactor {
@@ -385,7 +394,9 @@ export class Redactor {
 
   // `rest` says what of the end of a match stays.
   #replace(text: string, pattern: RegExp, kind: string, rest?: (found: string) => string): string {
-    return text.replace(pattern, (found: string) => {
+    return text.replace(pattern, (found: string, at: number) => {
+      // Left for replaceNamed, which counts it.
+      if (rest !== undefined && NAMED_USER.test(text.slice(Math.max(0, at - 300), at))) return masked(found);
       this.count++;
       return mark(kind) + (rest?.(found) ?? "");
     });

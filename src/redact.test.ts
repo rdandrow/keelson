@@ -267,6 +267,18 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     ["https://me:cookieHunter:9@x.test/r", "https://me:[REDACTED:password]authorization:[REDACTED:token]"],
     ["https://me:x?key=b;;tail@x.test/r", "https://me:[REDACTED:password]key=[REDACTED:named]"],
     [`curl "http://h:80?key='hunter@tail tail'" x`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" x`],
+    // As zsh pastes a URL.
+    [String.raw`curl http://localhost:8080\?api_key\=hunter@tail`, String.raw`curl http://localhost:[REDACTED:password]key\=[REDACTED:named]`],
+    [String.raw`curl http://localhost\?api_key\=hunter`, String.raw`curl http://localhost\?api_key\=[REDACTED:named]`],
+    // With no port, the name is where a user's would be.
+    [String.raw`printf 'http://db\npassword:hunter@tail'`, String.raw`printf 'http://db\npassword:[REDACTED:named]'`],
+    ["http://h?token:;;hunter@tail x", "http://h?token:[REDACTED:named]"],
+    [`curl "http://h?token:a"|hunter@tail" x`, `curl "http://h?token:[REDACTED:named]" x`],
+    ["https://my-token:hunter@x.test/r", "https://my-token:[REDACTED:password]@x.test/r"],
+    ["http://localhost:3000?user[password]=hunter@tail", "http://localhost:[REDACTED:password]key]=[REDACTED:named]"],
+    ["http://localhost:3000/x?user%5Bpassword%5D=hunter@tail&a=b", "http://localhost:3000/x?user%5Bpassword%5D=[REDACTED:named]"],
+    ["http://h:80?key=a`)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://h:80?key='a'&b=hunter@tail" -d y`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" -d y`],
     // With no value of its own behind the sign, it is a password like any other.
     ["https://me:hunterkey=;;tail@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
     ["https://me:my-secret-key@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
@@ -276,12 +288,14 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     assert.equal(redact(once)[0], once, given);
   }
   for (const name of ["api_key", "TOKEN", "password", "client_secret", "Authorization", "my.credential"]) {
-    for (const sign of ["=", ":", ":=", '\\":\\"', "=="]) {
-      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail"]) {
-        for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, "x=http://u:p?#", 'curl "http://h:80?#" x']) {
+    for (const sign of ["=", ":", ":=", '\\":\\"', "==", "\\=", "]=", "%5D="]) {
+      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail"]) {
+        for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, String.raw`http://h\n#`, "http://h?#", "x=http://u:p?#", 'curl "http://h:80?#" x']) {
+          // With no port, only a colon makes the name look like a user's.
+          if (!/:\w+[?#\\]|:80/.test(around) && !sign.startsWith(":")) continue;
           const text = around.replace(/#(?=("| x|$))/, () => `${name}${sign}${value}`);
           const [once] = redact(text);
-          assert.ok(!/hunter|tail/.test(once), `${text}\n  gave ${once}`);
+          assert.ok(!/hunter|tail|xx/.test(once), `${text}\n  gave ${once}`);
           assert.equal(redact(once)[0], once, text);
         }
       }
