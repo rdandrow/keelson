@@ -277,7 +277,18 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     [String.raw`printf 'http://db\npassword:hunter@tail'`, String.raw`printf 'http://db\npassword:[REDACTED:named]'`],
     ["http://h?token:;;hunter@tail x", "http://h?token:[REDACTED:named]"],
     [`curl "http://h?token:a"|hunter@tail" x`, `curl "http://h?token:[REDACTED:named]" x`],
+    [String.raw`curl http://h:80?key=it\"s"hunter@tail two" && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [String.raw`curl http://h:80?key=a\"b$(hunter@tail two) && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [String.raw`curl http://h:80?key=a\\$(hunter@tail two) && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    ["https://me:keyA[hunter]=b@tail/r", "https://me:[REDACTED:password]key[]=[REDACTED:named]"],
+    ["https://me:keyA%5Bhunter%5D=b@tail/r", "https://me:[REDACTED:password]key%5B%5D=[REDACTED:named]"],
+    ["http://h/x?user[password][first]=hunter x", "http://h/x?user[password][first]=[REDACTED:named] x"],
+    ["http://h:80?token=;hunter@tail x", "http://h:[REDACTED:password]key=[REDACTED:named] x"],
+    [`https://${made("ghp_")}:hunter@x.test/r`, "https://[REDACTED:token]:[REDACTED:password]@x.test/r"],
+    [String.raw`curl http://h:80?key='a\'b@tail two' && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    ["curl http://h:80?key=[a,b@tail two] && run", "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
     // No more than the value goes.
+    ["(curl http://h:80?key=$(a)b@tail && run)", "(curl http://h:[REDACTED:password]key=[REDACTED:named] && run)"],
     ["(curl http://h:80?key=a(b@tail && run)", "(curl http://h:[REDACTED:password]key=[REDACTED:named] && run)"],
     [`curl http://h:80?key=a"|b@tail && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
     [`https://me:${made("ghp_")}=@x.test/r`, "https://me:[REDACTED:password]@x.test/r"],
@@ -304,7 +315,7 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
   }
   for (const name of ["api_key", "TOKEN", "password", "client_secret", "Authorization", "my.credential"]) {
     for (const sign of ["=", ":", ":=", '\\":\\"', "==", "\\=", "]=", "%5D=", "[]=", "%5B0%5D%3D", "\\]\\=", "%3D"]) {
-      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail", "[a]b)hunter@tail", "$(hunter@tail tail)"]) {
+      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail", "[a]b)hunter@tail", "$(hunter@tail tail)", String.raw`it\'s'hunter@tail tail'`, String.raw`a\\$(hunter@tail tail)`]) {
         for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, String.raw`http://h\n#`, "http://h?#", "x=http://u:p?#", 'curl "http://h:80?#" x']) {
           // With no port, only a colon makes the name look like a user's.
           if (!/:\w+[?#\\]|:80/.test(around) && !sign.startsWith(":")) continue;
@@ -339,7 +350,7 @@ test("a block of lines under a secret's name is replaced whichever way its lines
 
 test("a whole report of strings that are slow to read doesn't take long", () => {
   // At least as much as one report can hold (src/keeper.ts), each with brackets that never close.
-  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), '"key": "a"' + "{".repeat(4000)];
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), "a://[REDACTED:token]".repeat(800), `http://h:key[${"a".repeat(64)}`.repeat(200), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
     const started = performance.now();

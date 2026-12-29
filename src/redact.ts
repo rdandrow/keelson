@@ -28,7 +28,7 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
   // A password may hold a quote, but not one that could end what the URL is in: what is
   // behind the "@" might then be the rest of another secret, and not a host.
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/(?:[^\s/:@"'[]|${MARK}){0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is
@@ -42,7 +42,7 @@ const OPTION = /(?:^|[\s"'`])--?[a-z0-9_.-]*$/i;
 const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?(?:[\s=]|\\\r?\n)*/gi;
 // What can be between a name and its sign in a query: the end of a[name]=value, or an index as
 // in name[]=value, also as a shell or a URL escapes them.
-const BRACKETS = /(?:\\{0,4}(?:\[\d{0,4}\\{0,4}\]|\]|%5B\d{0,4}%5D|%5D)){1,3}\\{0,4}(?==|%3D)/iy;
+const BRACKETS = /(?:\\{0,4}(?:\[[a-z0-9_.-]{0,64}\\{0,4}\]|\]|%5B[a-z0-9_.-]{0,64}%5D|%5D)){1,3}\\{0,4}(?==|%3D)/iy;
 const SIGN = /[:=]|%3D/iy;
 const NAMED_END = new RegExp(String.raw`(?:${HEADERS}|${NAMES})[a-z0-9_.-]*[\\=]*$`, "i");
 // All there is to a value that was replaced before.
@@ -348,25 +348,39 @@ export function credentialForms(value: string): string[] {
 }
 
 // What of a value says where it ends: the quotes and brackets that are still open at its end,
-// and none of its own characters.
+// and none of its own characters. It reads as Reader.word does, but for a quote that would
+// end a word: this value goes on behind it.
 function open(value: string): string {
-  const stack: { opens: string; closes: string }[] = [];
-  let first = true;
-  let before = "";
-  // A quote that would end a word doesn't: this value goes on behind it.
-  const goesOn = value.replace(/^[^]*["'`](?=[\s;|&)}\],])/, "x");
-  for (const [part] of goesOn.matchAll(/\\*["'`]|\$?[([{]|[)\]}]|\\*[^]/g)) {
+  const stack: string[] = [];
+  for (let i = 0; i < value.length; ) {
+    const c = value[i] as string;
     const top = stack.at(-1);
-    const last = part.at(-1) as string;
-    if (part === top?.closes) stack.pop();
-    else if (top === undefined || !isQuote(top.closes.at(-1))) {
-      if (isQuote(last)) stack.push({ opens: part, closes: part });
-      else if ("([{".includes(last)) stack.push({ opens: part, closes: last === "(" ? ")" : last === "[" ? "]" : "}" });
+    let own = i;
+    while (value[own] === "\\") own++;
+    if (isQuote(top?.at(-1))) {
+      const quote = top as string;
+      if (value.startsWith(quote, i)) {
+        stack.pop();
+        i += quote.length;
+      } else if (c !== "\\") i++;
+      else i = quote.length === 1 ? i + 2 : own + 1;
+      continue;
     }
-    if (first && stack.length === 0) before = "x";
-    first = false;
+    // Outside all of them a backslash makes the next character plain, but for the value's first.
+    const inside = top !== undefined || i === 0;
+    let opens = "";
+    if (inside && isQuote(value[own])) opens = value.slice(i, own + 1);
+    else if (c === "\\") {
+      i = top === undefined ? i + 2 : own;
+      continue;
+    } else if (isQuote(c)) opens = endsWord(value[i + 1] ?? "@") ? "" : c;
+    else if (c === "$" && /[[{(]/.test(value[i + 1] ?? "")) opens = value.slice(i, i + 2);
+    else if (inside && "[{(".includes(c)) opens = c;
+    else if (top !== undefined && "]})".includes(c)) stack.pop();
+    if (opens !== "") stack.push(opens);
+    i += opens.length || 1;
   }
-  return stack.length === 0 ? "x" : before + stack.map(({ opens }) => opens).join("");
+  return stack.length === 0 ? "x" : stack.join("");
 }
 
 // What was taken for a URL's password can be a port and a query with a secret in it, which
@@ -379,8 +393,8 @@ function namedPart(password: string): string {
     const end = NAME.lastIndex;
     const { at } = behindName(password, end);
     const value = startsAt(SIGN, password, at);
-    if (value === undefined || /[\s;|&]/.test(password[value] ?? "") || password.startsWith("[REDACTED:", m.index - 10)) continue;
-    return `${m[1] === undefined ? "key" : "authorization"}${password.slice(end, value)}${value === password.length ? "" : open(password.slice(value))}`;
+    if (value === undefined || /^(?:\s|[;|&][\s;|&])/.test(password.slice(value, value + 2)) || password.startsWith("[REDACTED:", m.index - 10)) continue;
+    return `${m[1] === undefined ? "key" : "authorization"}${password.slice(end, value).replace(/(\[|%5B)[a-z0-9_.-]*/gi, "$1")}${value === password.length ? "" : open(password.slice(value))}`;
   }
   return "";
 }
