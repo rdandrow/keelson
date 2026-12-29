@@ -547,6 +547,16 @@ test("work is found again by whoever's instance it was, though another account w
   assert.deepEqual(w.ctx.lastOwner.read(), { login: "dev-owner", id: 1 });
 });
 
+test("an instance can be removed where who used it can't be written down", async () => {
+  const w = await running();
+  w.ctx.lastOwner.write = () => {
+    throw new Failure("the disk is full");
+  };
+  await down(w.id, { discard: true }, w.ctx);
+  assert.equal(w.groups.size, 0);
+  assert.match(w.logs.join("\n"), /the disk is full/);
+});
+
 test("work that the lock file's image can't be taken back to says which lock file can", async () => {
   const w = await removed();
   const moved = { ...RULES, lock: { ...lock, source: { ...lock.source, commit: hex("9", 40) } } };

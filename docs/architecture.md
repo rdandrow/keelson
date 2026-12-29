@@ -252,7 +252,8 @@ files that Git ignores (D33), and that a merge or rebase was going on.
 says why and what to do: no Git repository, over 256 MB, a store that can't be written, or
 a repository inside the checkout, which Git keeps only as a commit's name. A submodule that is as the base commit has it
 is no obstacle; its commits on other branches aren't looked for. A second worktree in the
-checkout with nothing uncommitted is left out and named, and one with changes is refused.
+checkout with nothing uncommitted is left out and named, and one with changes is refused. So is one, or a submodule, with files that a filter changes
+(Git LFS): telling whether they changed would mean running the filter.
 
 **A restored instance starts from the commit the work was made on**, not the base branch's newest,
 so the agent's changes are the only ones there, and merging a base that moved is a step

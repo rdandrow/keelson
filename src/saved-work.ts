@@ -33,6 +33,8 @@ export interface LeftOut {
   // Names Git ignores, as many as were listed, and how many there are.
   ignored: string[];
   ignoredCount: number;
+  // Second worktrees with nothing in them but commits, which are kept.
+  worktrees: string[];
   // A merge, a rebase or the like was going on.
   unfinished: boolean;
 }
@@ -62,7 +64,7 @@ const KEPT = new RegExp(`^(?:(?:files|index|stash|lost) ${HASH}|ref ${HASH} ${NA
 export function parseWork(stdout: string): Omit<SavedWork, "v" | "labels" | "branch" | "saved"> & { bundle: Buffer; left: LeftOut } {
   const unreadable = (what: string) => new Failure(`its work couldn't be read whole: ${what}`);
   const lines: string[] = [];
-  const left: LeftOut = { ignored: [], ignoredCount: 0, unfinished: false };
+  const left: LeftOut = { ignored: [], ignoredCount: 0, worktrees: [], unfinished: false };
   let changed = false;
   let commits: number | undefined;
   let bundle: Buffer | undefined;
@@ -74,6 +76,7 @@ export function parseWork(stdout: string): Omit<SavedWork, "v" | "labels" | "bra
     else if (kind === "commits" && /^\d+$/.test(value)) commits = Number(value);
     else if (kind === "ignored" && /^\d+$/.test(value)) left.ignoredCount = Number(value);
     else if (kind === "left") left.ignored.push(value);
+    else if (kind === "worktree" && value !== "") left.worktrees.push(value);
     else if (line === "changed") changed = true;
     else if (line === "unfinished") left.unfinished = true;
     else if (KEPT.test(line)) lines.push(line);
@@ -89,7 +92,7 @@ export async function readWork(labels: Labels, backend: Backend): Promise<Return
   const { instance: id, commit } = labels;
   if (!(await backend.copy(id, WORKSPACE))) throw new Failure(`it has no ${WORKSPACE}`);
   const r = await backend.exec(id, "copy", script("save-work.sh", commit, String(MOST_BYTES), `${COPIES}/${basename(WORKSPACE)}`));
-  if (r.code === TOO_LARGE) throw new Failure(`it is over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete or ignore what needn't be kept. What was ever committed or stashed counts too, until no branch, tag or stash leads to it and this has run there: git reflog expire --expire=now --all && git gc --prune=now`);
+  if (r.code === TOO_LARGE) throw new Failure(`it is over ${MOST_BYTES / 2 ** 20} MB, which is more than Keelson saves. Delete or ignore what needn't be kept. What was ever committed or stashed counts too, until no ref leads to it and this has run there, which deletes every commit that no ref leads to: git reflog expire --expire=now HEAD $(git for-each-ref --format='%(refname)' refs/heads) && git gc --prune=now`);
   if (r.code !== 0) throw new Failure(problem(r.stderr) || `Git ended with code ${r.code}`);
   return parseWork(r.stdout);
 }

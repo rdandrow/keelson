@@ -2,7 +2,7 @@
 // an instance, in lifecycle.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lastOwnerFile } from "./identity.ts";
@@ -16,9 +16,10 @@ test("what a save printed is read whole, with names only as names", () => {
   const work = parseWork(WHOLE.join("\n"));
   assert.deepEqual(work, {
     changed: true, commits: 3, stashes: 1, lost: 1, lines: WHOLE.slice(0, 7), bundle: Buffer.from([0, 255]),
-    left: { ignored: ['"a\\nb"', " c d"], ignoredCount: 2, unfinished: false },
+    left: { ignored: ['"a\\nb"', " c d"], ignoredCount: 2, worktrees: [], unfinished: false },
   });
   assert.equal(parseWork(WHOLE.with(8, "unfinished").join("\n")).left.unfinished, true);
+  assert.deepEqual(parseWork(["worktree a b", ...WHOLE].join("\n")).left.worktrees, ["a b"]);
   assert.equal(parseWork(WHOLE.with(2, `head ${A}`).join("\n")).lines[2], `head ${A}`);
 });
 
@@ -38,6 +39,12 @@ test("who last signed in is kept in a file of the owner's own, and a broken one 
   last.write({ login: "x", id: 7 });
   assert.deepEqual(last.read(), { login: "x", id: 7 });
   assert.equal(statSync(path).mode & 0o777, 0o600);
+  // The same again writes nothing, so it works where nothing can be written.
+  chmodSync(join(dir, "made"), 0o500);
+  last.write({ login: "x", id: 7 });
+  assert.throws(() => last.write({ login: "y", id: 8 }), /can't write down who signed in/);
+  assert.deepEqual(last.read(), { login: "x", id: 7 });
+  chmodSync(join(dir, "made"), 0o700);
   for (const text of ["", "null", "{}", '{"login":"x","id":"7"}', '{"login":"x","id":0}', '{"login":"x","id":1.5}']) {
     writeFileSync(path, text);
     assert.throws(() => last.read(), /doesn't say who last signed in\. Delete it/, text);

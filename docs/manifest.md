@@ -222,8 +222,9 @@ them can't be saved, and `down` says so instead of removing the instance.
   `/workspace` but the conversations.
 - **When it can't save, nothing is removed.** It says why, and leaves the instance stopped.
   A Git repository inside the checkout is one reason, a second worktree there with
-  uncommitted changes another, and more than 256 MB a third. A large file that was committed
-  or stashed counts until Git has deleted it, and the message says how.
+  uncommitted changes, or with Git LFS files, another, and more than 256 MB a third. A large file that was committed
+  or stashed counts until Git has deleted it, and the message says how. A commit that an earlier restore
+brought back is kept by a ref under `refs/keelson/lost`, to delete first.
 
 `keelson up --resume <instance>` makes a new instance with that work and its conversations,
 on the commit the work was made on, under the rules the base branch has now. The rules come from

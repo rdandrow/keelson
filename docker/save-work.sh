@@ -88,15 +88,19 @@ add_all() {
 	$b find . -path ./.git -prune -o -name .git -prune -print > "$names" || return 1
 	while IFS= read -r p; do
 		p=${p#./}; p=${p%/.git}
-		if git --literal-pathspecs ls-files --stage -- "$p" | $b grep -qv '^160000 '; then say "$p is a repository of its own that Git can't read, which can't be saved"; fi
+		# All of the list is read: a reader that stops early makes Git fail, which looks like none.
+		added=$(git --literal-pathspecs ls-files --stage -- "$p" | $b awk '!/^160000 / { n++ } END { print n + 0 }') || return 1
+		[ "$added" = 0 ] || say "$p is a repository of its own that Git can't read, which can't be saved"
 	done < "$names"
 }
 # Whether the files in directory $1 are those of commit $3, those Git ignores aside. $2 is
-# where its repository is.
+# where its repository is. Line endings and the like count as Git counts them, which runs
+# nothing. A filter would, so a file that one changes counts as changed.
 clean() { (
 	r=$($b mktemp -d "$own/XXXXXX")
 	fresh "$r" "$2/objects"
 	[ ! -f "$2/info/exclude" ] || $b cat "$2/info/exclude" > "$r/.git/info/exclude"
+	echo '* -filter' > "$r/.git/info/attributes"
 	export GIT_DIR="$r/.git" GIT_WORK_TREE="$1" GIT_INDEX_FILE="$r/index"
 	cd "$1" && git read-tree "$3" && add_all && [ "$(git write-tree)" = "$(git rev-parse "$3^{tree}")" ] || exit 1
 	nested > "$r/nested"
@@ -115,17 +119,24 @@ same() {
 	d=$($b realpath "$d" 2> /dev/null) && clean "$1" "$d" "$2"
 }
 
-# A second worktree in the checkout. Its commits are this repository's and are kept. With
-# nothing else in it, it is left out as an ignored directory is, and named with them.
+# A second worktree in the checkout. Its commits are this repository's and are kept. One with
+# nothing else in it is taken out of the copy and named. The longest path is first, so that
+# one inside another is gone when that is looked at.
 for meta in "$repo"/worktrees/*; do
 	[ -f "$meta/gitdir" ] || continue
 	p=$($b cat "$meta/gitdir"); p=${p%/.git}
 	case $p in
-	/workspace/*) p=${p#/workspace/} ;;
+	/workspace/*) p=$work/${p#/workspace/} ;;
 	/*) continue ;;
-	*) p=$($b realpath "$meta/$p" 2> /dev/null) || continue; case $p in "$work"/*) p=${p#"$work"/} ;; *) continue ;; esac ;;
+	*) p=$meta/$p ;;
 	esac
-	[ -f "$p/.git" ] || continue
+	p=$($b realpath "$p" 2> /dev/null) || continue
+	case $p in "$work"/*) ;; *) continue ;; esac
+	[ ! -f "$p/.git" ] || echo "${#p} ${meta##*/} $p"
+done | $b sort -rn > "$own/worktrees"
+: > "$own/removed"
+while read -r _ name p; do
+	meta=$repo/worktrees/$name shown=${p#"$work"/}
 	c=$(theirs --git-dir="$meta" rev-parse --quiet --verify 'HEAD^{commit}') || c=
 	staged=
 	if [ -f "$meta/index" ]; then
@@ -135,11 +146,12 @@ for meta in "$repo"/worktrees/*; do
 		done
 		staged=$(GIT_INDEX_FILE="$own/staged" git write-tree 2> /dev/null) || staged=
 	fi
-	if [ -z "$c" ] || [ "$staged" != "$(git rev-parse "$c^{tree}")" ] || ! clean "$work/$p" "$repo" "$c"; then
-		say "$p is a second worktree with work in it that isn't committed, which can't be saved"
+	if [ -z "$c" ] || [ "$staged" != "$(git rev-parse "$c^{tree}")" ] || ! clean "$p" "$repo" "$c"; then
+		say "$shown is a second worktree with work in it that isn't committed, or files that a filter changes, which can't be saved"
 	fi
-	printf '/%s/\n' "$p" | $b sed 's/[][*?\\]/\\&/g' >> "$GIT_DIR/info/exclude"
-done
+	$b rm -rf "$p"
+	echo "worktree $shown" >> "$own/removed"
+done < "$own/worktrees"
 
 # The files: all that Git tracks or would add. From what is staged, so that a tracked file
 # stays one when a pattern ignores it.
@@ -179,6 +191,7 @@ done
 # As few names as can be: a directory with nothing else in it is one. Git can name what is in
 # it as well.
 git ls-files --others --ignored --exclude-standard --directory | $b awk 'dir != "" && index($0, dir) == 1 { next } { dir = /\/$/ ? $0 : ""; print }' > "$own/ignored"
+$b cat "$own/removed"
 echo "ignored $($b wc -l < "$own/ignored")"
 $b head -n 100 "$own/ignored" | $b sed 's/^/left /'
 printf 'bundle '

@@ -2,7 +2,7 @@
 // "Identity"). Everything about signing in is behind this one interface. The real one
 // is plan step 1.5's; tests and scripts/dev-keelson.ts use a stand-in, and the
 // released command has no setting that swaps it.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Credentials } from "./keeper.ts";
 import { escapeText } from "./schema.ts";
@@ -58,8 +58,18 @@ export function lastOwnerFile(path: string): LastOwner {
     },
     write({ login, id }) {
       try {
+        const text = `${JSON.stringify({ login, id })}\n`;
+        // Most commands are the same owner's again.
+        if (existsSync(path) && readFileSync(path, "utf8") === text) return;
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        writeFileSync(path, `${JSON.stringify({ login, id })}\n`, { mode: 0o600 });
+        // Beside it first: a full disk leaves the old one whole.
+        const next = `${path}.${process.pid}`;
+        try {
+          writeFileSync(next, text, { mode: 0o600 });
+          renameSync(next, path);
+        } finally {
+          rmSync(next, { force: true });
+        }
       } catch (e) {
         throw new Failure(`can't write down who signed in: ${escapeText(message(e))}`);
       }

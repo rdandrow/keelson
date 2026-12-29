@@ -16,9 +16,9 @@ $b base64 -d > "$own/bundle"
 git bundle unbundle "$own/bundle" > /dev/null
 
 # The saved branches and tags are all there were: one the agent deleted or renamed doesn't
-# come back, nor stand in the way of another's name.
+# come back, nor stand in the way of another's name. One can be a link to another.
 git update-ref --no-deref HEAD "$base"
-git for-each-ref --format='delete %(refname)' refs/heads refs/tags | git update-ref --stdin
+git for-each-ref --format='delete %(refname)' refs/heads refs/tags | git update-ref --no-deref --stdin
 
 files='' index='' head=''
 while read -r kind value name; do

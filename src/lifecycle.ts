@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { COPIES, type Backend, type Group, type Labels, type PartState } from "./backend.ts";
 import { WORKSPACE } from "./image.ts";
-import type { Identity, LastOwner, SignIn } from "./identity.ts";
+import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
 import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
@@ -132,8 +132,17 @@ async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<v
 async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promise<SignIn> {
   const signed = await ctx.identity.signIn(repo, ctx.signal);
   if (of !== undefined) checkOwner(of, signed);
-  ctx.lastOwner.write(signed.owner);
+  remember(signed.owner, ctx);
   return signed;
+}
+
+// Not worth failing a command for: one that removes an instance may be what frees the disk.
+function remember(owner: Owner, ctx: Context): void {
+  try {
+    ctx.lastOwner.write(owner);
+  } catch (e) {
+    logged(ctx)(e);
+  }
 }
 
 function interrupted(signal: AbortSignal | undefined): void {
@@ -373,7 +382,7 @@ async function authorize({ group }: Instance, ctx: Context, use = true): Promise
   const stored = await ctx.identity.stored(id);
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
-    ctx.lastOwner.write({ login: group.labels.owner, id: Number(group.labels.ownerId) });
+    remember({ login: group.labels.owner, id: Number(group.labels.ownerId) }, ctx);
     return { credentials: stored, renewed: false };
   }
   const signed = await signIn(repo, group.labels, ctx);
@@ -570,12 +579,13 @@ async function save({ group }: Instance, ctx: Context): Promise<SavedWork | unde
 }
 
 // Told before anything is removed. The names are the agent's.
-function sayLeft({ ignored, ignoredCount, unfinished }: LeftOut, ctx: Context): void {
+function sayLeft({ ignored, ignoredCount, worktrees, unfinished }: LeftOut, ctx: Context): void {
   const SHOWN = 10;
   if (ignoredCount > 0) {
     const more = ignoredCount - Math.min(ignored.length, SHOWN);
     ctx.tools.log(`not saved, because Git ignores it: ${ignored.slice(0, SHOWN).map(escapeText).join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
   }
+  if (worktrees.length > 0) ctx.tools.log(`not saved, though its commits are: the worktree ${worktrees.map(escapeText).join(", ")}`);
   if (unfinished) ctx.tools.log("a merge or a rebase was going on: its files are saved as they were, and the merge or rebase itself isn't");
 }
 

@@ -110,7 +110,7 @@ before(() => {
   change(
     "keelson.yaml",
     "    - npm ci\n",
-    "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo generated/ >> .git/info/exclude && mkdir -p generated && echo made > generated/x\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
+    "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo generated/ >> .git/info/exclude && mkdir -p generated && echo made > generated/x && git symbolic-ref refs/heads/old-name refs/heads/main\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
       "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
   );
   change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
@@ -634,12 +634,15 @@ git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q
   inPart(back, "agent", "cd /workspace; rm -rf lib; head -c 270000000 /dev/urandom > large");
   await assert.rejects(read(base), /is over 256 MB/);
   // In a commit that was amended it still counts, until what the message says has run.
+  const stashed = inPart(back, "agent", `set -e; ${AGENT} for n in 1 2; do echo $n >> README.md; git stash -q; done; git stash list --format=%H`);
+  assert.equal(stashed.out.split("\n").length, 2, stashed.err);
   inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small`);
   const amended = await read(base).then(() => "", (e: Error) => e.message);
   assert.match(amended, /is over 256 MB/);
-  const advice = inPart(back, "agent", `cd /workspace; ${amended.split("run there: ")[1]}`);
+  const advice = inPart(back, "agent", `cd /workspace; ${amended.split("no ref leads to: ")[1]}`);
   assert.equal(advice.code, 0, advice.err);
-  await read(base);
+  assert.equal((await read(base)).stashes, 2);
+  assert.equal(inPart(back, "agent", "git -C /workspace stash list --format=%H").out, stashed.out);
   inPart(back, "agent", "head -c 270000000 /dev/urandom > /workspace/large");
   inPart(back, "agent", "rm -rf /workspace/large /workspace/.git");
   await assert.rejects(read(base), /there is no Git repository in its checkout/);
@@ -657,17 +660,19 @@ test("work beside other repositories, worktrees and a split index is saved whole
   const made = inPart(id, "agent", `set -e; ${AGENT}
 git branch -D main; git branch main/x; git tag -d a-release; git tag mine
 git init -q lib; cd lib; echo old > f; git add f; git commit -qm lib; cd ..; git add lib 2>/dev/null; rm -rf lib/.git; echo new > lib/new.txt
-git worktree add -q '.wt/a[b' -b wt
+printf 'no-newline/' >> .git/info/exclude
+git worktree add -q '.wt/a[b' -b wt; cd '.wt/a[b'; printf '*.crlf text eol=crlf\\n' > .gitattributes; printf 'x\\r\\n' > x.crlf; git add .; git commit -qm converted
+git worktree add -q inner -b inner; cd /workspace; printf '!.wt/\\n!.wt/**\\n' >> .gitignore
 git update-index --split-index; echo first > two.txt; git add two.txt; echo second > two.txt; ls .git/sharedindex.*`);
   assert.equal(made.code, 0, made.err);
   const r = await down(id);
-  assert.match(r.progress, /Git ignores it: \.wt\/, generated\/, node_modules\/\n/);
+  assert.match(r.progress, /Git ignores it: generated\/, node_modules\/\n.*though its commits are: the worktree \.wt\/a\[b\/inner, \.wt\/a\[b\n/);
   assert.doesNotMatch(r.progress, /a merge or a rebase/);
-  const SAVED = /Saved: changed files\. /;
+  const SAVED = /Saved: changed files, 1 commit\. /;
   assert.match(r.stdout, SAVED);
   const look = "cd /workspace; git for-each-ref --format='%(refname)' refs/heads refs/tags | sed 's/keelson-[^/]*$//'; cat lib/f lib/new.txt two.txt; git show :two.txt; ls -A .wt 2>/dev/null; true";
   const back = await again(id);
-  assert.equal(inPart(back, "agent", look).out, "refs/heads/keelson/\nrefs/heads/main/x\nrefs/heads/wt\nrefs/tags/mine\nold\nnew\nsecond\nfirst");
+  assert.equal(inPart(back, "agent", look).out, "refs/heads/inner\nrefs/heads/keelson/\nrefs/heads/main/x\nrefs/heads/wt\nrefs/tags/mine\nold\nnew\nsecond\nfirst");
   // Keelson's own commits aren't taken for work that was lost.
   assert.match((await down(back)).stdout, SAVED);
 
@@ -690,7 +695,7 @@ git update-index --split-index; echo first > two.txt; git add two.txt; echo seco
   await refused(`git init -q sub; cd sub; echo x > f; git add f; git commit -qm sub; cd ..; git add sub 2>/dev/null
 printf '#!/bin/sh\ntouch /tmp/planted\n' > sub/.git/evil; chmod +x sub/.git/evil; git -C sub config core.fsmonitor .git/evil
 git status > /dev/null; ls /tmp/planted`, /sub is a repository of its own with work in it/);
-  await refused("git rm -qf --cached sub; rm -f sub/.git/HEAD", /sub is a repository of its own that Git can't read/);
+  await refused("git rm -qf --cached sub; rm -f sub/.git/HEAD; for n in $(seq 3000); do echo x > sub/a-file-with-a-long-name-$n; done", /sub is a repository of its own that Git can't read/);
   await refused("rm -rf sub; git worktree prune; git worktree add -q .wt/c -b c; echo x > .wt/c/new", /\.wt\/c is a second worktree with work in it/);
   await refused("cd .wt/c; echo x > README.md; git add README.md; rm new; git show HEAD:README.md > README.md", /\.wt\/c is a second worktree with work in it/);
   await down(third, "--discard");
