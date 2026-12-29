@@ -266,6 +266,19 @@ test("a password in a URL is replaced when the user name holds an @ or a bracket
     assert.deepEqual(redact(given), [expected, 1]);
     assert.deepEqual(redact(expected), [expected, 0]);
   }
+  // Not where a query can be in front of the colon: the secret in it goes on behind the "@".
+  for (const [given, expected] of [
+    ["http://h?user[password]=:b@tail x", "http://h?user[password]=:[REDACTED:named]"],
+    ["http://h?user[password]=a:b'c@d tail' x", "http://h?user[password]=[REDACTED:named] x"],
+    ["http://me@h?token=a:b'c@d tail' x", "http://me@h?token=[REDACTED:named] x"],
+    ["http://me@h#token=a:b'c@d tail' x", "http://me@h#token=[REDACTED:named] x"],
+    ["http://me@h,token=a:b'c@d tail' x", "http://me@h,token=[REDACTED:named] x"],
+    ["http://me@h;token=a:b'c@d tail' x", "http://me@h;token=[REDACTED:named] x"],
+    ["http://me@h&token=a:b'c@d tail' x", "http://me@h&token=[REDACTED:named] x"],
+    ["http://me@h|token=a:b'c@d tail' x", "http://me@h|token=[REDACTED:named] x"],
+    [String.raw`http://me@h\?token=a:b'c@d tail' x`, String.raw`http://me@h\?token=[REDACTED:named] x`],
+    [String.raw`http://me@h\ntoken=a:b'c@d tail' x`, String.raw`http://me@h\ntoken=[REDACTED:named] x`],
+  ] as const) assert.deepEqual(redact(given), [expected, 1]);
   // What replaced a user name before isn't read as one with a password in it.
   assert.deepEqual(redact(`https://${made("ghp_")}@h.test/r`), ["https://[REDACTED:token]@h.test/r", 1]);
   for (const plain of ["git clone ssh://git@h.test:22/r@v1", "https://me@h.test/r", "http://[::1]:80/a@b"]) assert.deepEqual(redact(plain), [plain, 0]);

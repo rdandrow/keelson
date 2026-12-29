@@ -28,8 +28,9 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
   // A password may hold a quote, but not one that could end what the URL is in: what is
   // behind the "@" might then be the rest of another secret, and not a host.
-  // A user name may hold an "@" (an email address), and a "[" but for a mark's own.
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/(?:[^\s/:"'[]|\[(?!REDACTED:)|${MARK}){0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
+  // A user name may hold an "@" (an email address), and a "[" but for a mark's own. Not with a
+  // "?" or the like, though: that is a query, and a secret in it goes on behind the "@".
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/(?:(?:[^\s/:@"'[]|${MARK}){0,256}|(?:[^\s/:"'[?#&,;|\\]|\[(?!REDACTED:)|${MARK}){0,256}):)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is

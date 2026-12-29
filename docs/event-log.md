@@ -249,6 +249,12 @@ file beside the log, as far as a full disk lets it).
 - A URL's password stays when it holds a quote with a space, a comma, a semicolon, a colon
   or a closing bracket behind it, or when the user name in front of it holds a quote.
 - A URL's password stays when it is longer than 1,024 characters.
+- In a URL with no port, the end of a secret in the query stays when the secret holds a colon,
+  then a quote, an `@` and a space (`http://localhost?token=a:b'c@d e'`), or when a colon follows
+  the `=` behind a name in `%5B` and `%5D`. With a port, it stays when a colon and a bracket follow
+  the `=`, and the bracket closes on a later line.
+- What follows an `@` in a query's secret stays when what is in front of it was replaced for its
+  own format (`?token=ghp_...@def`).
 - The end of a secret in a URL's query stays when the URL is in quotes and the secret holds
   another kind of quote with a comma, a semicolon, a `|`, a `&` or a closing bracket behind it, or
   two of `;`, `|` and `&` in a row (`"http://localhost?token=abc|;def"`). Outside quotes that is
