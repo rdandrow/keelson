@@ -106,7 +106,7 @@ a gap.
 | The keeper (`docs/architecture.md`) stops, and nothing enforces or logs | 3.4 the keeper is the instance's only route out, so nothing is reachable while it's down; 3.7 a supervisor in the instance stops the agent; 1.3 the CLI stops an instance it finds without one |
 | The keeper restarts and comes back without its credentials | 1.3 and 1.5: it is `locked` and the broker refuses until the owner's CLI hands them back |
 | The agent loosens its next instance, or changes a CI workflow, by editing files on its branch | 1.3 rules read from the base branch, 3.8 protected paths |
-| Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host, 3.9 evals |
+| Hooks or config in the agent's repo run code outside the instance | 1.8 and 3.8 never run Git on that repo on the host: 1.8 runs it on a copy, with no network and none of the repo's config or hooks, 3.9 evals |
 | A file name or link the agent makes leads a saved conversation out of its place, on the owner's machine or in the next instance | 1.4 a conversation is stored under its ID, the names in it are checked before they are paths, links are skipped, and nothing is unpacked |
 | A user override loosens a team guardrail | 7.3 floor |
 | A changed image, plugin or runtime version reaches instances unreviewed, or Claude Code updates itself | 1.2 lock file, pinned version with updates off, 7.2 images pulled by digest |
@@ -195,7 +195,8 @@ Accepted for V1.
   at `down`: the one route without the app's secret is GitHub's endpoint for leaked
   credentials, which notifies the owner each time (`docs/credentials.md`). The token
   never enters the instance.
-- **Session history isn't redacted.** It is Claude Code's own record and holds file
+- **Session history and saved work aren't redacted.** Saved work is the agent's files and
+  commits as they were. The history is Claude Code's own record and holds file
   contents and command output in full. Redacting it would break resume. It is kept
   for its owner only, until they delete it, and a secret the agent read is in it.
 - **A program in the instance can fill the owner's disk through the log.** Nothing limits

@@ -1,6 +1,6 @@
 # Plan: Keelson v1
 
-Status: **Phase 1 under way (1.1 to 1.4, 1.6 and 1.7 done).** D18's terms
+Status: **Phase 1 under way (1.1 to 1.4 and 1.6 to 1.9 done).** D18's terms
 question goes to Anthropic, and only the first public release (9.2) waits for the answer. Created 2026-12-05. Revised 2026-12-08 after an
 audit of the plan, and 2026-12-10 after a gap review (see **Revision notes** at the
 end). Tick a step's checkbox and add its **Progress log** row in the PR that completes
@@ -415,7 +415,7 @@ question that blocks Phase 1.
   to three digits. `up` prints it, `list` shows it from the state store, and `up` warns when
   it is over `agent.context_budget_tokens`. An instance comes up without it if Claude Code's
   answer can't be read.
-- [ ] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
+- [x] **1.8 Saved work.** Before `down`, a stop or an idle timeout, uncommitted
   changes and unpushed commits are saved to the state store. `keelson up --resume
   <instance>` restores them into a new instance. A test kills an instance mid-edit
   and gets the work back. Another plants Git hooks and config in the agent's repo and
@@ -432,7 +432,10 @@ question that blocks Phase 1.
   `.env`, a file under `node_modules` and a commit only the reflog had. Decide here
   which of those saving takes, and say in `docs/manifest.md` (**Running it**) what it
   leaves.
-- [ ] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
+  As built (`docs/architecture.md`, **Saved work**): one way for running and dead instances, in a
+  container of its own. A commit only the reflog had is saved, and ignored files are named
+  and left (D33). A stop saves nothing by itself: the files are in the stopped container.
+- [x] **1.9 End-to-end test in CI.** CI builds the sample project's image, runs `up`,
   a scripted session with the model stubbed, and `down`, then checks nothing is left
   behind. It runs on every PR from here on.
   It runs with the fake sign-in (0.6): CI has no browser, and the sample project
@@ -441,6 +444,9 @@ question that blocks Phase 1.
   sample in CI and checks that nothing is left. This step adds the session.
   From 1.4: the same file now runs whole sessions there, against a stand-in for the model.
   What is left is one script that goes from `build` to `down` as a user would.
+  As built, it is the test "from a build to a change made in an instance" in that file, not a
+  file of its own: every command looks at every instance, so two files would disturb
+  each other.
 - [ ] **1.10 Quickstart and `keelson doctor`.** `doctor` checks Docker, disk, the
   registry and credentials, and says how to fix what's wrong. The README quickstart
   takes a new user from clone to an attached instance of the sample project, building
@@ -476,8 +482,9 @@ with permission prompts on. The spike's findings are folded into
 - [ ] **2.3 Teardown that always runs.** Runs on `down`, on errors and on interrupt.
   It saves work first (1.8), then checks that no containers, volumes or networks are
   left behind.
-- [ ] **2.4 Idle timeout.** After the manifest's `limits.idle_timeout`, save work,
-  stop the instance and log it. `up --resume` brings it back. A valid duration can
+- [ ] **2.4 Idle timeout.** After the manifest's `limits.idle_timeout`,
+  stop the instance and log it. Its files stay in the stopped container, so nothing has to
+  be saved first (1.8). `up --resume` brings it back. A valid duration can
   be longer than one Node timer holds: past 2^31 - 1 ms (about 24.8 days)
   `setTimeout` fires after 1 ms, with only a warning. Check the clock or chain
   timers, here and for `max_time` (1.4) and `max_lifetime` (8.6), and test a
@@ -871,12 +878,13 @@ step, check that real use still calls for it.
 | D24 | May `keelson build` run on Docker's older image store? | No. Only with the containerd image store does a locally built image have the digest `docker run` and a registry agree on, which is what the lock file records. The build checks first and says how to turn the store on. Cost: a Linux host on Docker Engine's default changes one daemon setting | **Containerd store required** (2026-12-16) |
 | D25 | How does `up` bring in a base branch that has moved, and who runs setup again? | A build on top of the locked image: it checks out the new commit, runs setup only if a file in `image.setup_inputs` changed, and copies the guardrails back from the locked image, since setup runs as root. The alternatives: running setup in the agent's container, which has no route out and would keep whatever setup left running; or refusing until someone rebuilds, which makes every dependency change wait for a new lock file. Cost: a short build at `up`, and image digests that differ between machines (the fingerprint in 7.4 doesn't use them) | **As recommended** (2026-12-22) |
 | D26 | How does the owner say where `up` reads the rules from? | A repository's URL means its base branch, and a path means files on this machine. With neither, `up` prints how it is used: `./keelson.yaml` as a default would let a checked-out agent branch set its own instance's rules. Cost: more to type | **As recommended** (2026-12-22) |
-| D27 | What does `down` do with unsaved work before 1.8 can save it? | Refuse, and name `--discard`. It also refuses when it can't check, because the instance is stopped. Unsaved work is what Git shows in `/workspace`: ignored files, and files anywhere else, aren't checked. Cost: a project whose setup leaves changes in the checkout needs the flag every time until 1.8 | **As recommended** (2026-12-22) |
+| D27 | What does `down` do with unsaved work before 1.8 can save it? | Refuse, and name `--discard`. It also refuses when it can't check, because the instance is stopped. Unsaved work is what Git shows in `/workspace`: ignored files, and files anywhere else, aren't checked. Cost: a project whose setup leaves changes in the checkout needs the flag every time until 1.8 | **As recommended** (2026-12-22). Ended by 1.8 |
 | D28 | What happens to an attached session when its terminal closes? | Claude Code carries on in the instance until its turn ends or it asks something. The next `attach` ends that process and reopens the conversation, and a second terminal takes over from the first. The alternatives: a terminal multiplexer in every image, to return to the live process, which is one more pinned tool per architecture; or refusing without a flag, which every closed lid would then need. Cost: taking over interrupts a turn that is still running | **As recommended** (2026-12-23) |
 | D29 | Which conversation do `attach` and `run` use? | `attach` continues the instance's latest, one a run left included, and `--new` starts another. `run` starts a new one, so unrelated tasks don't share a growing context, and `--continue` carries on the latest. `run` refuses while another session is open | **As recommended** (2026-12-23) |
 | D30 | How long are saved conversations kept? | Until someone deletes them, as event logs are. They are unredacted, so only the owner's account can read the directory. `down --discard` deletes the instance's. Cost: they add up until the owner clears them | **As recommended** (2026-12-23) |
 | D31 | Who registers the GitHub App that owners sign in through? | Each team its own: it controls the permissions and depends on nobody else. The alternative, one that Keelson publishes, is easier to adopt and gives every adopter the same permissions and one maintainer to rely on; it could be added later as a default. Cost: a set-up step before a team's first `up`, which the quickstart (1.10) covers | **As recommended** (2026-12-28) |
 | D32 | May a `keelson run` write Claude Code's own memory in its instance? | Yes, until 4.2. A run can edit the checkout already, its `CLAUDE.md` included, so blocking this alone closes little, and the memory goes with the instance. Cost: what one run read can steer a later session in the same instance, with nobody having reviewed it | **As recommended** (2026-12-28) |
+| D33 | What of `/workspace` does `down` save? | All that Git tracks or would add, stashes, and commits nothing leads to any more. Files Git ignores are left out and named before anything is removed: they can hold secrets or be very large, and setup usually makes them again. The alternative, saving small ignored files too, puts their secrets on the owner's disk. Cost: a `.env` edited by hand is lost unless it is copied out first | **As recommended** (2026-12-28) |
 
 ## 7. Progress log
 
@@ -896,6 +904,8 @@ step, check that real use still calls for it.
 | 1.4 | #15 | 2026-12-23 | `keelson run`, `attach` on the latest conversation, the local state store, and D28 to D30. Tested in instances against a stand-in for the model. Found on the way: a terminal session started in auto mode, now off in managed settings; a closed terminal leaves Claude Code running; a repository's own MCP servers start in a headless run without asking, so a run loads none; and an amd64 image built on an arm64 machine held an arm64 toolbox, which would have failed `up` on a real amd64 machine. Steps 1.2, 1.5, 1.8, 1.9 and 3.7 changed |
 | 1.7 | #15 | 2026-12-23 | `up` measures the starting context with `/context` and `list` shows it. The sample starts at about 13,100 tokens |
 | 1.6 | #16 | 2026-12-28 | The keeper writes the event log: tool calls and usage from Claude Code's telemetry, lifecycle and run ends from the CLI, redacted, on a directory only that keeper has. D31 and D32 settled. Tested in instances: a planted secret, a refused call, a terminal session that was ended, and a keeper's crash |
+| 1.8 | #17 | 2026-12-28 | `down` saves the work and conversations of an instance, running or dead, and `up --resume` puts them into a new one on the same commit. `list --saved`, D33. Git runs on a copy, in a container with no network, through a repository of Keelson's own. Tested with an instance killed mid-edit and with programs planted in its Git config and hooks. Found on the way: `up` leaves the image's old commit in the checkout when the base has moved, which looked like lost work |
+| 1.9 | #17 | 2026-12-28 | A test that goes from `build` to `down` and back with the command itself, on every PR |
 
 ## 8. Revision notes
 

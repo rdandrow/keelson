@@ -1,17 +1,18 @@
-// The life of an instance (plan steps 1.3, 1.4 and 1.6): up, resume, list, attach, run
+// The life of an instance (plan steps 1.3, 1.4, 1.6 and 1.8): up, resume, list, attach, run
 // and down. It decides what happens and in what order, and has it logged; the backend
 // does it.
 import { randomBytes } from "node:crypto";
-import type { Backend, Group, Labels, PartState } from "./backend.ts";
+import { COPIES, type Backend, type Group, type Labels, type PartState } from "./backend.ts";
 import { WORKSPACE } from "./image.ts";
-import type { Identity } from "./identity.ts";
+import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
 import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
-import type { Rules } from "./rules.ts";
+import { sameRepo, type Rules } from "./rules.ts";
+import { findWork, holdsWork, keepWork, readWork, restoreWork, savedWork, workPrefix, type LeftOut, type SavedWork } from "./saved-work.ts";
 import { escapeText } from "./schema.ts";
-import { endSessions, measureContext, openSession, readOutcome, runLimits, runTask, savedContext, saveContext, saveSessions, sessionPrefix, SHELL, skipFirstStart, type Outcome } from "./session.ts";
+import { endSessions, hasSessions, measureContext, openSession, readOutcome, restoreSessions, runLimits, runTask, savedContext, saveContext, saveSessions, sessionDirectory, sessionPrefix, SHELL, skipFirstStart, type Outcome } from "./session.ts";
 import { validKey, type StateStore } from "./state-store.ts";
 import { Failure, firstLine, type Tools } from "./tools.ts";
 
@@ -19,6 +20,7 @@ export interface Context {
   backend: Backend;
   identity: Identity;
   store: StateStore;
+  lastOwner: LastOwner;
   tools: Tools;
   keelsonRoot: string;
   keelsonVersion: string;
@@ -124,18 +126,43 @@ async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<v
   await note(labels, { type: "lifecycle", action: "destroy", status: "ok", ...(reason === undefined ? {} : { reason }) }, "store", ctx);
 }
 
+// Signs the owner in: of the instance or the saved work that `of` is about, if it is given.
+// Only then is it remembered who that was, for the commands on saved work: the wrong
+// account would hide the owner's.
+async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promise<SignIn> {
+  const signed = await ctx.identity.signIn(repo, ctx.signal);
+  if (of !== undefined) checkOwner(of, signed);
+  remember(signed.owner, ctx);
+  return signed;
+}
+
+const ownerOf = ({ owner, ownerId }: Labels): Owner => ({ login: owner, id: Number(ownerId) });
+
+// Not worth failing most commands for: one that removes an instance may be what frees the disk.
+function remember(owner: Owner, ctx: Context): void {
+  try {
+    ctx.lastOwner.write(owner);
+  } catch (e) {
+    logged(ctx)(e);
+  }
+}
+
 function interrupted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new Failure("interrupted");
 }
 
-// Makes an instance and returns its labels. Whatever a failure or an interrupt leaves
-// half made is removed.
-export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Context): Promise<Labels> {
+// Makes an instance and returns its labels, with a removed one's saved work in it if that
+// is given. Whatever a failure or an interrupt leaves half made is removed.
+export async function up(rules: Rules, options: { sourceDir?: string; work?: SavedWork }, ctx: Context): Promise<Labels> {
   const { backend, identity, signal } = ctx;
   const { manifest, lock } = rules;
   const platform = await backend.platform();
   checkLock(manifest, lock, platform);
-  const signIn = await identity.signIn(manifest.project.repo, signal);
+  const { sourceDir, work } = options;
+  if (work !== undefined && !sameRepo(manifest.project.repo, work.labels.repo)) {
+    throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
+  }
+  const signed = await signIn(manifest.project.repo, work?.labels, ctx);
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -144,8 +171,8 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
   try {
     const labels = {
       instance: id,
-      owner: signIn.owner.login,
-      ownerId: String(signIn.owner.id),
+      owner: signed.owner.login,
+      ownerId: String(signed.owner.id),
       project: manifest.project.name,
       repo: manifest.project.repo,
       created: ctx.now().toISOString(),
@@ -153,16 +180,26 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
       runMaxTurns: String(manifest.limits.run.max_turns),
       runMaxTime: manifest.limits.run.max_time,
     };
-    const images = await instanceImages({ ...rules, ...options, platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools);
+    // The rules are the base branch's as it is now, and the code is what the work was
+    // done on: a later base is the agent's to merge, not something to find changed.
+    const from = work === undefined ? rules : { ...rules, commit: work.labels.commit };
+    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools).catch((e: unknown) => {
+      // One with submodules can't be moved to another commit, and a new build doesn't help.
+      if (!(e instanceof Failure) || work === undefined || lock.source.commit === work.labels.commit) throw e;
+      throw new Failure(`${e.message}. The saved work of ${work.labels.instance} started from ${work.labels.commit}, and keelson.lock is for ${lock.source.commit}. If that is why, check out a keelson.yaml and keelson.lock that were for that commit, and name them: keelson up --resume ${work.labels.instance} <manifest>`);
+    });
     interrupted(signal);
+    if (work !== undefined && images.commit !== work.labels.commit) {
+      throw new Failure(`the saved work of ${work.labels.instance} started from ${work.labels.commit}, and ${escapeText(sourceDir ?? manifest.project.repo)} is at ${images.commit}. Check that commit out there first`);
+    }
     made = { ...labels, commit: images.commit };
     const mount = { ...(await ctx.store.mount(eventsPrefix(made))), target: EVENTS_DIRECTORY };
     await backend.create({ labels: made, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory, mount });
     interrupted(signal);
-    await identity.keep(id, signIn);
+    await identity.keep(id, signed);
     // The keeper first: the agent's container never runs without one, nor before the log
     // has its first line.
-    await startKeeper(id, signIn.credentials, ctx);
+    await startKeeper(id, signed.credentials, ctx);
     const digest = images.image.slice(images.image.lastIndexOf("@") + 1);
     await record(made, { type: "lifecycle", action: "create", status: "ok", project: made.project, backend: "docker", image: digest, keelson: made.version }, "keeper", ctx);
     await backend.start(id, "agent");
@@ -171,6 +208,12 @@ export async function up(rules: Rules, options: { sourceDir?: string }, ctx: Con
     const r = await backend.exec(id, "agent", ["git", "-C", WORKSPACE, "switch", "--quiet", "--create", workBranch(id)]);
     if (r.code !== 0) throw new Failure(`can't create the work branch: ${escapeText(firstLine(r.stderr))}`);
     interrupted(signal);
+    if (work !== undefined) {
+      await restoreWork(work, id, workBranch(id), backend, ctx.store);
+      await restoreSessions(work.labels, id, backend, ctx.store);
+      await record(made, { type: "lifecycle", action: "restore_work", status: "ok", reason: `from ${work.labels.instance}` }, "keeper", ctx);
+      interrupted(signal);
+    }
     await firstContext(made, manifest.agent.context_budget_tokens, ctx);
     return made;
   } catch (e) {
@@ -269,6 +312,7 @@ async function inspect(ctx: Context): Promise<Instance[]> {
       const instance: Instance = { group, status: "unguarded", locked: [] };
       try {
         await ctx.backend.stop(id, "agent");
+        instance.group = { ...group, parts: { ...group.parts, agent: "stopped" } };
         await note(group.labels, { type: "lifecycle", action: "stop", status: "ok", reason: "its keeper wasn't running" }, "store", ctx);
       } catch (e) {
         // The commands on this instance say so. The others still work.
@@ -323,7 +367,7 @@ export async function list(ctx: Context): Promise<Instance[]> {
   return instances;
 }
 
-class NoInstance extends Failure {}
+export class NoInstance extends Failure {}
 
 async function find(id: string, ctx: Context): Promise<Instance> {
   const instance = (await inspect(ctx)).find((i) => i.group.labels.instance === id);
@@ -336,15 +380,20 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
 async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
-  const { instance: id, owner, ownerId, repo } = group.labels;
+  const { instance: id, repo } = group.labels;
   const stored = await ctx.identity.stored(id);
-  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) return { credentials: stored, renewed: false };
-  const signIn = await ctx.identity.signIn(repo, ctx.signal);
-  if (String(signIn.owner.id) !== ownerId) {
-    throw new Failure(`${id} belongs to ${escapeText(owner)}, and you signed in as ${escapeText(signIn.owner.login)}`);
+  if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
+    // What `down` saves is looked for under who used Keelson last.
+    remember(ownerOf(group.labels), ctx);
+    return { credentials: stored, renewed: false };
   }
-  await ctx.identity.keep(id, signIn);
-  return { credentials: signIn.credentials, renewed: true };
+  const signed = await signIn(repo, group.labels, ctx);
+  await ctx.identity.keep(id, signed);
+  return { credentials: signed.credentials, renewed: true };
+}
+
+function checkOwner({ instance, owner, ownerId }: Labels, { owner: signed }: SignIn): void {
+  if (String(signed.id) !== ownerId) throw new Failure(`${instance} belongs to ${escapeText(owner)}, and you signed in as ${escapeText(signed.login)}`);
 }
 
 // Starts a stopped or paused instance again, with every file in it as it was.
@@ -439,66 +488,127 @@ function runEvent(outcome: Outcome, interrupt: boolean): NewEvent | undefined {
   }
 }
 
-// Removes an instance. Until saved work exists (plan step 1.8), one that holds work
-// nothing else has is removed only when the owner says to discard it.
-export async function down(id: string, options: { discard: boolean }, ctx: Context): Promise<void> {
-  const instance = await find(id, ctx).catch(async (e: unknown) => {
-    // One removed behind Keelson's back leaves its sign-in. The same is seen when the
-    // instance runs on another Docker engine, so only the owner can say it is gone.
+// Removes an instance, once its work and conversations are saved. Returns what was saved,
+// or undefined when there was nothing to save.
+export async function down(id: string, options: { discard: boolean }, ctx: Context): Promise<SavedWork | undefined> {
+  let instance: Instance;
+  try {
+    instance = await find(id, ctx);
+  } catch (e) {
     if (!(e instanceof NoInstance)) throw e;
-    if (!options.discard) throw new Failure(`${e.message}. If it was removed without Keelson, keelson down --discard ${escapeText(id)} deletes its sign-in from this machine`);
-    await ctx.identity.forget(id);
-    // Whose it was, and so where they are, went with its labels.
-    throw new Failure(`${e.message}. Any sign-in this machine held for it is deleted. Conversations saved from it stay in ${escapeText(ctx.store.place)}, in a directory named ${escapeText(id)}`);
-  });
+    await downSaved(id, options.discard, e, ctx);
+    return undefined;
+  }
   await authorize(instance, ctx, false);
-  const { labels, parts } = instance.group;
-  const discardSaved = async () => {
-    const prefix = sessionPrefix(labels);
-    if (validKey(prefix.slice(0, -1))) await ctx.store.delete(prefix);
-  };
+  const { labels } = instance.group;
+  let saved: SavedWork | undefined;
   if (options.discard) {
-    // The conversations go with it (plan D30), and first: once the instance is gone
-    // nothing says where they are. Labels that aren't Keelson's own name none.
-    await discardSaved();
+    // What was saved goes with it (plan D30), and first, so that a failure can be tried
+    // again.
+    await discardSaved(labels, ctx);
   } else {
     if (instance.problem !== undefined) throw new Failure(instance.problem);
-    const check = async () => {
-      const why = await unsaved(instance, ctx);
-      if (why !== undefined) throw new Failure(`${id} ${why}. Keelson can't save work yet (plan step 1.8): run keelson down --discard ${id} to delete it`);
-    };
-    await check();
-    if (!neverRan(parts.agent)) {
-      await ctx.backend.exec(id, "agent", endSessions());
-      // A session a closed terminal left can have written since. Nothing does now.
-      await check();
-      await saveSessions(labels, ctx.backend, ctx.store);
+    // Saved work is looked for under this owner, so not knowing them would lose it.
+    try {
+      ctx.lastOwner.write(ownerOf(labels));
+    } catch (e) {
+      throw new Failure(`${id} isn't removed, since its saved work couldn't be found again: ${text(e)}`);
     }
+    saved = await save(instance, ctx);
   }
   await destroy(labels, ctx);
   // After it, so a removal that failed can be tried again.
   await ctx.identity.forget(id);
   // Again: an attach or a run that was ending in another terminal may have saved since.
   // If this fails, its message says what is left where.
-  if (options.discard) await discardSaved();
+  if (options.discard) await discardSaved(labels, ctx);
+  return saved;
+}
+
+// `down` on an instance that isn't there. One removed behind Keelson's back leaves its
+// sign-in. The same is seen when the instance runs on another Docker engine, so only the
+// owner can say it is gone.
+async function downSaved(id: string, discard: boolean, missing: NoInstance, ctx: Context): Promise<void> {
+  const owner = ctx.lastOwner.read();
+  // Of this instance, whichever project it was of.
+  const kept = owner === undefined ? [] : (await ctx.store.list(`${owner.id}/`)).filter((key) => /^(work|sessions)$/.test(key.split("/")[2] ?? "") && key.split("/")[3] === id);
+  if (!discard) {
+    const discarding = `keelson down --discard ${escapeText(id)} deletes`;
+    if (kept.some((key) => key.split("/")[2] === "work")) throw new Failure(`${id} is removed already, and its work is saved: keelson up --resume ${id} brings it back, and ${discarding} it`);
+    throw new Failure(`${missing.message}. If it was removed without Keelson, ${discarding} its sign-in from this machine`);
+  }
+  await ctx.identity.forget(id);
+  for (const prefix of new Set(kept.map((key) => `${key.split("/").slice(0, 4).join("/")}/`))) await ctx.store.delete(prefix);
+  if (kept.length === 0) throw new Failure(`${missing.message}, and nothing of it is saved. Any sign-in this machine held for it is deleted`);
+}
+
+// Labels that aren't Keelson's own name nothing in the store.
+async function discardSaved(labels: Labels, ctx: Context): Promise<void> {
+  for (const prefix of [workPrefix(labels), sessionPrefix(labels)]) if (validKey(prefix.slice(0, -1))) await ctx.store.delete(prefix);
 }
 
 const neverRan = (agent: PartState) => agent === "created" || agent === "missing";
 
-// Why removing the instance could lose work, or undefined when it can't. Git runs in
-// the instance, on the agent's repository, and what it prints is the agent's word: this
-// guards against a mistake, not against the agent.
-async function unsaved({ group, status }: Instance, ctx: Context): Promise<string | undefined> {
-  const { instance: id, commit } = group.labels;
-  if (neverRan(group.parts.agent)) return undefined;
-  if (status === "stopped" || status === "unguarded" || status === "paused") return `is ${status === "paused" ? status : "stopped"}, so it can't be checked for unsaved work (keelson up --resume starts it)`;
-  const git = (...args: string[]) => ctx.backend.exec(id, "agent", ["git", "-C", WORKSPACE, ...args]);
-  const changes = await git("status", "--porcelain");
-  const commits = await git("rev-list", "--count", "HEAD", "--all", "--not", commit);
-  if (changes.code !== 0 || commits.code !== 0) return "can't be checked for unsaved work";
-  const found = [
-    ...(changes.stdout.trim() === "" ? [] : ["uncommitted changes"]),
-    ...(commits.stdout.trim() === "0" ? [] : ["commits nothing else has"]),
-  ];
-  return found.length === 0 ? undefined : `has ${found.join(" and ")}`;
+// Saves what an instance holds. It is stopped first, so that nothing changes a file while
+// they are read, and what is read is a copy in a container of its own: it works the same
+// for an instance that died, and no program the agent could have changed takes part.
+async function save({ group }: Instance, ctx: Context): Promise<SavedWork | undefined> {
+  const { backend, store, tools } = ctx;
+  const { labels, parts } = group;
+  const { instance: id } = labels;
+  if (parts.agent === "missing") tools.log(`the container ${id} worked in is gone, so there is nothing to save`);
+  if (neverRan(parts.agent)) return undefined;
+  let stopped = parts.agent === "stopped";
+  tools.log(`saving the work in ${id}: a large checkout takes a while`);
+  try {
+    // A session that is asked to end writes what it has.
+    if (parts.agent === "running") await backend.exec(id, "agent", endSessions());
+    if (!stopped) await backend.stop(id, "agent");
+    stopped = true;
+    await backend.openCopy(id);
+    try {
+      const directory = await sessionDirectory(id, backend);
+      if (await backend.copy(id, directory)) await saveSessions(labels, backend, store, { part: "copy", path: `${COPIES}/${directory.split("/").at(-1)}` });
+      const { bundle, left, ...work } = await readWork(labels, backend);
+      sayLeft(left, ctx);
+      if (!holdsWork(work) && !(await hasSessions(labels, store))) {
+        // A removal that failed may have saved work that has been undone since.
+        await store.delete(workPrefix(labels));
+        return undefined;
+      }
+      const saved: SavedWork = { v: 0, labels, branch: workBranch(id), saved: ctx.now().toISOString(), ...work };
+      await keepWork(saved, bundle, store);
+      await noteEnd(labels, { type: "lifecycle", action: "save_work", status: "ok" }, ctx);
+      return saved;
+    } finally {
+      await backend.closeCopy(id).catch(logged(ctx));
+    }
+  } catch (e) {
+    if (!(e instanceof Failure)) throw e;
+    await noteEnd(labels, failed("save_work", e), ctx);
+    throw new Failure(`can't save the work in ${id}, so it isn't removed: ${e.message}. ${stopped ? `It is stopped: keelson up --resume ${id} starts it again, and` : "Try again, or"} keelson down --discard ${id} deletes it with its work`);
+  }
+}
+
+// Told before anything is removed. The names are the agent's.
+function sayLeft({ ignored, ignoredCount, worktrees, unfinished }: LeftOut, ctx: Context): void {
+  const SHOWN = 10;
+  if (ignoredCount > 0) {
+    const more = ignoredCount - Math.min(ignored.length, SHOWN);
+    ctx.tools.log(`not saved, because Git ignores it: ${ignored.slice(0, SHOWN).map(escapeText).join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
+  }
+  if (worktrees.length > 0) ctx.tools.log(`not saved, though its commits are: the worktree ${worktrees.map(escapeText).join(", ")}`);
+  if (unfinished) ctx.tools.log("a merge or a rebase was going on: its files are saved as they were, and the merge or rebase itself isn't");
+}
+
+// The owner's removed instances whose work is saved.
+export async function listSaved(ctx: Context): Promise<SavedWork[]> {
+  const owner = ctx.lastOwner.read();
+  return owner === undefined ? [] : savedWork(String(owner.id), ctx.store, logged(ctx));
+}
+
+// One of them.
+export async function savedInstance(id: string, ctx: Context): Promise<SavedWork | undefined> {
+  const owner = ctx.lastOwner.read();
+  return owner === undefined ? undefined : findWork(id, String(owner.id), ctx.store);
 }

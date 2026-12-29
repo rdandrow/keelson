@@ -10,16 +10,17 @@ import { fileURLToPath } from "node:url";
 import type { Backend } from "./backend.ts";
 import { build, parsePlatform } from "./build.ts";
 import { dockerBackend } from "./docker-backend.ts";
-import { noSignInYet, type Identity } from "./identity.ts";
+import { lastOwnerFile, noSignInYet, type Identity, type LastOwner } from "./identity.ts";
 import type { CredentialName } from "./keeper.ts";
-import { attach, down, list, resume, run as runInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
+import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
 import { readRules, type Rules } from "./rules.ts";
+import { holdsWork, type SavedWork } from "./saved-work.ts";
 import type { Outcome } from "./session.ts";
 import { localStore, localStorePath, type StateStore } from "./state-store.ts";
-import { Failure, message, type Tools } from "./tools.ts";
+import { Failure, message, type ExecResult, type Tools } from "./tools.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export interface RunResult {
@@ -46,9 +47,13 @@ Usage:
                                   keelson.lock next to it
       --source <directory>        With a manifest: use the commit checked out in this
                                   directory as the app's code
-  keelson up --resume <instance>  Start a stopped or paused instance again
+  keelson up --resume <instance>  Start a stopped or paused instance again, or make a new
+                                  one with the work and conversations of one that was
+                                  removed. The rules come from the project's repository,
+                                  or from a manifest given after it, as above
   keelson list                    Show every instance: its owner, age, the size of its
                                   starting context, and status
+      --saved                     Show the removed instances whose work is saved
   keelson attach <instance>       Open Claude Code in an instance, on this terminal, at
                                   its latest conversation. Ends a session left open
       --new                       Start a new conversation
@@ -57,9 +62,9 @@ Usage:
                                   read, and edit files in the checkout and Claude Code's
                                   own memory. It has no shell
       --continue                  Carry on the latest conversation
-  keelson down <instance>         Remove an instance
-      --discard                   Even if it holds work that is nowhere else, and
-                                  delete its saved conversations
+  keelson down <instance>         Save an instance's work and conversations, and remove it.
+                                  Files Git ignores aren't saved: it names them
+      --discard                   Save nothing, and delete what is saved of it already
   keelson --version               Print the version
   keelson --help                  Show this help
 
@@ -96,17 +101,32 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
   return {
   exec(command, args, options = {}) {
     return new Promise((resolve, reject) => {
+      const env = { ...environment(), ...options.env };
+      const source = options.from && spawn(options.from.command, options.from.args, { cwd: options.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       const child = spawn(command, args, {
         cwd: options.cwd,
-        env: { ...environment(), ...options.env },
+        env,
         // A build's progress goes straight to the user. Its result is read from
         // files and from standard output, never from the progress.
-        stdio: options.interactive ? "inherit" : [options.input === undefined ? "ignore" : "pipe", "pipe", options.show ? "inherit" : "pipe"],
+        stdio: options.interactive ? "inherit" : [options.input === undefined && source === undefined ? "ignore" : "pipe", "pipe", options.show ? "inherit" : "pipe"],
       });
       // A command that ends without reading its input closes the pipe. Its exit code
       // says what happened; the failed write adds nothing.
       child.stdin?.on("error", () => {});
-      child.stdin?.end(options.input);
+      let sourceFailed: Promise<ExecResult | undefined> = Promise.resolve(undefined);
+      if (source === undefined) child.stdin?.end(options.input);
+      else {
+        let said = "";
+        source.stderr?.setEncoding("utf8").on("data", (chunk: string) => (said += chunk));
+        source.stdout?.pipe(child.stdin as NodeJS.WritableStream);
+        // One that nobody reads any more would wait for ever.
+        child.on("close", () => source.stdout?.destroy());
+        sourceFailed = new Promise((done) => source.on("close", (code) => done(code === 0 ? undefined : { code: code ?? 1, stdout: "", stderr: said })));
+        source.on("error", (e) => {
+          child.kill();
+          reject(e);
+        });
+      }
       let stdout = "";
       let stderr = "";
       // Output arrives in pieces that can end inside a character, so each stream is
@@ -121,7 +141,12 @@ export function createTools(progress: { write(chunk: Buffer | string): unknown }
       });
       child.stderr?.on("data", (chunk: string) => (stderr += chunk));
       child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      child.on("close", async (code) => {
+        const own = { code: code ?? 1, stdout, stderr };
+        const failed = await sourceFailed;
+        // A source cut short because its reader failed isn't the reason.
+        resolve(failed === undefined || (own.code !== 0 && failed.stderr === "") ? own : failed);
+      });
     });
   },
   async fetchText(url) {
@@ -139,6 +164,7 @@ export interface InstanceIo {
   backend: Backend;
   identity: Identity;
   store: StateStore;
+  lastOwner: LastOwner;
   signal: AbortSignal;
   now(): Date;
   sleep(ms: number): Promise<void>;
@@ -229,6 +255,7 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     backend: io.backend ?? dockerBackend(tools),
     identity: io.identity ?? noSignInYet,
     store: io.store ?? localStore(localStorePath()),
+    lastOwner: io.lastOwner ?? lastOwnerFile(join(localStorePath(), "owner.json")),
     keelsonRoot: KEELSON_ROOT,
     keelsonVersion: pkg.version,
     now: io.now ?? (() => new Date()),
@@ -273,46 +300,75 @@ async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Pr
   if ("error" in p) return usageError(p.error as string);
   const source = p.options.get("--source");
   const resumed = p.options.get("--resume");
+  let work: SavedWork | undefined;
   if (resumed !== undefined) {
-    if (p.argument !== undefined || source !== undefined) return usageError("--resume takes an instance and nothing else");
-    await resume(resumed, ctx);
-    return { code: 0, stdout: `${resumed}: running\n`, stderr: "" };
+    try {
+      await resume(resumed, ctx);
+      if (p.argument !== undefined || source !== undefined) ctx.tools.log("it was started as it is: a manifest and --source are for one that was removed");
+      return { code: 0, stdout: `${resumed}: running\n`, stderr: "" };
+    } catch (e) {
+      if (!(e instanceof NoInstance)) throw e;
+      work = await savedInstance(resumed, ctx);
+      if (work === undefined) {
+        const owner = ctx.lastOwner.read();
+        throw new Failure(`${e.message}, and keelson list --saved the removed ones whose work is saved${owner === undefined ? "" : `, for ${escapeText(owner.login)}, who used Keelson last on this machine`}`);
+      }
+    }
   }
+  const target = p.argument ?? work?.labels.repo;
   // No default: ./keelson.yaml may be on a branch an agent wrote, and the manifest sets
   // what the next instance is allowed.
-  if (p.argument === undefined) return usageError("up needs a repository's URL, or a manifest's path");
+  if (target === undefined) return usageError("up needs a repository's URL, or a manifest's path");
   let rules: Rules;
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(p.argument)) {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)) {
     if (source !== undefined) return usageError("--source goes with a manifest's path, not a repository's URL");
     // As the manifest's project.repo is: no credential, no space, and no other scheme.
-    if (!/^https:\/\/[^\s#?@]+$/.test(p.argument)) return usageError(`a repository's URL is https:// with no sign-in in it`);
-    rules = await readRules(p.argument, pkg.version, ctx.tools);
+    if (!/^https:\/\/[^\s#?@]+$/.test(target)) return usageError(`a repository's URL is https:// with no sign-in in it`);
+    rules = await readRules(target, pkg.version, ctx.tools);
   } else {
-    const read = readManifest(p.argument, io);
+    const read = readManifest(target, io);
     if ("failed" in read) return read.failed;
-    const lock = readLock(p.argument, io, "");
+    const lock = readLock(target, io, "");
     if ("failed" in lock) return lock.failed;
     if (lock.lock === undefined) throw new Failure(`there is no ${lock.shown}. Run keelson build first`);
     rules = { manifest: read.manifest, lock: lock.lock };
   }
-  const labels = await up(rules, source === undefined ? {} : { sourceDir: resolve(source) }, ctx);
+  const labels = await up(rules, { ...(source === undefined ? {} : { sourceDir: resolve(source) }), ...(work === undefined ? {} : { work }) }, ctx);
   return {
     code: 0,
-    stdout: `${labels.instance}: running, on branch ${workBranch(labels.instance)} from ${labels.commit}\n`,
+    stdout: `${labels.instance}: running, on branch ${workBranch(labels.instance)} from ${labels.commit}${work === undefined ? "" : `, with the work saved from ${work.labels.instance}`}\n`,
     stderr: "",
   };
 }
 
 async function listCommand(args: readonly string[], ctx: Context): Promise<RunResult> {
-  const p = parse(args, [], []);
+  const p = parse(args, [], ["--saved"]);
   if ("error" in p) return usageError(p.error as string);
   if (p.argument !== undefined) return usageError(`unexpected argument: ${escapeText(p.argument)}`);
+  if (p.options.has("--saved")) {
+    const saved = await listSaved(ctx);
+    if (saved.length === 0) return { code: 0, stdout: "No saved work.\n", stderr: "" };
+    return { code: 0, stdout: table([["INSTANCE", "PROJECT", "SAVED", "WORK"], ...saved.map((work) => [escapeText(work.labels.instance), escapeText(work.labels.project), `${age(work.saved, ctx.now())} ago`, contents(work)])]), stderr: "" };
+  }
   const instances = await list(ctx);
   if (instances.length === 0) return { code: 0, stdout: "No instances.\n", stderr: "" };
-  const rows = [["INSTANCE", "OWNER", "AGE", "CONTEXT", "STATUS"], ...instances.map((i) => row(i, ctx.now()))];
-  const widths = [0, 1, 2, 3].map((column) => Math.max(...rows.map((r) => (r[column] as string).length)));
-  const lines = rows.map((r) => r.map((cell, i) => (i < 4 ? cell.padEnd(widths[i] as number) : cell)).join("  "));
-  return { code: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
+  return { code: 0, stdout: table([["INSTANCE", "OWNER", "AGE", "CONTEXT", "STATUS"], ...instances.map((i) => row(i, ctx.now()))]), stderr: "" };
+}
+
+// The last column isn't padded.
+function table(rows: string[][]): string {
+  const widths = (rows[0] as string[]).map((_, column) => Math.max(...rows.map((r) => (r[column] as string).length)));
+  return rows.map((r) => `${r.map((cell, i) => (i < r.length - 1 ? cell.padEnd(widths[i] as number) : cell)).join("  ")}\n`).join("");
+}
+
+// What saved work consists of.
+function contents(work: SavedWork): string {
+  const many = (n: number, one: string, more = `${one}s`) => (n === 0 ? [] : [`${n} ${n === 1 ? one : more}`]);
+  if (!holdsWork(work)) return "conversations only";
+  return [
+    ...(work.changed ? ["changed files"] : []), ...many(work.commits, "commit"), ...many(work.stashes, "stash", "stashes"),
+    ...many(work.lost, "commit on no branch", "commits on no branch"),
+  ].join(", ");
 }
 
 const CREDENTIAL_NAMES: Record<CredentialName, string> = { github: "GitHub", model: "the model" };
@@ -386,8 +442,9 @@ async function downCommand(args: readonly string[], ctx: Context): Promise<RunRe
   const p = parse(args, [], ["--discard"]);
   if ("error" in p) return usageError(p.error as string);
   if (p.argument === undefined) return usageError("down needs an instance");
-  await down(p.argument, { discard: p.options.has("--discard") }, ctx);
-  return { code: 0, stdout: `${p.argument}: removed\n`, stderr: "" };
+  const saved = await down(p.argument, { discard: p.options.has("--discard") }, ctx);
+  const how = saved && `. Saved: ${contents(saved)}. keelson up --resume ${p.argument} brings it back`;
+  return { code: 0, stdout: `${p.argument}: removed${how ?? ""}\n`, stderr: "" };
 }
 
 // The lock file next to a manifest, or none if there is no such file. `hint` ends the

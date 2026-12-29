@@ -9,6 +9,12 @@ import type { Platform } from "./lock.ts";
 export const PARTS = ["agent", "keeper"] as const;
 export type Part = (typeof PARTS)[number];
 
+// A part made for one command: from the instance's own image, with no network, to read
+// what is copied out of the agent's container with programs the agent never touched.
+export type AnyPart = Part | "copy";
+// Where that part has what was copied.
+export const COPIES = "/keelson-copy";
+
 // "stopped" has run and ended; "created" never ran.
 export type PartState = "created" | "running" | "restarting" | "paused" | "stopped" | "missing";
 
@@ -61,9 +67,15 @@ export interface Backend {
   // anything is.
   destroy(id: string): Promise<void>;
   // Runs a command in one part. `input` goes to its standard input.
-  exec(id: string, part: Part, command: readonly string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }>;
+  exec(id: string, part: AnyPart, command: readonly string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }>;
   // Runs a command in one part on the user's own terminal, and returns its exit code.
   attach(id: string, part: Part, command: readonly string[]): Promise<number>;
+  // Makes the "copy" part, running, in place of one an earlier command left.
+  openCopy(id: string): Promise<void>;
+  // Copies a file or directory of the agent's container, running or not, into COPIES
+  // under its own name. False when there is none.
+  copy(id: string, path: string): Promise<boolean>;
+  closeCopy(id: string): Promise<void>;
   // Every group there is anything left of.
   list(): Promise<Group[]>;
 }

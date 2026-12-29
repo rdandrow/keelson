@@ -2,8 +2,11 @@
 // "Identity"). Everything about signing in is behind this one interface. The real one
 // is plan step 1.5's; tests and scripts/dev-keelson.ts use a stand-in, and the
 // released command has no setting that swaps it.
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Credentials } from "./keeper.ts";
-import { Failure } from "./tools.ts";
+import { escapeText } from "./schema.ts";
+import { Failure, message } from "./tools.ts";
 
 export interface Owner {
   login: string;
@@ -26,6 +29,52 @@ export interface Identity {
   // being the instance's owner.
   stored(instance: string): Promise<Credentials | undefined>;
   forget(instance: string): Promise<void>;
+}
+
+// Who last signed in on this machine. It is remembered, not proven, and no secret: enough
+// to find the owner's own files in a store on their own machine, and for nothing else.
+export interface LastOwner {
+  read(): Owner | undefined;
+  write(owner: Owner): void;
+}
+
+export function lastOwnerFile(path: string): LastOwner {
+  return {
+    read() {
+      let text: string;
+      try {
+        text = readFileSync(path, "utf8");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw new Failure(`can't read who last signed in: ${escapeText(message(e))}`);
+      }
+      try {
+        const { login, id } = JSON.parse(text) as Owner;
+        if (typeof login === "string" && Number.isSafeInteger(id) && id > 0) return { login, id };
+      } catch {
+        // The same as one that says something else.
+      }
+      throw new Failure(`${escapeText(path)} doesn't say who last signed in. Delete it, and it is written again at the next sign-in`);
+    },
+    write({ login, id }) {
+      try {
+        const text = `${JSON.stringify({ login, id })}\n`;
+        // Most commands are the same owner's again.
+        if (existsSync(path) && readFileSync(path, "utf8") === text) return;
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        // Beside it first: a full disk leaves the old one whole.
+        const next = `${path}.${process.pid}`;
+        try {
+          writeFileSync(next, text, { mode: 0o600 });
+          renameSync(next, path);
+        } finally {
+          rmSync(next, { force: true });
+        }
+      } catch (e) {
+        throw new Failure(`can't write down who signed in: ${escapeText(message(e))}`);
+      }
+    },
+  };
 }
 
 export const noSignInYet: Identity = {

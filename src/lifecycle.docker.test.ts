@@ -1,21 +1,22 @@
-// Instances of the sample project on a real Docker (plan steps 1.3 and 1.4). Like
+// Instances of the sample project on a real Docker (plan steps 1.3, 1.4, 1.6 and 1.8). Like
 // build.docker.test.ts, it is skipped where Docker isn't running, except on CI's Linux
 // runner. The sign-in is the stand-in; everything else is what the command runs.
 import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTools, main } from "./cli.ts";
 import { dockerBackend } from "./docker-backend.ts";
-import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store } from "./docker.test-helper.ts";
+import { docker, dockerRuns, inPart, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, withModel } from "./docker.test-helper.ts";
 import { fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
-import type { Identity } from "./identity.ts";
+import { lastOwnerFile, type Identity } from "./identity.ts";
 import { parseEventLine, type KeelsonEvent } from "./event-log.ts";
-import { endSessions, measureContext, openSession, restoreSessions } from "./session.ts";
+import { readWork } from "./saved-work.ts";
+import { endSessions, measureContext, openSession } from "./session.ts";
 import { localStore } from "./state-store.ts";
 import type { Tools } from "./tools.ts";
 
@@ -59,7 +60,7 @@ async function keelson(args: string[], identity: Partial<Identity> = {}) {
       return r;
     },
   };
-  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity(identity), store: stateStore });
+  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity(identity), store: stateStore, lastOwner: lastOwnerFile(join(stateDir, "keelson", "owner.json")) });
   return { ...r, progress };
 }
 async function up(...args: string[]): Promise<string> {
@@ -70,14 +71,13 @@ async function up(...args: string[]): Promise<string> {
 const down = async (id: string, ...flags: string[]) => {
   const r = await keelson(["down", ...flags, id]);
   assert.equal(r.code, 0, r.stderr);
+  return r;
 };
+// A new instance with a removed one's work, from the commit checked out in `repo`.
+const again = (id: string) => up("--resume", id, manifest(), "--source", repo);
 const status = async (id: string, identity: Partial<Identity> = {}) => {
   const r = await keelson(["list"], identity);
   return r.stdout.split("\n").find((line) => line.startsWith(id))?.replace(/^\S+ +\S+ +\S+ +\S+ +/, "");
-};
-const inPart = (id: string, part: string, script: string) => {
-  const r = sh("docker", ["exec", `keelson-${id}-${part}`, "sh", "-c", script]);
-  return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
 };
 // Asks for a URL from inside a part: the status it answered with, or why it couldn't.
 const get = (id: string, part: string, url: string) =>
@@ -110,7 +110,7 @@ before(() => {
   change(
     "keelson.yaml",
     "    - npm ci\n",
-    "    - npm ci\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
+    "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo generated/ >> .git/info/exclude && mkdir -p generated && echo made > generated/x && git symbolic-ref refs/heads/old-name refs/heads/main\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
       "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
   );
   change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
@@ -202,22 +202,17 @@ test("an instance found without a keeper is stopped, and resumes with its work",
   if (noImage(t)) return;
   const id = await up();
   inPart(id, "agent", "echo kept > /workspace/kept.txt");
-  // Refused while there is work in it, whether or not it runs.
-  assert.match((await keelson(["down", id])).stderr, /has uncommitted changes/);
   sh("docker", ["kill", `keelson-${id}-keeper`]);
   assert.equal(await status(id), "unguarded");
   assert.equal(state(id, "agent", "{{.State.Status}}"), "exited");
   assert.equal(await status(id), "stopped");
   assert.match((await keelson(["attach", id])).stderr, /is stopped\. Start it with keelson up --resume/);
-  assert.match((await keelson(["down", id])).stderr, /is stopped, so it can't be checked/);
 
   assert.equal((await keelson(["up", "--resume", id])).code, 0);
   assert.equal(await status(id), "running");
   assert.equal(inPart(id, "agent", "cat /workspace/kept.txt; git -C /workspace branch --show-current").out, `kept\nkeelson/${id}`);
   assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
 
-  inPart(id, "agent", "cd /workspace; git add -A; git -c user.name=a -c user.email=a@example.invalid commit -qm work");
-  assert.match((await keelson(["down", id])).stderr, /has commits nothing else has/);
   await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });
@@ -234,7 +229,8 @@ test("when the base branch moves, up brings its code in, and runs setup again on
     const code = await up();
     assert.equal(facts(code), `${git("rev-parse", "HEAD")}\n1\n${clean}`);
     assert.equal(inPart(code, "agent", "head -1 /workspace/README.md").out, "# keelson-sample, moved");
-    await down(code);
+    // Nothing was done in it. The commit it left behind isn't taken for work.
+    assert.equal((await down(code)).stdout, `${code}: removed\n`);
 
     writeFileSync(join(repo, "more-setup.sh"), "echo new-input > /new-input\n");
     git("commit", "-qam", "a setup input");
@@ -278,16 +274,6 @@ test("an up that is interrupted removes what it made", { skip }, async (t) => {
   assert.deepEqual(leftovers(), []);
 });
 
-// Starts the stand-in for the model in an instance, and points Claude Code at it by its
-// user settings: an attached session takes no address from its own environment.
-function withModel(id: string): void {
-  const stub = readFileSync(new URL("./model-stub.test-helper.ts", import.meta.url), "utf8");
-  const env = { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9100", ANTHROPIC_AUTH_TOKEN: "placeholder" } };
-  assert.equal(sh("docker", ["exec", "-i", `keelson-${id}-agent`, "sh", "-c", "cat > /tmp/stub.ts"], undefined, stub).status, 0);
-  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "node", "/tmp/stub.ts", "9100"]);
-  const r = inPart(id, "agent", `echo '${JSON.stringify(env)}' > ~/.claude/settings.json; for i in $(seq 50); do node -e 'fetch("http://127.0.0.1:9100").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
-  assert.equal(r.code, 0, r.err);
-}
 const call = (tool: string, input: object) => `CALL ${tool} ${JSON.stringify(input)}`;
 // The Claude Code processes in an instance, by their arguments.
 const claudes = (id: string) =>
@@ -380,7 +366,8 @@ test("a session a closed terminal left is found, keeps a run out, and is taken o
   await down(id);
   const [key] = (await stateStore.list(`1/${NAME}/sessions/${id}/history/`));
   const files = JSON.parse(String(await stateStore.get(key as string))) as Record<string, string>;
-  assert.match(Buffer.from(Object.values(files)[0] as string, "base64").toString("utf8"), /HEARD heron otter/);
+  // The second answer came after the last command that saved.
+  assert.equal(Buffer.from(Object.values(files)[0] as string, "base64").toString("utf8").match(/HEARD heron otter/g)?.length, 2);
   assert.deepEqual(leftovers(), []);
 });
 
@@ -397,8 +384,6 @@ test("a removed instance's conversation carries on in a new one", { skip }, asyn
 ." ; echo x > memory/MEMORY.md; echo x > "$c/a b"; echo x > ../-n; echo x > ./-n.jsonl
 echo x > "$c/y
 ./a.jsonl"; ln -s /etc/passwd $c/a.jsonl; ln -s /etc $c/etc; ln -s /etc/passwd 0a11c1de-0000-4000-8000-000000000001.jsonl; echo part > $c/tool-results/one.txt`);
-  const group = (await dockerBackend(createTools({ write() {} })).list()).find((g) => g.labels.instance === id);
-  assert.ok(group);
   await down(id);
   const names = (await stateStore.list(`1/${NAME}/sessions/${id}/`)).map((k) => k.split(`/${id}/`)[1]?.replace(/[0-9a-f-]{36}/, "ID"));
   assert.deepEqual(names, ["context.json", "history/ID.json", "history/ID.json"]);
@@ -409,11 +394,13 @@ echo x > "$c/y
   const next = await up();
   withModel(next);
   assert.match((await keelson(["run", "--continue", next, "again"])).stderr, /has no conversation to continue yet/);
-  await restoreSessions(group.labels, next, dockerBackend(createTools({ write() {} })), stateStore);
-  assert.equal((await keelson(["run", "--continue", next, "again"])).stdout, "HEARD second\n");
-  assert.equal(inPart(next, "agent", "cat ~/.claude/projects/-workspace/*/tool-results/one.txt").out, "part");
   await down(next, "--discard");
-  assert.deepEqual(await stateStore.list(`1/${NAME}/sessions/${next}/`), []);
+  const back = await again(id);
+  withModel(back);
+  assert.equal((await keelson(["run", "--continue", back, "again"])).stdout, "HEARD second\n");
+  assert.equal(inPart(back, "agent", "cat ~/.claude/projects/-workspace/*/tool-results/one.txt").out, "part");
+  await down(back, "--discard");
+  assert.deepEqual(await stateStore.list(`1/${NAME}/sessions/${back}/`), []);
   assert.equal((await stateStore.list(`1/${NAME}/sessions/${id}/`)).length, 3);
 });
 
@@ -440,7 +427,8 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   // a run interrupted early leaves none.
   const conversation = "~/.claude/projects/-workspace/0a11c1de-0000-4000-8000-000000000001";
   inPart(id, "agent", `mkdir -p ${conversation}; echo '{}' > ${conversation}.jsonl; truncate -s 300M ${conversation}/large`);
-  assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell/);
+  assert.match((await keelson(["down", id])).stderr, /are over 256 MB.*attach --shell.* It is stopped/);
+  assert.equal((await keelson(["up", "--resume", id])).code, 0);
   inPart(id, "agent", `rm ${conversation}/large`);
   await down(id);
 });
@@ -511,7 +499,6 @@ test("an instance with either part paused says so, and the first resume starts i
   pause("agent");
   assert.equal(await status(id), `paused (keelson up --resume ${id} starts it again)`);
   assert.match((await keelson(["attach", id])).stderr, /is paused\. Start it with keelson up --resume/);
-  assert.match((await keelson(["down", id])).stderr, /is paused, so it can't be checked/);
   assert.equal((await keelson(["up", "--resume", id])).code, 0);
   assert.equal(await status(id), "running");
   pause("keeper");
@@ -521,6 +508,285 @@ test("an instance with either part paused says so, and the first resume starts i
   assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
   pause("agent");
   await down(id, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+// What Git and a person see of a checkout. Its work branch is named after its instance.
+const facts = (id: string) =>
+  inPart(id, "agent", `cd /workspace; git status --porcelain; git branch --show-current; git for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags; git stash list --format='%gd %H %s'
+git diff --cached | sha256sum; find . -path ./.git -prune -o -path ./node_modules -prune -o -path ./.env -prune -o ! -type d -printf '%p %m %l\n' -type f -exec sha256sum {} \\; | sort`).out.replaceAll(/keelson-lifecycle-test-[0-9a-f]{8}/g, "ID");
+const AGENT = "cd /workspace; export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.invalid GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.invalid;";
+
+test("an instance killed in the middle of its work gives all of it to a new one, and runs nothing the agent planted", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  await keelson(["run", id, "REMEMBER plover"]);
+  const made = inPart(id, "agent", `set -e; ${AGENT}
+echo one > one.txt; git add one.txt; git commit -qm one; git branch side; git tag -a t1 -m tag; git branch at-base HEAD~1
+echo lost > lost.txt; git add lost.txt; git commit -qm 'a lost one'; git rev-parse HEAD; git reset -q --hard HEAD~1
+echo s1 >> one.txt; git stash -qm 'the first'; echo s2 >> one.txt; git stash -qm 'the second'
+echo staged > both.txt; git add both.txt; echo not staged > both.txt; rm README.md
+printf 'a\r\nb\n' > crlf.txt; chmod +x crlf.txt; ln -s /etc/passwd link; echo x > 'odd "na	me
+$(touch x)'; printf '\\377\\000' > bytes; mkdir -p deep/er; echo d > deep/er/file
+echo .env >> .gitignore; echo SECRET=1 > .env; mkdir -p node_modules/mine; echo x > node_modules/mine/x
+echo changed > node_modules/made; git add -f node_modules/made
+echo '*.txt text eol=lf' > .gitattributes`);
+  assert.equal(made.code, 0, made.err);
+  const before = facts(id);
+  // Programs of the agent's that Git runs for a command as plain as "git status".
+  const planted = inPart(id, "agent", `set -e; cd /workspace
+printf '#!/bin/sh\necho ran >> ran\ncat\n' > .git/evil; chmod +x .git/evil
+for hook in post-checkout post-index-change reference-transaction pre-commit post-merge post-rewrite; do cp .git/evil .git/hooks/$hook; done
+echo '* filter=evil diff=evil' > .git/info/attributes
+for name in filter.evil.clean filter.evil.smudge filter.evil.process diff.evil.textconv diff.external core.fsmonitor core.pager core.sshCommand core.editor gpg.program credential.helper; do git config $name "$PWD/.git/evil"; git config --global $name "$PWD/.git/evil"; done
+git config core.fsmonitor .git/evil; git config filter.evil.clean .git/evil; git config --unset filter.evil.process; git config --global --unset filter.evil.process
+touch one.txt; git status > /dev/null 2>&1 || true; test -s ran; rm ran`);
+  assert.equal(planted.code, 0, planted.err);
+  assert.equal(sh("docker", ["kill", `keelson-${id}-agent`]).status, 0);
+  assert.equal(await status(id), "stopped");
+
+  const r = await down(id);
+  assert.equal(r.stdout, `${id}: removed. Saved: changed files, 1 commit, 2 stashes, 1 commit on no branch. keelson up --resume ${id} brings it back\n`);
+  assert.match(r.progress, /not saved, because Git ignores it: \.env, generated\/, node_modules\/mine\/\n/);
+  assert.deepEqual(leftovers(), []);
+  assert.deepEqual(short(await logOf(id)).slice(-2), ["save_work ok", "destroy ok"]);
+  assert.match((await keelson(["list", "--saved"])).stdout, new RegExp(`^${id} +${NAME} +\\d+s ago +changed files, 1 commit, 2 stashes, 1 commit on no branch$`, "m"));
+
+  // The base branch has moved. The work comes back on the commit it was made on.
+  const first = git("rev-parse", "HEAD");
+  git("commit", "-q", "--allow-empty", "-m", "moved");
+  try {
+    const wrong = await keelson(["up", "--resume", id, manifest(), "--source", repo]);
+    assert.match(wrong.stderr, new RegExp(`started from ${first}, and .* Check that commit out there first`));
+    assert.deepEqual(leftovers(), []);
+  } finally {
+    git("reset", "-q", "--hard", first);
+  }
+  const back = await again(id);
+  // None of the planted programs ran, on the way out or in: each leaves a file.
+  assert.equal(facts(back), before);
+  // One that setup made there first, and Git ignores unless it is told not to.
+  assert.equal(inPart(back, "agent", "cat /workspace/node_modules/made").out, "changed");
+  // One that setup makes again, and only the repository's own settings ignore.
+  assert.equal(inPart(back, "agent", "cat /workspace/generated/x").out, "made");
+  assert.equal(inPart(back, "agent", "cd /workspace; ls .env ran .git/evil 2>/dev/null; grep -c evil .git/config; ls .git/hooks | grep -v sample; ls -d node_modules/mine 2>/dev/null; true").out, "0");
+  assert.equal(inPart(back, "agent", "cd /workspace; git show --format=%s --name-only $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "a lost one\n\nlost.txt");
+  assert.equal(inPart(back, "agent", `cd /workspace; git fsck --no-dangling 2>&1 | grep -v '^notice'; git log -1 --format=%H ${made.out}; ls -d /tmp/tmp.* 2>/dev/null; true`).out, made.out);
+  withModel(back);
+  assert.equal((await keelson(["run", "--continue", back, "again"])).stdout, "HEARD plover\n");
+  assert.deepEqual(short(await logOf(back)).slice(0, 3), ["create ok", "start ok", "restore_work ok"]);
+
+  // Saved and brought back again, it is still the same.
+  await down(back);
+  const third = await again(back);
+  assert.equal(facts(third), before);
+  await down(third, "--discard");
+  for (const each of [id, back]) await down(each, "--discard");
+  assert.doesNotMatch((await keelson(["list", "--saved"])).stdout, new RegExp(`${id}|${back}|${third}`));
+});
+
+test("work in the middle of a merge, on no branch, comes back as it was, and what can't be saved keeps its instance", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  const made = inPart(id, "agent", `set -e; ${AGENT}
+echo a > a.txt; git add a.txt; git commit -qm a; git branch theirs; echo mine > a.txt; git commit -qam mine
+git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q --detach keelson/${id}; git branch -qD keelson/${id}; git merge theirs > /dev/null || true; cat a.txt; git rev-parse HEAD`);
+  assert.equal(made.code, 0, made.err);
+  assert.match(made.out, /<<<<<<< HEAD/);
+  const r = await down(id);
+  assert.match(r.progress, /a merge or a rebase was going on/);
+  // The one no branch has is where HEAD is, so it isn't a lost one.
+  assert.match(r.stdout, /Saved: changed files, 3 commits\. /);
+  const back = await again(id);
+  assert.equal(inPart(back, "agent", "cd /workspace; cat a.txt; git rev-parse HEAD; git symbolic-ref -q HEAD || true").out, made.out);
+  assert.equal(inPart(back, "agent", "git -C /workspace status --porcelain").out, "M a.txt");
+
+  // A repository in the checkout is a commit's name to Git, and its files would be lost.
+  const backend = dockerBackend(createTools({ write() {} }));
+  const labels = async () => (await backend.list()).find((g) => g.labels.instance === back)?.labels as NonNullable<Awaited<ReturnType<typeof backend.list>>[number]["labels"]>;
+  const read = async (commit: string) => {
+    await backend.openCopy(back);
+    return readWork({ ...(await labels()), commit }, backend).finally(() => backend.closeCopy(back));
+  };
+  const base = (await labels()).commit;
+  assert.equal((await read(base)).left.unfinished, false);
+  // One whose conflicts are settled and staged is still going on.
+  inPart(back, "agent", "cd /workspace; git rev-parse theirs > .git/MERGE_HEAD");
+  assert.equal((await read(base)).left.unfinished, true);
+  inPart(back, "agent", "rm /workspace/.git/MERGE_HEAD");
+  inPart(back, "agent", `${AGENT} git init -q lib; cd lib; echo x > f; git add f; git commit -qm lib`);
+  await assert.rejects(read(base), /^Error: lib is a repository of its own with work in it, which can't be saved$/);
+  const refused = await keelson(["down", back]);
+  assert.deepEqual([refused.code, refused.stdout], [1, ""]);
+  assert.match(refused.stderr, /isn't removed: lib is a repository of its own .* It is stopped: keelson up --resume/);
+  assert.equal(await status(back), "stopped");
+  assert.equal((await keelson(["up", "--resume", back])).code, 0);
+  // One the base has, a submodule, is told from its own work.
+  const sub = inPart(back, "agent", `set -e; ${AGENT} rm a.txt; git reset -q --hard; mv lib /tmp/lib; git -c protocol.file.allow=always submodule --quiet add /tmp/lib lib; git commit -qm submodule; git rev-parse HEAD`);
+  assert.equal(sub.code, 0, sub.err);
+  assert.equal((await read(sub.out)).changed, false);
+  inPart(back, "agent", "echo y > /workspace/lib/f");
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  inPart(back, "agent", `${AGENT} cd lib; git commit -qam y`);
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  // No repository at all, and more than is saved.
+  inPart(back, "agent", "cd /workspace; rm -rf lib; head -c 270000000 /dev/urandom > large");
+  await assert.rejects(read(base), /is over 256 MB/);
+  // In a commit that was amended it still counts, until what the message says has run.
+  const stashed = inPart(back, "agent", `set -e; ${AGENT} for n in 1 2; do echo $n >> README.md; git stash -q; done; git stash list --format=%H`);
+  assert.equal(stashed.out.split("\n").length, 2, stashed.err);
+  inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
+git worktree add -q .wt -b in-worktree; cd .wt; head -c 270000000 /dev/urandom > large; git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
+cd /workspace; git -c core.logAllRefUpdates=false branch no-log; git symbolic-ref HEAD refs/heads/unborn`);
+  const amended = await read(base).then(() => "", (e: Error) => e.message);
+  assert.match(amended, /is over 256 MB/);
+  const advice = inPart(back, "agent", `cd /workspace; ${amended.split("no ref leads to: ")[1]}`);
+  assert.equal(advice.code, 0, advice.err);
+  inPart(back, "agent", `cd /workspace; git symbolic-ref HEAD refs/heads/keelson/${back}; git worktree remove --force .wt`);
+  assert.equal((await read(base)).stashes, 2);
+  assert.equal(inPart(back, "agent", "git -C /workspace stash list --format=%H").out, stashed.out);
+  inPart(back, "agent", "head -c 270000000 /dev/urandom > /workspace/large");
+  inPart(back, "agent", "rm -rf /workspace/large /workspace/.git");
+  await assert.rejects(read(base), /there is no Git repository in its checkout/);
+  await down(back, "--discard");
+  await down(id, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+test("work beside other repositories, worktrees and a split index is saved whole or refused, and nothing of theirs runs", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  const made = inPart(id, "agent", `set -e; ${AGENT}
+git branch -D main; git branch main/x; git tag -d a-release; git tag mine
+git init -q lib; cd lib; echo old > f; git add f; git commit -qm lib; cd ..; git add lib 2>/dev/null; rm -rf lib/.git; echo new > lib/new.txt
+printf 'no-newline/' >> .git/info/exclude
+git worktree add -q '.wt/a[b' -b wt; cd '.wt/a[b'; printf '*.crlf text eol=crlf\\n' > .gitattributes; printf 'x\\r\\n' > x.crlf; git add .; git commit -qm converted
+git worktree add -q inner -b inner; cd /workspace; printf '!.wt/\\n!.wt/**\\n' >> .gitignore
+git update-index --split-index; echo first > two.txt; git add two.txt; echo second > two.txt; ls .git/sharedindex.*`);
+  assert.equal(made.code, 0, made.err);
+  const r = await down(id);
+  assert.match(r.progress, /Git ignores it: generated\/, node_modules\/\n.*though its commits are: the worktree \.wt\/a\[b\/inner, \.wt\/a\[b\n/);
+  assert.doesNotMatch(r.progress, /a merge or a rebase/);
+  const SAVED = /Saved: changed files, 1 commit\. /;
+  assert.match(r.stdout, SAVED);
+  const look = "cd /workspace; git for-each-ref --format='%(refname)' refs/heads refs/tags | sed 's/keelson-[^/]*$//'; cat lib/f lib/new.txt two.txt; git show :two.txt; ls -A .wt 2>/dev/null; true";
+  const back = await again(id);
+  assert.equal(inPart(back, "agent", look).out, "refs/heads/inner\nrefs/heads/keelson/\nrefs/heads/main/x\nrefs/heads/wt\nrefs/tags/mine\nold\nnew\nsecond\nfirst");
+  // Keelson's own commits aren't taken for work that was lost.
+  assert.match((await down(back)).stdout, SAVED);
+
+  const third = await again(back);
+  const backend = dockerBackend(createTools({ write() {} }));
+  const labels = (await backend.list()).find((g) => g.labels.instance === third)?.labels;
+  assert.ok(labels);
+  const refused = async (script: string, why: RegExp) => {
+    const did = inPart(third, "agent", `set -e; ${AGENT} ${script}`);
+    assert.equal(did.code, 0, did.err);
+    await backend.openCopy(third);
+    try {
+      await assert.rejects(readWork(labels, backend), why);
+      assert.equal(inPart(third, "copy", "ls -d /tmp/planted 2>/dev/null; true").out, "");
+    } finally {
+      await backend.closeCopy(third);
+    }
+  };
+  // The agent's own Git runs what a repository in the index names.
+  await refused(`git init -q sub; cd sub; echo x > f; git add f; git commit -qm sub; cd ..; git add sub 2>/dev/null
+printf '#!/bin/sh\ntouch /tmp/planted\n' > sub/.git/evil; chmod +x sub/.git/evil; git -C sub config core.fsmonitor .git/evil
+git status > /dev/null; ls /tmp/planted`, /sub is a repository of its own with work in it/);
+  await refused("git rm -qf --cached sub; rm -f sub/.git/HEAD; for n in $(seq 3000); do echo x > sub/a-file-with-a-long-name-$n; done", /sub is a repository of its own that Git can't read/);
+  await refused("rm -rf sub; git worktree prune; git worktree add -q .wt/c -b c; echo x > .wt/c/new", /\.wt\/c is a second worktree with work in it/);
+  await refused("cd .wt/c; echo x > README.md; git add README.md; rm new; git show HEAD:README.md > README.md", /\.wt\/c is a second worktree with work in it/);
+  await down(third, "--discard");
+  for (const each of [id, back]) await down(each, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+test("a sparse checkout, a broken commit and what is inside another checkout are saved, named or refused", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  // Git leaves out a file only once its index is newer than the file.
+  const made = inPart(id, "agent", `set -e; ${AGENT} sleep 1; git update-index --refresh > /dev/null || true
+git sparse-checkout set --no-cone '/*' '!/test/' '!/src/'; ls -d test src 2>/dev/null || true; git status --porcelain
+git update-index --skip-worktree README.md; echo mine >> README.md
+echo whole > whole; git add whole; git commit -qm 'a whole one'; echo cut > cut; git add cut; git commit -qm 'one Git cut'; blob=$(git rev-parse HEAD:cut); git reset -q --hard HEAD~2; echo mine >> README.md
+rm -f .git/objects/$(echo $blob | cut -c1-2)/$(echo $blob | cut -c3-)
+git worktree add -q wt -b wt; echo SECRET=1 > wt/.env; mkdir -p wt/node_modules; echo x > wt/node_modules/x
+echo mine > test; git update-index --skip-worktree CLAUDE.md; rm CLAUDE.md; mkdir CLAUDE.md; echo mine > CLAUDE.md/new`);
+  assert.deepEqual([made.code, made.out], [0, ""], made.err);
+  const r = await down(id);
+  assert.match(r.stdout, /Saved: changed files, 1 commit on no branch\. /);
+  assert.match(r.progress, /Git ignores it: .*wt\/\.env, wt\/node_modules\/\n/);
+  const back = await again(id);
+  assert.equal(inPart(back, "agent", "cd /workspace; git status --porcelain; cat test CLAUDE.md/new; tail -n 1 README.md; git log -1 --format=%s $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "D CLAUDE.md\n M README.md\n D test/server.test.js\n D test/todos.test.js\n?? test\nmine\nmine\nmine\na whole one");
+
+  const backend = dockerBackend(createTools({ write() {} }));
+  const labels = (await backend.list()).find((g) => g.labels.instance === back)?.labels;
+  assert.ok(labels);
+  const read = async (commit = labels.commit) => {
+    await backend.openCopy(back);
+    return readWork({ ...labels, commit }, backend).finally(() => backend.closeCopy(back));
+  };
+  // A worktree elsewhere: its files aren't in the copy, so nobody can say they are clean.
+  const outside = /\/tmp\/wt is a second worktree outside \/workspace, which can't be saved\. .*git worktree prune/;
+  assert.equal(inPart(back, "agent", "cd /workspace; git worktree add -q /tmp/wt -b elsewhere; echo x > /tmp/wt/new").code, 0);
+  await assert.rejects(read(), outside);
+  inPart(back, "agent", "echo ../../../../tmp/wt/.git > /workspace/.git/worktrees/wt/gitdir");
+  await assert.rejects(read(), outside);
+  inPart(back, "agent", "cd /workspace; echo /tmp/wt/.git > .git/worktrees/wt/gitdir; rm -rf /tmp/wt; git worktree prune");
+  assert.equal((await read()).changed, true);
+  // Inside a submodule: ignored files are named, and a stash is work.
+  const sub = inPart(back, "agent", `set -e; ${AGENT} git init -q /tmp/lib; cd /tmp/lib; echo .env > .gitignore; git add .; git commit -qm lib
+cd /workspace; git -c protocol.file.allow=always submodule --quiet add /tmp/lib lib; git commit -qm submodule; echo S=1 > lib/.env; git rev-parse HEAD`);
+  assert.equal(sub.code, 0, sub.err);
+  assert.ok((await read(sub.out)).left.ignored.includes("lib/.env"));
+  assert.equal(inPart(back, "agent", `${AGENT} cd lib; echo x >> .gitignore; git stash -q`).code, 0);
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  // So is what is staged there, though the file is as it was.
+  assert.equal(inPart(back, "agent", `${AGENT} cd lib; git stash drop -q; git show HEAD:.gitignore > /tmp/was; echo x >> .gitignore; git add .gitignore; cp /tmp/was .gitignore`).code, 0);
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  await down(back, "--discard");
+  await down(id, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+// Plan step 1.9: one pass as a user makes it, each command a process of its own and judged
+// by what it prints. It is in this file because every command looks at every instance, and
+// tests in one file run one after another.
+test("from a build to a change made in an instance, its removal, and the change in a new one", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const keelsonProcess = (args: string[], input?: string) => {
+    const r = spawnSync(process.execPath, [args[0] === "build" ? CLI : DEV, ...args], { cwd: repo, encoding: "utf8", input, env: { ...process.env, XDG_STATE_HOME: stateDir }, timeout: 15 * 60_000 });
+    assert.equal(r.status, 0, `keelson ${args.join(" ")}: ${r.stderr.slice(-3000)}`);
+    return r.stdout;
+  };
+  const works = (...args: string[]) => keelsonProcess(args);
+  const shell = (id: string, typed: string) => keelsonProcess(["attach", "--shell", id], `${typed}\nexit\n`);
+  assert.match(works("validate"), /^keelson\.yaml: valid/);
+  assert.match(works("build", "--source", ".", "--platform", platform), /keelson\.lock: written\n$/);
+  const up = works("up", "keelson.yaml", "--source", ".");
+  const id = /^(\S+): running, on branch keelson\/\1 from [0-9a-f]{40}\n$/.exec(up)?.[1] as string;
+  assert.ok(id, up);
+  assert.match(works("list"), new RegExp(`^${id} +dev-owner +\\S+ +\\d+\\.\\dk +running$`, "m"));
+
+  withModel(id);
+  assert.match(works("run", id, `REMEMBER curlew\n${call("Write", { file_path: "/workspace/feature.txt", content: "made here" })}`), /^RESULT /);
+  const tried = shell(id, "cat feature.txt; npm test 2>&1 | tail -n 9; git add feature.txt; git -c user.name=a -c user.email=a@example.invalid commit -qm 'the feature'");
+  assert.match(tried, /^made here[^]*\bfail 0\b/);
+  assert.equal(works("down", id), `${id}: removed. Saved: 1 commit. keelson up --resume ${id} brings it back\n`);
+  assert.deepEqual(leftovers(), []);
+  assert.ok(!works("list").includes(id));
+  assert.match(works("list", "--saved"), new RegExp(`^${id} `, "m"));
+
+  const back = /^(\S+): running, on branch keelson\/\1 from /.exec(works("up", "--resume", id, "keelson.yaml", "--source", "."))?.[1] as string;
+  assert.notEqual(back, id);
+  withModel(back);
+  assert.equal(works("run", "--continue", back, "what was it?"), "HEARD curlew\n");
+  assert.equal(shell(back, "git log -1 --format=%s; cat feature.txt; git branch --show-current"), `the feature\nmade herekeelson/${back}\n`);
+  assert.equal(works("down", "--discard", back), `${back}: removed\n`);
+  assert.equal(works("down", "--discard", id), `${id}: removed\n`);
+  assert.ok(!works("list", "--saved").includes(id));
   assert.deepEqual(leftovers(), []);
 });
 

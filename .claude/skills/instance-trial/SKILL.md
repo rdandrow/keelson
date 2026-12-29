@@ -56,6 +56,10 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
   it has a line for each thing the trial did, and none holds a secret the trial planted.
   Claude Code's reports arrive up to a second late, or when its session ends. To see an
   instance whose log can't be written, put a line that isn't an event at its end.
+- **Saved work:** `down` without `--discard`, then `list --saved` and `up --resume <id>
+  keelson.yaml --source .`. Compare what `git status`, the branches, the stashes and the files' hashes
+  say before and after. Try it on an instance killed with `docker kill` too, and end with
+  `down --discard` for the old name as well as the new.
 - **After a terminal goes away, look for what it left**: list the `claude` processes by
   `/proc/*/exe` in the agent's container. Docker doesn't end them.
 - **Trials save conversations and logs in your own state directory.** Set `XDG_STATE_HOME` to a
@@ -95,6 +99,4 @@ word). A step that adds a kind of object to an instance adds it to `KINDS` in
 remove the trial's own images: `docker image ls 'keelson-local/trial-*'`, and the
 keeper's tag that its build added.
 
-Add to this skill what later steps give an instance to check: saved work (1.8, which
-starts from the conversations 1.4 saves),
-services (2.3), the cloud sweep (8.6).
+Add to this skill what later steps give an instance to check: services (2.3), the cloud sweep (8.6).

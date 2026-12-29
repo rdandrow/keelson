@@ -58,6 +58,9 @@ Something happened to the instance itself (steps 1.3, 1.8, 2.3, 2.4, 3.7).
 | `status` | yes | `ok` or `failed`. A `failed` event needs a `reason` |
 | `project`, `backend`, `image`, `keelson` | no | On `create`: the manifest's `project.name`, the backend, the image digest that was run, and the Keelson version |
 
+`save_work` comes before the `destroy` of an instance whose work was saved. `restore_work` is in
+the new instance's log, with the old one's name in `reason`.
+
 `reason` says what caused it when it wasn't the owner's command: an idle timeout, the
 spending limit, a guardrail that stopped working. An `up` that fails after its instance
 was made logs a `destroy` with the reason. `up` starts the agent's container only when the
