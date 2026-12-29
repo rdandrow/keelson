@@ -319,6 +319,14 @@ test("a secret in a URL's query, or behind a URL, is replaced to its own end whe
     ["http://localhost:3000/x?user%5Bpassword%5D=hunter@tail&a=b", "http://localhost:3000/x?user%5Bpassword%5D=[REDACTED:named]"],
     ["http://h:80?key=a`)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
     [`curl "http://h:80?key='a'&b=hunter@tail" -d y`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" -d y`],
+    // Each of what can be in front of a name with no port.
+    ...["?", "#", "&", ",", ";", "|", "\\"].map((c) => [`http://h${c}token:hunter@tail x`, `http://h${c}token:[REDACTED:named]`] as const),
+    ["http://h#token%3dhunter x", "http://h#token%3d[REDACTED:named] x"],
+    ["http://h:80?token%3dhunter@tail x", "http://h:[REDACTED:password]key%3d[REDACTED:named] x"],
+    // The name is as long as can be.
+    [`http://h?key${"a".repeat(250)}:hunter@tail x`, `http://h?key${"a".repeat(250)}:[REDACTED:named]`],
+    // A quote right in front of the "@" opens another part of the value.
+    ["http://h:80?key=[a]'@tail tail' x", "http://h:[REDACTED:password]key=[REDACTED:named] x"],
     // With no value of its own behind the sign, it is a password like any other.
     ["https://me:hunterkey=;;tail@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
     ["https://me:my-secret-key@x.test/r", "https://me:[REDACTED:password]@x.test/r"],

@@ -248,6 +248,11 @@ file beside the log, as far as a full disk lets it).
 - A URL's password stays when it holds a `/` that isn't encoded, which is how a path looks.
 - A URL's password stays when it holds a quote with a space, a comma, a semicolon, a colon
   or a closing bracket behind it, or when the user name in front of it holds a quote.
+- A URL's password stays when it is longer than 1,024 characters.
+- The end of a secret in a URL's query stays when the URL is in quotes and the secret holds
+  another kind of quote with a comma, a semicolon, a `|`, a `&` or a closing bracket behind it, or
+  two of `;`, `|` and `&` in a row (`"http://localhost?token=abc|;def"`). Outside quotes that is
+  where a word ends.
 
 Where a URL's password or query has a secret's name in it (`localhost:8080?api_key=...`),
 what is between the host and the secret is replaced too, and the name is shown as `key` or
