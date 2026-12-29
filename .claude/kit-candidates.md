@@ -240,3 +240,8 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   `caffeinate -i` (macOS), and a slow or failed run needs `pmset -g log` read before the
   code is suspected. Evidence: here a test took 29 minutes across a sleep. Docker tests skip,
   and the runner exits 0, when Docker Hub's limit is reached: compare the skip count.
+- KC-66 [open] 2026-12-29 (kit-testing:review-tests, full mode): For a function that filters or
+  rewrites text (a redactor, a sanitizer), compare the old and the new version on random texts
+  built from its own special characters, and read only those where the new one lets more
+  through. Evidence: PR #18, where this found two leaks that chosen examples missed; and of
+  the mutations no test caught, it told those that leak from those that change nothing.

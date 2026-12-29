@@ -235,6 +235,11 @@ Docker only.
     the slowest input that passes it, and time the request. Finding behind it: PR #16,
     each string was redacted within its 100 ms, and a report of a thousand of them kept
     the keeper from answering for over 30 seconds
+  - A change to `src/redact.ts`: run the old and the new version on some hundred thousand
+    random texts made of names, signs, quotes, URLs and planted secrets, and read each text
+    where the new one shows more. Then try the plain mistakes a person makes (an email
+    address as a URL's user name). Finding behind it: PR #18, such a URL kept its whole
+    password, and the known limits didn't say so
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints

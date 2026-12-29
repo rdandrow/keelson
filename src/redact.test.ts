@@ -129,6 +129,9 @@ test("a value whose name says it is a secret is replaced, once", () => {
   ] as const) {
     assert.deepEqual(redact(given), [wanted, wanted.split("[REDACTED:").length - 1], given);
   }
+  // What replaced a value before is no name, whatever is behind it.
+  assert.deepEqual(redact("echo eyJmb28iOiJiYXIifQ== | base64 -d && npm test"), ["echo [REDACTED:token]== | base64 -d && npm test", 1]);
+  assert.deepEqual(redact("DATA=eyJmb28iOiJiYXIifQ==\nnpm test"), ["DATA=[REDACTED:token]==\nnpm test", 1]);
   for (const plain of ["NAME=value", "press any key to go on", "login --password -v", "git log --oneline"]) assert.deepEqual(redact(plain), [plain, 0]);
 });
 
@@ -254,6 +257,113 @@ test("a password in a URL is replaced when it holds a quote", () => {
   }
 });
 
+test("a password in a URL is replaced when the user name holds an @ or a bracket", () => {
+  for (const [given, expected] of [
+    ["git clone https://me@corp.test:hunter@h.test/r", "git clone https://me@corp.test:[REDACTED:password]@h.test/r"],
+    ["psql postgres://me@corp.test:hun@ter@db:5432/x", "psql postgres://me@corp.test:[REDACTED:password]@db:5432/x"],
+    ["https://m[e]:hunter@h.test/r", "https://m[e]:[REDACTED:password]@h.test/r"],
+  ] as const) {
+    assert.deepEqual(redact(given), [expected, 1]);
+    assert.deepEqual(redact(expected), [expected, 0]);
+  }
+  // Not where a query can be in front of the colon: the secret in it goes on behind the "@".
+  for (const [given, expected] of [
+    ["http://h?user[password]=:b@tail x", "http://h?user[password]=:[REDACTED:named]"],
+    ["http://h?user[password]=a:b'c@d tail' x", "http://h?user[password]=[REDACTED:named] x"],
+    ["http://me@h?token=a:b'c@d tail' x", "http://me@h?token=[REDACTED:named] x"],
+    ["http://me@h#token=a:b'c@d tail' x", "http://me@h#token=[REDACTED:named] x"],
+    ["http://me@h,token=a:b'c@d tail' x", "http://me@h,token=[REDACTED:named] x"],
+    ["http://me@h;token=a:b'c@d tail' x", "http://me@h;token=[REDACTED:named] x"],
+    ["http://me@h&token=a:b'c@d tail' x", "http://me@h&token=[REDACTED:named] x"],
+    ["http://me@h|token=a:b'c@d tail' x", "http://me@h|token=[REDACTED:named] x"],
+    [String.raw`http://me@h\?token=a:b'c@d tail' x`, String.raw`http://me@h\?token=[REDACTED:named] x`],
+    [String.raw`http://me@h\ntoken=a:b'c@d tail' x`, String.raw`http://me@h\ntoken=[REDACTED:named] x`],
+  ] as const) assert.deepEqual(redact(given), [expected, 1]);
+  // What replaced a user name before isn't read as one with a password in it.
+  assert.deepEqual(redact(`https://${made("ghp_")}@h.test/r`), ["https://[REDACTED:token]@h.test/r", 1]);
+  for (const plain of ["git clone ssh://git@h.test:22/r@v1", "https://me@h.test/r", "http://[::1]:80/a@b"]) assert.deepEqual(redact(plain), [plain, 0]);
+});
+
+// "localhost:8080?api_key=abc@" reads as a name and a password too.
+test("a secret in a URL's query, or behind a URL, is replaced to its own end when it holds an @", () => {
+  for (const [given, wanted] of [
+    ["curl http://localhost:8080?api_key=hunter@tail", "curl http://localhost:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://localhost:8080?a=1&token=hunter@tail" -d x && run`, `curl "http://localhost:[REDACTED:password]key=[REDACTED:named]" -d x && run`],
+    [String.raw`printf 'http://db:5432\npassword:hunter@tail'`, String.raw`printf 'http://db:[REDACTED:password]key:[REDACTED:named]'`],
+    // A password that has such a name in it: nothing in front of the name is left either.
+    ["git clone https://me:hunter?key=x@tail/r", "git clone https://me:[REDACTED:password]key=[REDACTED:named]"],
+    // What looks like the name may be the password's own middle.
+    ["https://me:xkeyHunter9=@x.test/r", "https://me:[REDACTED:password]key=[REDACTED:named]"],
+    ["https://me:cookieHunter:9@x.test/r", "https://me:[REDACTED:password]authorization:[REDACTED:token]"],
+    ["https://me:x?key=b;;tail@x.test/r", "https://me:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://h:80?key='hunter@tail tail'" x`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" x`],
+    // As zsh pastes a URL.
+    [String.raw`curl http://localhost:8080\?api_key\=hunter@tail`, String.raw`curl http://localhost:[REDACTED:password]key\=[REDACTED:named]`],
+    [String.raw`curl http://localhost\?api_key\=hunter`, String.raw`curl http://localhost\?api_key\=[REDACTED:named]`],
+    // With no port, the name is where a user's would be.
+    [String.raw`printf 'http://db\npassword:hunter@tail'`, String.raw`printf 'http://db\npassword:[REDACTED:named]'`],
+    ["http://h?token:;;hunter@tail x", "http://h?token:[REDACTED:named]"],
+    [`curl "http://h?token:a"|hunter@tail" x`, `curl "http://h?token:[REDACTED:named]" x`],
+    [String.raw`curl http://h:80?key=it\"s"hunter@tail two" && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [String.raw`curl http://h:80?key=a\"b$(hunter@tail two) && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [String.raw`curl http://h:80?key=a\\$(hunter@tail two) && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    ["https://me:keyA[hunter]=b@tail/r", "https://me:[REDACTED:password]key[]=[REDACTED:named]"],
+    ["https://me:keyA%5Bhunter%5D=b@tail/r", "https://me:[REDACTED:password]key%5B%5D=[REDACTED:named]"],
+    ["http://h/x?user[password][first]=hunter x", "http://h/x?user[password][first]=[REDACTED:named] x"],
+    ["http://h:80?token=;hunter@tail x", "http://h:[REDACTED:password]key=[REDACTED:named] x"],
+    [`https://${made("ghp_")}:hunter@x.test/r`, "https://[REDACTED:token]:[REDACTED:password]@x.test/r"],
+    [String.raw`curl http://h:80?key='a\'b@tail two' && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    ["curl http://h:80?key=[a,b@tail two] && run", "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    // No more than the value goes.
+    ["(curl http://h:80?key=$(a)b@tail && run)", "(curl http://h:[REDACTED:password]key=[REDACTED:named] && run)"],
+    ["(curl http://h:80?key=a(b@tail && run)", "(curl http://h:[REDACTED:password]key=[REDACTED:named] && run)"],
+    [`curl http://h:80?key=a"|b@tail && run`, "curl http://h:[REDACTED:password]key=[REDACTED:named] && run"],
+    [`https://me:${made("ghp_")}=@x.test/r`, "https://me:[REDACTED:password]@x.test/r"],
+    ["https://my-token:hunter@x.test/r", "https://my-token:[REDACTED:password]@x.test/r"],
+    [String.raw`curl http://localhost\?user\[password\]\=hunter`, String.raw`curl http://localhost\?user\[password\]\=[REDACTED:named]`],
+    [String.raw`curl http://localhost:80\?user\[password\]\=hunter@tail`, String.raw`curl http://localhost:[REDACTED:password]key\]\=[REDACTED:named]`],
+    ["http://h?token[]=hunter&token[0]=tail", "http://h?token[]=[REDACTED:named]"],
+    ["http://h:80?token%3Dhunter@tail x", "http://h:[REDACTED:password]key%3D[REDACTED:named] x"],
+    ["http://db,password:hunter@tail", "http://db,password:[REDACTED:named]"],
+    ["http://h?token=:hunter@tail", "http://h?token=:[REDACTED:named]"],
+    [`http://h:80?key${"a".repeat(70)}=hunter@tail`, "http://h:[REDACTED:password]key=[REDACTED:named]"],
+    ["http://h:80?key=[a]b)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
+    ["http://localhost:3000?user[password]=hunter@tail", "http://localhost:[REDACTED:password]key]=[REDACTED:named]"],
+    ["http://localhost:3000/x?user%5Bpassword%5D=hunter@tail&a=b", "http://localhost:3000/x?user%5Bpassword%5D=[REDACTED:named]"],
+    ["http://h:80?key=a`)hunter@tail", "http://h:[REDACTED:password]key=[REDACTED:named]"],
+    [`curl "http://h:80?key='a'&b=hunter@tail" -d y`, `curl "http://h:[REDACTED:password]key=[REDACTED:named]" -d y`],
+    // Each of what can be in front of a name with no port.
+    ...["?", "#", "&", ",", ";", "|", "\\"].map((c) => [`http://h${c}token:hunter@tail x`, `http://h${c}token:[REDACTED:named]`] as const),
+    ["http://h#token%3dhunter x", "http://h#token%3d[REDACTED:named] x"],
+    ["http://h:80?token%3dhunter@tail x", "http://h:[REDACTED:password]key%3d[REDACTED:named] x"],
+    // The name is as long as can be.
+    [`http://h?key${"a".repeat(250)}:hunter@tail x`, `http://h?key${"a".repeat(250)}:[REDACTED:named]`],
+    // A quote right in front of the "@" opens another part of the value.
+    ["http://h:80?key=[a]'@tail tail' x", "http://h:[REDACTED:password]key=[REDACTED:named] x"],
+    // With no value of its own behind the sign, it is a password like any other.
+    ["https://me:hunterkey=;;tail@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
+    ["https://me:my-secret-key@x.test/r", "https://me:[REDACTED:password]@x.test/r"],
+  ] as const) {
+    const [once] = redact(given);
+    assert.equal(once, wanted, given);
+    assert.equal(redact(once)[0], once, given);
+  }
+  for (const name of ["api_key", "TOKEN", "password", "client_secret", "Authorization", "my.credential"]) {
+    for (const sign of ["=", ":", ":=", '\\":\\"', "==", "\\=", "]=", "%5D=", "[]=", "%5B0%5D%3D", "\\]\\=", "%3D"]) {
+      for (const value of ["hunter@tail", "hunter@a@tail", "@tail", "hunter@tail:80/x", "hunter:x@tail", "it'hunter@tail", "a`)hunter@tail", 'a"|hunter@tail', "$c(d)hunter@tail", "[a]b)hunter@tail", "$(hunter@tail tail)", String.raw`it\'s'hunter@tail tail'`, String.raw`a\\$(hunter@tail tail)`]) {
+        for (const around of ["http://h:80?#", "http://h:80?a=b&#", "http://h:80#", String.raw`http://h:80\n#`, String.raw`http://h\n#`, "http://h?#", "x=http://u:p?#", 'curl "http://h:80?#" x']) {
+          // With no port, only a colon makes the name look like a user's.
+          if (!/:\w+[?#\\]|:80/.test(around) && !sign.startsWith(":")) continue;
+          const text = around.replace(/#(?=("| x|$))/, () => `${name}${sign}${value}`);
+          const [once] = redact(text);
+          assert.ok(!/hunter|tail|xx/.test(once), `${text}\n  gave ${once}`);
+          assert.equal(redact(once)[0], once, text);
+        }
+      }
+    }
+  }
+});
+
 test("two keys of an input that come out the same are both kept", () => {
   const r = new Redactor();
   const [a, b, c] = [made("ghp_"), made("ghp_", 20), made("ghp_", 16)];
@@ -275,7 +385,7 @@ test("a block of lines under a secret's name is replaced whichever way its lines
 
 test("a whole report of strings that are slow to read doesn't take long", () => {
   // At least as much as one report can hold (src/keeper.ts), each with brackets that never close.
-  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), '"key": "a"' + "{".repeat(4000)];
+  const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), `http://h:key=a${"\\".repeat(1010)}@`.repeat(15), `http://h:key='${"\\".repeat(1010)}@`.repeat(15), "a://[REDACTED:token]".repeat(800), `http://h:key[${"a".repeat(64)}`.repeat(200), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
     const started = performance.now();

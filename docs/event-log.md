@@ -233,6 +233,37 @@ again, one for each type with how many there were. After a restart in between, o
 the `original_type` `unknown` says that some are missing (the keeper marks that in a
 file beside the log, as far as a full disk lets it).
 
+**Known limits.** These are left as they are:
+
+- The start of a URL's password stays when Claude Code's own cut of a long value falls
+  inside the password, because the `@` that shows it was one is gone.
+- A YAML block under a secret's name (`password: |`) stays, but for its `|`, when its lines
+  end in a carriage return alone.
+- A block's first line with a `#` comment and no line end behind it takes about 15 ms to
+  read in a string of 16,000 characters, so a report full of them holds the keeper for about 4 seconds.
+- `user[password]: value` and `user[password] = value` stay. Only `user[password]=value` is
+  replaced: with a colon it is also how a link in Markdown is written.
+- What follows an `@` in a URL's query stays when the colon behind the secret's name is
+  written `%3A`.
+- A URL's password stays when it holds a `/` that isn't encoded, which is how a path looks.
+- A URL's password stays when it holds a quote with a space, a comma, a semicolon, a colon
+  or a closing bracket behind it, or when the user name in front of it holds a quote.
+- A URL's password stays when it is longer than 1,024 characters.
+- In a URL with no port, the end of a secret in the query stays when the secret holds a colon,
+  then a quote, an `@` and a space (`http://localhost?token=a:b'c@d e'`), or when a colon follows
+  the `=` behind a name in `%5B` and `%5D`. With a port, it stays when a colon and a bracket follow
+  the `=`, and the bracket closes on a later line.
+- What follows an `@` in a query's secret stays when what is in front of it was replaced for its
+  own format (`?token=ghp_...@def`).
+- The end of a secret in a URL's query stays when the URL is in quotes and the secret holds
+  another kind of quote with a comma, a semicolon, a `|`, a `&` or a closing bracket behind it, or
+  two of `;`, `|` and `&` in a row (`"http://localhost?token=abc|;def"`). Outside quotes that is
+  where a word ends.
+
+Where a URL's password or query has a secret's name in it (`localhost:8080?api_key=...`),
+what is between the host and the secret is replaced too, and the name is shown as `key` or
+`authorization`: it could be part of a password.
+
 Pattern matching misses secrets in unusual or encoded forms (see the threat model's
 residual risks). The first defence is that credentials stay outside the instance
 (step 1.5), so there is little for the agent to leak into its own log.

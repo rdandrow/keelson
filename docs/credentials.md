@@ -431,7 +431,8 @@ time until the design changes, and 1.5 stops and asks.
 - **Rule 4's wording**, for the model key. A suggested addition: "Where a provider
   issues nothing per instance, the credential is limited to the instance by the
   broker, and gone from the broker at teardown."
-- **The terms question in plan D18** is still open, and still due before 1.5.
+- **The terms question in plan D18** goes to Anthropic. Step 1.5 is built without the
+  answer, and the first public release (9.2) needs it, or the fallback D18 names.
 
 ## How the trials were run
 

@@ -28,7 +28,9 @@ const FORMATS: readonly { kind: string; pattern: RegExp }[] = [
   { kind: "token", pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}/g },
   // A password may hold a quote, but not one that could end what the URL is in: what is
   // behind the "@" might then be the rest of another secret, and not a host.
-  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"'[]{0,256}:)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
+  // A user name may hold an "@" (an email address), and a "[" but for a mark's own. Not with a
+  // "?" or the like, though: that is a query, and a secret in it goes on behind the "@".
+  { kind: "password", pattern: new RegExp(String.raw`(?<=[a-z][a-z0-9+.-]{0,30}:\/\/(?:(?:[^\s/:@"'[]|${MARK}){0,256}|(?:[^\s/:"'[?#&,;|\\]|\[(?!REDACTED:)|${MARK}){0,256}):)(?!${MARK}@)(?:[^\s/"']|["'](?![\s,;:)\]}])){1,1024}(?=@)`, "gi") },
 ];
 
 // Values that are secret because of the name in front of them. How such a value is
@@ -40,6 +42,11 @@ const NAMED_KEY = new RegExp(`${HEADERS}|${NAMES}`, "i");
 const NAME = new RegExp(String.raw`(?:(${HEADERS})|${NAMES})[a-z0-9_.-]*`, "gi");
 const OPTION = /(?:^|[\s"'`])--?[a-z0-9_.-]*$/i;
 const USER = /(?<![^\s"'`])(?:-[a-z0-9#]{0,8}u|--(?:proxy-)?user)(?:["'`]\s*,)?(?:[\s=]|\\\r?\n)*/gi;
+// What can be between a name and its sign in a query: the end of a[name]=value, or an index as
+// in name[]=value, also as a shell or a URL escapes them.
+const BRACKETS = /(?:\\{0,4}(?:\[[a-z0-9_.-]{0,64}\\{0,4}\]|\]|%5B[a-z0-9_.-]{0,64}%5D|%5D)){1,3}\\{0,4}(?==|%3D)/iy;
+const SIGN = /[:=]|%3D/iy;
+const NAMED_END = new RegExp(String.raw`(?:${HEADERS}|${NAMES})[a-z0-9_.-]*[\\=]*$`, "i");
 // All there is to a value that was replaced before.
 const REPLACED = new RegExp(String.raw`^[\\"'\`\s]*(?:(?:bearer|basic|token|digest|negotiate)\s+)*${MARK}[\\"'\`\s]*$`, "i");
 const MARKS = new RegExp(MARK, "g");
@@ -220,6 +227,25 @@ class Reader {
   }
 }
 
+const startsAt = (pattern: RegExp, text: string, at: number) => {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? pattern.lastIndex : undefined;
+};
+
+// Where a name that ends at `end` has its sign, if it has one, past the quote, brackets and
+// backslashes that can be in between. `member` says that it is in quotes.
+function behindName(text: string, end: number): { at: number; member: boolean } {
+  const unescaped = (at: number) => {
+    while (text[at] === "\\") at++;
+    return at;
+  };
+  const signed = (at: number) => (startsAt(SIGN, text, unescaped(at)) === undefined ? at : unescaped(at));
+  const own = unescaped(end);
+  // name["key"] = value, too.
+  if (isQuote(text[own])) return { at: signed(own + (text[own + 1] === "]" ? 2 : 1)), member: true };
+  return { at: startsAt(BRACKETS, text, end) ?? signed(end), member: false };
+}
+
 // Replaces those values. `found` is called for each.
 function replaceNamed(text: string, found: () => void): string {
   const reader = new Reader(text, allowance(text));
@@ -242,17 +268,14 @@ function replaceNamed(text: string, found: () => void): string {
   NAME.lastIndex = 0;
   for (let m = NAME.exec(text); m !== null; m = NAME.exec(text)) {
     const kind = m[1] === undefined ? "named" : "token";
-    let at = NAME.lastIndex;
+    // What replaced another value before.
+    if (text.startsWith("[REDACTED:", m.index - 10) && text[NAME.lastIndex] === "]") continue;
     const before = text.slice(Math.max(0, m.index - 64), m.index);
     // Whether nothing but the name's own start is between it and the quote it is in.
     const opens = /["'`][a-z0-9_.-]*$/i.test(before);
-    let own = at;
-    while (text[own] === "\\") own++;
-    const member = isQuote(text[own]);
-    // name["key"] = value, too.
-    if (member) at = own + (text[own + 1] === "]" ? 2 : 1);
+    const { at, member } = behindName(text, NAME.lastIndex);
     const sign = spaces(at);
-    const is = /(?:[:=][:=>]*|,)/y;
+    const is = /(?:[:=][:=>]*|%3D|,)/iy;
     is.lastIndex = sign;
     const op = is.exec(text)?.[0];
     const value = spaces(sign + (op?.length ?? 0));
@@ -272,7 +295,7 @@ function replaceNamed(text: string, found: () => void): string {
         if (MEMBER_REPLACED.test(text.slice(value, value + 40))) continue;
         if (/^(?:[a-z$]{0,3}\\*["'`]|(?!\[REDACTED:)[[{(]|(?:-?[0-9.]+|true|false|null)\s*[,}\]])/i.test(text.slice(value, value + 40))) reader.member();
         else reader.line();
-      } else if (op === "=" && sign === at && value === sign + 1 && !opens && kind === "named") reader.word();
+      } else if (/^(?:=|%3D)$/i.test(op) && sign === at && value === sign + op.length && !opens && kind === "named") reader.word();
       else reader.line();
     }
     replace(value, kind);
@@ -326,6 +349,67 @@ export function credentialForms(value: string): string[] {
   return [...forms].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
+// What of a value says where it ends: the quotes and brackets that are still open at its end,
+// and none of its own characters. It reads as Reader.word does, but for a quote that would
+// end a word: this value goes on behind it.
+function open(value: string): string {
+  const stack: string[] = [];
+  // Where the backslashes at i end. Kept from one step to the next, so a run is read once.
+  let own = 0;
+  for (let i = 0; i < value.length; ) {
+    const c = value[i] as string;
+    const top = stack.at(-1);
+    own = Math.max(own, i);
+    while (value[own] === "\\") own++;
+    if (isQuote(top?.at(-1))) {
+      const quote = top as string;
+      if (value.startsWith(quote, i)) {
+        stack.pop();
+        i += quote.length;
+      } else if (c !== "\\") i++;
+      else i = quote.length === 1 ? i + 2 : own + 1;
+      continue;
+    }
+    // Outside all of them a backslash makes the next character plain, but for the value's first.
+    const inside = top !== undefined || i === 0;
+    let opens = "";
+    if (inside && isQuote(value[own])) opens = value.slice(i, own + 1);
+    else if (c === "\\") {
+      i = top === undefined ? i + 2 : own;
+      continue;
+    } else if (isQuote(c)) opens = endsWord(value[i + 1] ?? "@") ? "" : c;
+    else if (c === "$" && /[[{(]/.test(value[i + 1] ?? "")) opens = value.slice(i, i + 2);
+    else if (inside && "[{(".includes(c)) opens = c;
+    else if (top !== undefined && "]})".includes(c)) stack.pop();
+    if (opens !== "") stack.push(opens);
+    i += opens.length || 1;
+  }
+  return stack.length === 0 ? "x" : stack.join("");
+}
+
+// What was taken for a URL's password can be a port and a query with a secret in it, which
+// goes on behind the "@": "localhost:8080?api_key=a@b". This is that secret's name, sign and
+// start for replaceNamed to read on from, or nothing. It may as well be a password that looks
+// as if it had a name in it, so nothing of it is shown, and the name is another.
+function namedPart(password: string): string {
+  NAME.lastIndex = 0;
+  for (let m = NAME.exec(password); m !== null; m = NAME.exec(password)) {
+    const end = NAME.lastIndex;
+    const { at } = behindName(password, end);
+    const value = startsAt(SIGN, password, at);
+    if (value === undefined || /^(?:\s|[;|&][\s;|&])/.test(password.slice(value, value + 2)) || password.startsWith("[REDACTED:", m.index - 10)) continue;
+    return `${m[1] === undefined ? "key" : "authorization"}${password.slice(end, value).replace(/(\[|%5B)[a-z0-9_.-]*/gi, "$1")}${value === password.length ? "" : open(password.slice(value))}`;
+  }
+  return "";
+}
+
+// With no port, that name is where a URL's user name would be: "db?password:a@b". `before`
+// is the text up to the colon.
+function endsInName(before: string): boolean {
+  const user = before.slice(before.lastIndexOf("://") + 3);
+  return /[?#&,;|\\]/.test(user) && NAMED_END.test(user);
+}
+
 export class Redactor {
   readonly #forms: readonly string[];
   // How many values were replaced or cut.
@@ -344,7 +428,9 @@ export class Redactor {
     }
     const { length } = text;
     if (length > SCANNED) text = text.slice(0, SCANNED);
-    for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind);
+    // From such a name on, a URL's password is left for replaceNamed, which knows where the
+    // value ends: it may be behind the "@".
+    for (const { kind, pattern } of FORMATS) text = this.#replace(text, pattern, kind, kind === "password" ? namedPart : undefined);
     const found = () => void this.count++;
     text = replaceNamed(replaceUsers(text, found), found);
     let kept = length > SCANNED ? Math.max(0, Math.min(LONGEST_STRING, text.length - SPLIT)) : LONGEST_STRING;
@@ -371,10 +457,13 @@ export class Redactor {
     return text;
   }
 
-  #replace(text: string, pattern: RegExp, kind: string): string {
-    return text.replace(pattern, () => {
+  // `rest` says what of the end of a match stays.
+  #replace(text: string, pattern: RegExp, kind: string, rest?: (found: string) => string): string {
+    return text.replace(pattern, (found: string, at: number) => {
+      // Left for replaceNamed, which counts it.
+      if (rest !== undefined && endsInName(text.slice(Math.max(0, at - 300), at - 1))) return open(found);
       this.count++;
-      return mark(kind);
+      return mark(kind) + (rest?.(found) ?? "");
     });
   }
 
