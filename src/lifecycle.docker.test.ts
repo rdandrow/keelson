@@ -637,13 +637,13 @@ git switch -q theirs; echo theirs > a.txt; git commit -qam theirs; git switch -q
   const stashed = inPart(back, "agent", `set -e; ${AGENT} for n in 1 2; do echo $n >> README.md; git stash -q; done; git stash list --format=%H`);
   assert.equal(stashed.out.split("\n").length, 2, stashed.err);
   inPart(back, "agent", `${AGENT} git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
-git worktree add -q /tmp/wt -b in-worktree; cd /tmp/wt; head -c 270000000 /dev/urandom > large; git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
+git worktree add -q .wt -b in-worktree; cd .wt; head -c 270000000 /dev/urandom > large; git add large; git commit -qm large; git rm -q large; git commit -q --amend --allow-empty -m small
 cd /workspace; git -c core.logAllRefUpdates=false branch no-log; git symbolic-ref HEAD refs/heads/unborn`);
   const amended = await read(base).then(() => "", (e: Error) => e.message);
   assert.match(amended, /is over 256 MB/);
   const advice = inPart(back, "agent", `cd /workspace; ${amended.split("no ref leads to: ")[1]}`);
   assert.equal(advice.code, 0, advice.err);
-  inPart(back, "agent", `cd /workspace; git symbolic-ref HEAD refs/heads/keelson/${back}; git worktree remove --force /tmp/wt`);
+  inPart(back, "agent", `cd /workspace; git symbolic-ref HEAD refs/heads/keelson/${back}; git worktree remove --force .wt`);
   assert.equal((await read(base)).stashes, 2);
   assert.equal(inPart(back, "agent", "git -C /workspace stash list --format=%H").out, stashed.out);
   inPart(back, "agent", "head -c 270000000 /dev/urandom > /workspace/large");
@@ -654,9 +654,6 @@ cd /workspace; git -c core.logAllRefUpdates=false branch no-log; git symbolic-re
   assert.deepEqual(leftovers(), []);
 });
 
-// Plan step 1.9: one pass as a user makes it, each command a process of its own and judged
-// by what it prints. It is in this file because every command looks at every instance, and
-// tests in one file run one after another.
 test("work beside other repositories, worktrees and a split index is saved whole or refused, and nothing of theirs runs", { skip }, async (t) => {
   if (noImage(t)) return;
   const id = await up();
@@ -706,6 +703,56 @@ git status > /dev/null; ls /tmp/planted`, /sub is a repository of its own with w
   assert.deepEqual(leftovers(), []);
 });
 
+test("a sparse checkout, a broken commit and what is inside another checkout are saved, named or refused", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  // Git leaves out a file only once its index is newer than the file.
+  const made = inPart(id, "agent", `set -e; ${AGENT} sleep 1; git update-index --refresh > /dev/null || true
+git sparse-checkout set --no-cone '/*' '!/test/'; ls -d test 2>/dev/null || true; git status --porcelain
+git update-index --skip-worktree README.md; echo mine >> README.md
+echo whole > whole; git add whole; git commit -qm 'a whole one'; echo cut > cut; git add cut; git commit -qm 'one Git cut'; blob=$(git rev-parse HEAD:cut); git reset -q --hard HEAD~2; echo mine >> README.md
+rm -f .git/objects/$(echo $blob | cut -c1-2)/$(echo $blob | cut -c3-)
+git worktree add -q wt -b wt; echo SECRET=1 > wt/.env; mkdir -p wt/node_modules; echo x > wt/node_modules/x`);
+  assert.deepEqual([made.code, made.out], [0, ""], made.err);
+  const r = await down(id);
+  assert.match(r.stdout, /Saved: changed files, 1 commit on no branch\. /);
+  assert.match(r.progress, /Git ignores it: .*wt\/\.env, wt\/node_modules\/\n/);
+  const back = await again(id);
+  assert.equal(inPart(back, "agent", "cd /workspace; git status --porcelain; tail -n 1 README.md; git log -1 --format=%s $(git for-each-ref --format='%(refname)' refs/keelson/lost)").out, "M README.md\nmine\na whole one");
+
+  const backend = dockerBackend(createTools({ write() {} }));
+  const labels = (await backend.list()).find((g) => g.labels.instance === back)?.labels;
+  assert.ok(labels);
+  const read = async (commit = labels.commit) => {
+    await backend.openCopy(back);
+    return readWork({ ...labels, commit }, backend).finally(() => backend.closeCopy(back));
+  };
+  // A worktree elsewhere: its files aren't in the copy, so nobody can say they are clean.
+  const outside = /\/tmp\/wt is a second worktree outside \/workspace, which can't be saved\. .*git worktree prune/;
+  assert.equal(inPart(back, "agent", "cd /workspace; git worktree add -q /tmp/wt -b elsewhere; echo x > /tmp/wt/new").code, 0);
+  await assert.rejects(read(), outside);
+  inPart(back, "agent", "echo ../../../../tmp/wt/.git > /workspace/.git/worktrees/wt/gitdir");
+  await assert.rejects(read(), outside);
+  inPart(back, "agent", "cd /workspace; echo /tmp/wt/.git > .git/worktrees/wt/gitdir; rm -rf /tmp/wt; git worktree prune");
+  assert.equal((await read()).changed, true);
+  // Inside a submodule: ignored files are named, and a stash is work.
+  const sub = inPart(back, "agent", `set -e; ${AGENT} git init -q /tmp/lib; cd /tmp/lib; echo .env > .gitignore; git add .; git commit -qm lib
+cd /workspace; git -c protocol.file.allow=always submodule --quiet add /tmp/lib lib; git commit -qm submodule; echo S=1 > lib/.env; git rev-parse HEAD`);
+  assert.equal(sub.code, 0, sub.err);
+  assert.ok((await read(sub.out)).left.ignored.includes("lib/.env"));
+  assert.equal(inPart(back, "agent", `${AGENT} cd lib; echo x >> .gitignore; git stash -q`).code, 0);
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  // So is what is staged there, though the file is as it was.
+  assert.equal(inPart(back, "agent", `${AGENT} cd lib; git stash drop -q; git show HEAD:.gitignore > /tmp/was; echo x >> .gitignore; git add .gitignore; cp /tmp/was .gitignore`).code, 0);
+  await assert.rejects(read(sub.out), /lib is a repository of its own with work in it/);
+  await down(back, "--discard");
+  await down(id, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+// Plan step 1.9: one pass as a user makes it, each command a process of its own and judged
+// by what it prints. It is in this file because every command looks at every instance, and
+// tests in one file run one after another.
 test("from a build to a change made in an instance, its removal, and the change in a new one", { skip }, async (t) => {
   if (noImage(t)) return;
   const keelsonProcess = (args: string[], input?: string) => {

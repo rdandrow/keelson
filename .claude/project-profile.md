@@ -82,6 +82,8 @@ Docker only.
 - **E2E:** no browser tests. `src/lifecycle.docker.test.ts` runs instances of the sample on
   a real Docker; its restart test needs `KEELSON_RESTART_DOCKER`, stops everything Docker
   runs, and needs the owner's OK on their machine (CI runs it as its own step).
+  Two runs of this file at once on one machine, from any checkout, remove each other's
+  instances: look for another `check.sh` first when one fails with "is stopped".
   `src/build.docker.test.ts` builds the sample's image with
   a real Docker and runs it (needs a network); run it alone with
   `node --test src/build.docker.test.ts`. `scripts/pre-push.test.ts` runs the hook and `check.sh` end
@@ -214,9 +216,10 @@ Docker only.
     commit no branch has), and run the command. Finding behind it: PR #14, `down` with
     no `--discard` removed an instance holding a `.env` and files outside `/workspace`
   - Anything that saves an agent's repository: put in it a second worktree, a repository
-    inside it (with a broken `.git` too), a split index, a renamed `main` and a large commit
-    that was amended. Finding behind it: step 1.8's reviews, where each lost work or
-    stopped it from coming back
+    inside it (with a broken `.git` too), a split index, a renamed `main`, a large commit
+    that was amended, a sparse checkout, a worktree outside `/workspace`, and a stash and an
+    ignored file inside a submodule. Finding behind it: step 1.8's reviews, where each lost work or
+    stopped it from coming back, and PR #17's audit, where the last four did
   - A binary copied from one build stage to another: read its ELF header in an image built
     for the other platform. Finding behind it: PR #10's toolbox came from a stage that
     runs on the builder's platform, and worked wherever it was tried, on the machine that

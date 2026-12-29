@@ -41,11 +41,26 @@ if [ -s "$own/unread" ]; then
 fi
 : > "$own/lost"
 if [ -s "$own/unreached" ]; then
-	git rev-list --no-walk --parents --stdin < "$own/unreached" | $b awk '{ all[$1]; for (i = 2; i <= NF; i++) parent[$i] } END { for (c in all) if (!(c in parent)) print c }' | $b sort > "$own/tips"
-	while read -r c; do
-		# Git clears away old ones a part at a time, and what is left of one is no use.
-		if git rev-list --objects "$c" "^$base" > /dev/null 2>&1; then git update-ref "refs/keelson/lost/$c" "$c"; echo "$c" >> "$own/lost"; fi
-	done < "$own/tips"
+	git rev-list --no-walk --parents --stdin < "$own/unreached" > "$own/parents"
+	$b awk '{ all[$1]; for (i = 2; i <= NF; i++) parent[$i] } END { for (c in all) if (!(c in parent)) print c }' "$own/parents" | $b sort > "$own/tips"
+	: > "$own/cut"
+	while [ -s "$own/tips" ]; do
+		while read -r c; do
+			# Git clears away old ones a part at a time, and what is left of one is no use. The
+			# ones it was made on can still be whole.
+			if ! git rev-list --objects "$c" "^$base" > /dev/null 2>&1; then
+				echo "$c" >> "$own/cut"
+			elif [ -n "$(git rev-list --max-count=1 "$c" "^$base" --not --all)" ]; then
+				git update-ref "refs/keelson/lost/$c" "$c"
+				echo "$c" >> "$own/lost"
+			fi
+		done < "$own/tips"
+		$b awk 'FILENAME == ARGV[1] { cut[$1]; next } { all[$1]; if ($1 in cut) for (i = 2; i <= NF; i++) from[$i] } END { for (c in from) if (c in all) print c }' "$own/cut" "$own/parents" | $b sort > "$own/next"
+		# Each is looked at once.
+		$b touch "$own/tried"
+		$b cat "$own/tips" >> "$own/tried"
+		$b awk 'FILENAME == ARGV[1] { tried[$1]; next } !($1 in tried)' "$own/tried" "$own/next" > "$own/tips"
+	done
 fi
 
 # What is staged. During a merge there may be no one version of it to keep. An index can be
@@ -93,60 +108,77 @@ add_all() {
 		[ "$added" = 0 ] || say "$p is a repository of its own that Git can't read, which can't be saved"
 	done < "$names"
 }
-# Whether the files in directory $1 are those of commit $3, those Git ignores aside. $2 is
-# where its repository is. Line endings and the like count as Git counts them, which runs
-# nothing. A filter would, so a file that one changes counts as changed.
+# Names what Git ignores in this directory, as few names as can be: a directory with nothing
+# else in it is one. Git can name what is in it as well. $1 goes in front of each, inside the
+# quotes of one that Git quotes.
+ignored() {
+	git ls-files --others --ignored --exclude-standard --directory |
+		in=$1 $b awk 'dir != "" && index($0, dir) == 1 { next } { dir = /\/$/ ? $0 : ""; if (/^"/) print "\"" ENVIRON["in"] substr($0, 2); else print ENVIRON["in"] $0 }'
+}
+# A file that a sparse checkout leaves out isn't there, and wasn't deleted. Puts those back
+# into the index that add_all made, from $1, the repository's own.
+sparse() {
+	GIT_INDEX_FILE=$1 git ls-files -t --stage | $b sed -n 's/^S //p' > "$own/sparse" || return 1
+	git ls-files --stage > "$own/there" || return 1
+	$b awk -F '\t' 'FILENAME == ARGV[1] { there[$2]; next } !($2 in there)' "$own/there" "$own/sparse" | git update-index --index-info
+}
+: > "$own/inside"
+# Whether the files in directory $1, and what is staged in its index $4, are those of commit
+# $3, those Git ignores aside. $2 is where its repository is. Line endings and the like count as Git counts them, which runs
+# nothing. A filter would, so a file that one changes counts as changed. What Git ignores
+# there goes into the list of what is left out.
 clean() { (
 	r=$($b mktemp -d "$own/XXXXXX")
 	fresh "$r" "$2/objects"
 	[ ! -f "$2/info/exclude" ] || $b cat "$2/info/exclude" > "$r/.git/info/exclude"
 	echo '* -filter' > "$r/.git/info/attributes"
+	for f in "$4" "${4%/*}"/sharedindex.*; do
+		[ ! -f "$f" ] || $b cat "$f" > "$r/.git/${f##*/}"
+	done
 	export GIT_DIR="$r/.git" GIT_WORK_TREE="$1" GIT_INDEX_FILE="$r/index"
-	cd "$1" && git read-tree "$3" && add_all && [ "$(git write-tree)" = "$(git rev-parse "$3^{tree}")" ] || exit 1
+	tree=$(git rev-parse "$3^{tree}") && [ "$(GIT_INDEX_FILE="$r/.git/index" git write-tree)" = "$tree" ] || exit 1
+	cd "$1" && git read-tree "$3" && add_all && sparse "$r/.git/index" && [ "$(git write-tree)" = "$tree" ] || exit 1
 	nested > "$r/nested"
 	while IFS= read -r line; do
 		p=${line#*	}
 		[ ! -e "$p/.git" ] || same "$1/$p" "${line%% *}" || exit 1
 	done < "$r/nested"
+	ignored "${1#"$work"/}/" >> "$own/inside"
 ) 2> /dev/null; }
-# The same for a repository inside another.
+# The same for a repository inside another, which a stash is work in as well.
 same() {
 	d=$1/.git
 	if [ -f "$d" ]; then
 		d=$($b sed -n 's/^gitdir: //p' "$d")
 		case $d in /*) ;; *) d=$1/$d ;; esac
 	fi
-	d=$($b realpath "$d" 2> /dev/null) && clean "$1" "$d" "$2"
+	d=$($b realpath "$d" 2> /dev/null) && stash=$(git --git-dir="$d" for-each-ref refs/stash) && [ -z "$stash" ] && clean "$1" "$d" "$2" "$d/index"
 }
 
 # A second worktree in the checkout. Its commits are this repository's and are kept. One with
 # nothing else in it is taken out of the copy and named. The longest path is first, so that
-# one inside another is gone when that is looked at.
+# one inside another is gone when that is looked at. One outside the checkout isn't in the
+# copy, so what is in it can't be told. Its path can be from its place in the repository.
 for meta in "$repo"/worktrees/*; do
 	[ -f "$meta/gitdir" ] || continue
 	p=$($b cat "$meta/gitdir"); p=${p%/.git}
-	case $p in
-	/workspace/*) p=$work/${p#/workspace/} ;;
-	/*) continue ;;
-	*) p=$meta/$p ;;
+	case $p in /*) ;; *) p=/workspace/.git/worktrees/${meta##*/}/$p ;; esac
+	p=$(echo "$p" | $b awk -F / '{ n = 0; for (i = 2; i <= NF; i++) if ($i == "..") { if (n) n-- } else if ($i != "" && $i != ".") part[++n] = $i; for (i = 1; i <= n; i++) printf "/%s", part[i] }')
+	real=
+	case $p in /workspace/*)
+		# One that was deleted holds nothing.
+		real=$($b realpath "$work/${p#/workspace/}" 2> /dev/null) || continue
+		;;
 	esac
-	p=$($b realpath "$p" 2> /dev/null) || continue
-	case $p in "$work"/*) ;; *) continue ;; esac
+	case $real in "$work"/*) ;; *) say "$p is a second worktree outside /workspace, which can't be saved. Copy what you need out of it, then: git worktree remove --force <path>, or git worktree prune if it is gone" ;; esac
+	p=$real
 	[ ! -f "$p/.git" ] || echo "${#p} ${meta##*/} $p"
 done | $b sort -rn > "$own/worktrees"
 : > "$own/removed"
 while read -r _ name p; do
 	meta=$repo/worktrees/$name shown=${p#"$work"/}
 	c=$(theirs --git-dir="$meta" rev-parse --quiet --verify 'HEAD^{commit}') || c=
-	staged=
-	if [ -f "$meta/index" ]; then
-		$b cat "$meta/index" > "$own/staged"
-		for shared in "$meta"/sharedindex.*; do
-			[ ! -f "$shared" ] || $b cat "$shared" > "$GIT_DIR/${shared##*/}"
-		done
-		staged=$(GIT_INDEX_FILE="$own/staged" git write-tree 2> /dev/null) || staged=
-	fi
-	if [ -z "$c" ] || [ "$staged" != "$(git rev-parse "$c^{tree}")" ] || ! clean "$p" "$repo" "$c"; then
+	if [ -z "$c" ] || ! clean "$p" "$repo" "$c" "$meta/index"; then
 		say "$shown is a second worktree with work in it that isn't committed, or files that a filter changes, which can't be saved"
 	fi
 	$b rm -rf "$p"
@@ -158,6 +190,7 @@ done < "$own/worktrees"
 export GIT_INDEX_FILE="$own/files"
 git read-tree "${index:-${at:-$base}}"
 add_all
+[ ! -f "$own/index" ] || sparse "$own/index"
 files=$(git write-tree)
 tree=$(git rev-parse "${at:-$base}^{tree}")
 
@@ -188,9 +221,8 @@ if [ -n "$unmerged" ]; then echo unfinished; fi
 for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
 	if [ -e "$repo/$f" ]; then echo unfinished; fi
 done
-# As few names as can be: a directory with nothing else in it is one. Git can name what is in
-# it as well.
-git ls-files --others --ignored --exclude-standard --directory | $b awk 'dir != "" && index($0, dir) == 1 { next } { dir = /\/$/ ? $0 : ""; print }' > "$own/ignored"
+ignored '' > "$own/ignored"
+$b cat "$own/inside" >> "$own/ignored"
 $b cat "$own/removed"
 echo "ignored $($b wc -l < "$own/ignored")"
 $b head -n 100 "$own/ignored" | $b sed 's/^/left /'

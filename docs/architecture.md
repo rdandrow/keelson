@@ -246,14 +246,15 @@ have entered to see whether it had changed.
 and tag, `HEAD`, each stash, commits nothing leads to any more, what was staged, and every file
 Git doesn't ignore. The bundle leaves out the commit the instance started from and all
 before it. Git's config and hooks aren't kept. `down` names what isn't kept before it removes anything:
-files that Git ignores (D33), and that a merge or rebase was going on.
+files that Git ignores (D33), those inside a second worktree or a submodule too, and that a merge or rebase was going on.
 
 **When it can't save, it doesn't remove.** The instance stays, stopped, and the message
 says why and what to do: no Git repository, over 256 MB, a store that can't be written, or
 a repository inside the checkout, which Git keeps only as a commit's name. A submodule that is as the base commit has it
-is no obstacle; its commits on other branches aren't looked for. A second worktree in the
+is no obstacle, unless it has a stash or something staged; its commits on other branches aren't looked for. A second worktree in the
 checkout with nothing uncommitted is left out and named, and one with changes is refused. So is one, or a submodule, with files that a filter changes
-(Git LFS): telling whether they changed would mean running the filter.
+(Git LFS): telling whether they changed would mean running the filter. A second worktree outside the checkout is always
+refused: its files aren't in the copy, so whether it is clean can't be told.
 
 **A restored instance starts from the commit the work was made on**, not the base branch's newest,
 so the agent's changes are the only ones there, and merging a base that moved is a step

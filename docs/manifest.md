@@ -216,13 +216,15 @@ them can't be saved, and `down` says so instead of removing the instance.
 
 - **Saved:** every branch and tag, stashes, commits that no branch leads to any more, what is staged, and
   each file as it is, new ones too.
-- **Not saved: files Git ignores**, such as a `.env` or `node_modules`. `down` names them before it
-  removes them, and doesn't wait for an answer: copy what you need out first. Nor are the repository's own Git settings and
-  hooks, a merge or rebase that was going on (its files are), and anything outside
+- **Not saved: files Git ignores**, such as a `.env` or `node_modules`. `down` names them (the
+  first ten, and how many more), in a second worktree or a submodule too, before it
+  removes them, and doesn't wait for an answer: copy what you need out first. Nor are the repository's own Git settings (a sparse checkout
+  comes back with all its files) and hooks, a merge or rebase that was going on (its files are), and anything outside
   `/workspace` but the conversations.
 - **When it can't save, nothing is removed.** It says why, and leaves the instance stopped.
   A Git repository inside the checkout is one reason, a second worktree there with
-  uncommitted changes, or with Git LFS files, another, and more than 256 MB a third. A large file that was committed
+  uncommitted changes, or with Git LFS files, another, and more than 256 MB a third.
+  So is a second worktree anywhere outside `/workspace`, clean or not, until it is removed, and a stash in a submodule. A large file that was committed
   or stashed counts until Git has deleted it, and the message says how. A commit that an earlier restore
 brought back is kept by a ref under `refs/keelson/lost`, to delete first.
 
