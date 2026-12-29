@@ -571,7 +571,11 @@ async function save({ group }: Instance, ctx: Context): Promise<SavedWork | unde
       if (await backend.copy(id, directory)) await saveSessions(labels, backend, store, { part: "copy", path: `${COPIES}/${directory.split("/").at(-1)}` });
       const { bundle, left, ...work } = await readWork(labels, backend);
       sayLeft(left, ctx);
-      if (!holdsWork(work) && !(await hasSessions(labels, store))) return undefined;
+      if (!holdsWork(work) && !(await hasSessions(labels, store))) {
+        // A removal that failed may have saved work that has been undone since.
+        await store.delete(workPrefix(labels));
+        return undefined;
+      }
       const saved: SavedWork = { v: 0, labels, branch: workBranch(id), saved: ctx.now().toISOString(), ...work };
       await keepWork(saved, bundle, store);
       await noteEnd(labels, { type: "lifecycle", action: "save_work", status: "ok" }, ctx);

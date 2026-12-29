@@ -184,3 +184,14 @@ test("down says what it saved, list --saved shows it, and up --resume looks for 
   assert.deepEqual(await main(["down", "--discard", "sample-1"], gone), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
   assert.deepEqual(await main(["list", "--saved"], gone), { code: 0, stdout: "No saved work.\n", stderr: "" });
 });
+
+test("up --resume on an instance that is there is about that one, whatever is saved under its name", async () => {
+  const f = io([group("sample-1", "")], {}, [], "", NOTHING_DONE.replace("commits 0", "commits 1"));
+  assert.equal((await main(["down", "sample-1"], f)).code, 0);
+  assert.deepEqual(await main(["up", "--resume", "sample-1"], f), { code: 1, stdout: "", stderr: "keelson: sample-1 is already running\n" });
+  const logs: string[] = [];
+  const stopped: typeof f = { ...io([group("sample-1", "", "stopped")]) };
+  stopped.tools = { ...stopped.tools, log: (line) => void logs.push(line) };
+  assert.equal((await main(["up", "--resume", "sample-1", "keelson.yaml"], stopped)).stdout, "sample-1: running\n");
+  assert.match(logs.join("\n"), /started as it is: a manifest and --source are for one that was removed/);
+});

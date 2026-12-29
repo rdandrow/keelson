@@ -579,6 +579,40 @@ test("work that can't be put back leaves no instance, and stays saved", async ()
   await assert.rejects(up(RULES, { work: w.work }, w.ctx), failure(/has no bundle/));
 });
 
+test("work saved by a removal that failed doesn't outlive the instance's own changes to it", async () => {
+  for (const [agent, left] of [["stopped", 0], ["missing", 1]] as const) {
+    let [printed, broken] = [WORKED, true];
+    const w = await running({ answer: (call) => { if (call === SAVE) return { stdout: printed }; if (broken && call === "destroy") throw new Failure("in use"); } });
+    await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/in use/));
+    assert.equal((await listSaved(w.ctx)).length, 1);
+    [printed, broken] = [CLEAN, false];
+    // With its container gone, what was saved is all there is.
+    w.set(w.id, "agent", agent);
+    assert.equal(await down(w.id, { discard: false }, w.ctx), undefined);
+    assert.equal((await listSaved(w.ctx)).length, left, agent);
+  }
+});
+
+test("saved work is listed the latest last, and a record that isn't Keelson's own form is skipped", async () => {
+  const w = await removed();
+  const save = (instance: string, more: Partial<SavedWork>) => {
+    const record = { ...w.work, labels: { ...w.work.labels, instance }, ...more };
+    w.objects.set(`${workPrefix(record.labels)}work.json`, Buffer.from(JSON.stringify(record)));
+  };
+  save("a-newer", { saved: "2027-01-01T00:00:00.000Z" });
+  save("z-older", { saved: "2025-01-01T00:00:00.000Z" });
+  save("odd", { lines: [...w.work.lines, "ref x"] });
+  assert.deepEqual((await listSaved(w.ctx)).map((work) => work.labels.instance), ["z-older", w.id, "a-newer"]);
+  assert.match(w.logs.at(-1) as string, /odd\/work\.json in the state store can't be read/);
+});
+
+test("a copy that can't be removed is said, and doesn't stop a removal", async () => {
+  const w = await running({ answer: (call) => { if (call === "close copy") throw new Failure("can't remove the copy"); } });
+  await down(w.id, { discard: false }, w.ctx);
+  assert.equal(w.groups.size, 0);
+  assert.match(w.logs.join("\n"), /can't remove the copy/);
+});
+
 test("a removed instance's work is deleted only when its owner says so", async () => {
   const w = await removed();
   await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(/is removed already, and its work is saved: keelson up --resume/));
