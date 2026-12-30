@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
+import { ghConfig, managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
 import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type Platform } from "./lock.ts";
 import type { Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, releaseChecksums, releaseManifestUrl, SIGNING_KEY } from "./runtime.ts";
@@ -112,7 +112,8 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
   writeFileSync(join(context, "managed-settings.json"), managedSettings(manifest));
   writeFileSync(join(context, "seed-plugins.sh"), seedScript(marketplaces, manifest.agent.plugins.enabled));
   writeFileSync(join(context, "setup.sh"), setupScript(manifest.image.setup));
-  copyFileSync(join(options.keelsonRoot, "docker", "fetch-runtime.sh"), join(context, "fetch-runtime.sh"));
+  writeFileSync(join(context, "gh-config.yml"), ghConfig());
+  for (const file of ["fetch-runtime.sh", "relay.c"]) copyFileSync(join(options.keelsonRoot, "docker", file), join(context, file));
 
   const name = imageName(manifest);
   const keeper = keeperName(manifest);

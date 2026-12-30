@@ -179,7 +179,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
   const labels = await up(RULES, {}, w.ctx);
   assert.match(labels.instance, /^sample-[0-9a-f]{8}$/);
   assert.deepEqual(w.calls, [
-    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "keeper: log", "start agent", "keeper: log",
+    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "keeper: log", "start agent", "keeper: log", "agent: keelson-relay",
     `agent: switch --quiet --create keelson/${labels.instance}`, "agent: keelson-settings", "agent: keelson-prepare", "agent: keelson-context",
   ]);
   assert.deepEqual(w.specs, [
@@ -193,9 +193,32 @@ test("up unlocks the keeper before the agent's container starts, then creates th
       cpu: 1.5,
       memory: "512m",
       mount: { source: `/the/store/1/sample/events/${labels.instance}/`, target: "/var/lib/keelson/events", user: "501:20" },
+      // The first process carries gh's socket to the broker, and Git and gh are sent there.
+      command: ["/opt/keelson/relay", "/run/keelson/gh.sock", "keeper", "8080"],
+      env: {
+        GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.http://keeper:8080/github/.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/",
+        GH_CONFIG_DIR: "/opt/keelson/gh", GH_TOKEN: "keelson-placeholder", GH_NO_UPDATE_NOTIFIER: "1", GH_REPO: "example/sample",
+      },
+      // The manifest's "default" model endpoint is the provider's own.
+      keeperEnv: { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://api.anthropic.com", KEELSON_GITHUB: "https://github.com", KEELSON_GITHUB_API: "https://api.github.com" },
     },
   ]);
   assert.deepEqual([...w.kept.keys()], [labels.instance]);
+});
+
+test("up carries the manifest's own model endpoint and a stand-in for GitHub to the keeper", async () => {
+  const w = world();
+  const rules = { ...RULES, manifest: { ...RULES.manifest, agent: { ...RULES.manifest.agent, model: { endpoint: "https://gateway.example/v" } } } };
+  await up(rules, {}, { ...w.ctx, github: { web: "http://127.0.0.1:9200", api: "http://127.0.0.1:9201" } });
+  assert.deepEqual(w.specs[0]?.keeperEnv, { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://gateway.example/v", KEELSON_GITHUB: "http://127.0.0.1:9200", KEELSON_GITHUB_API: "http://127.0.0.1:9201" });
+});
+
+test("an instance whose relay never listens is still made, and up says gh has no route", async () => {
+  const w = world({ answer: (call) => (call === "agent: keelson-relay" ? { code: 1 } : undefined) });
+  const labels = await up(RULES, {}, w.ctx);
+  assert.equal(w.calls.filter((call) => call === "agent: keelson-relay").length, 10);
+  assert.deepEqual(w.logs.filter((line) => line.includes("gh")), [`gh can't reach GitHub from ${labels.instance}: nothing listens at /run/keelson/gh.sock. docker logs keelson-${labels.instance}-agent says why`]);
+  assert.ok(w.calls.includes(`agent: switch --quiet --create keelson/${labels.instance}`));
 });
 
 test("a lock file that can't be used is refused before the owner is asked to sign in", async () => {
@@ -215,7 +238,7 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
   // Each call a whole `up` makes, failed in turn.
   const whole = world();
   await up(RULES, {}, whole.ctx);
-  assert.equal(whole.calls.length, 12);
+  assert.equal(whole.calls.length, 13);
   for (const [i, call] of whole.calls.entries()) {
     let n = 0;
     const w = world({
@@ -226,9 +249,9 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
       },
     });
     const done = up(RULES, {}, w.ctx);
-    // A keeper that doesn't answer the first time is asked again, and an instance works
-    // without the size of its context.
-    if (i === 2 || call === "agent: keelson-context") {
+    // A keeper that doesn't answer the first time is asked again, and so is the relay; an
+    // instance works without the size of its context.
+    if (i === 2 || call === "agent: keelson-relay" || call === "agent: keelson-context") {
       await done;
       continue;
     }
@@ -897,7 +920,12 @@ test("conversations that can't be deleted stop a discard, so it can be tried aga
 
 test("up marks the first start done beside what the image already set, and stops at a file it can't read", async () => {
   const settings = (stdout: string) => world({ answer: (call) => (call === "agent: keelson-settings" ? { stdout } : undefined) });
-  for (const [had, wrote] of [["", { hasCompletedOnboarding: true }], ['{"a":1,"hasCompletedOnboarding":false}\n', { a: 1, hasCompletedOnboarding: true }]] as const) {
+  const trusted = { "/workspace": { hasTrustDialogAccepted: true } };
+  for (const [had, wrote] of [
+    ["", { hasCompletedOnboarding: true, projects: trusted }],
+    ['{"a":1,"hasCompletedOnboarding":false,"projects":{"/other":{"b":2},"/workspace":{"c":3,"hasTrustDialogAccepted":false}}}\n', { a: 1, hasCompletedOnboarding: true, projects: { "/other": { b: 2 }, "/workspace": { c: 3, hasTrustDialogAccepted: true } } }],
+    ['{"projects":[1]}', { hasCompletedOnboarding: true, projects: trusted }],
+  ] as const) {
     const w = settings(had);
     await up(RULES, {}, w.ctx);
     assert.deepEqual(w.inputs.map((text) => JSON.parse(text)), [wrote]);

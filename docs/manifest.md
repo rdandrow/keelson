@@ -147,6 +147,10 @@ would. The image holds:
   the lock file records, enabled in the managed settings
 - `/opt/keelson/busybox`, static tools that put the items above back after `up` has run
   setup again
+- `/opt/keelson/relay`, the container's first process, which carries `gh`'s requests to
+  the keeper's broker through the socket in `/run/keelson`, and `/opt/keelson/gh`, the
+  settings that point `gh` there. Until plan step 3.6 that process runs as the base
+  image's own user, so with a user that isn't root `gh` has no route, and `up` says so
 
 `image.base` must have Git, a shell and glibc (Claude Code's Linux build needs it): a
 Debian or Ubuntu image, not Alpine. The build says so when it doesn't.
@@ -242,7 +246,16 @@ first. `down` never deletes a log, with `--discard` either: delete its file when
 longer want it. If the log can't be written, a full disk for one, nothing new runs in the
 instance, and `list` says why.
 
-Until plan step 1.5 builds the sign-in, `up` refuses to run in the released command.
+In an instance, Claude Code, Git and `gh` hold a placeholder where each wants a
+credential. Model requests, a fetch of the project's repository and `gh api
+repos/<owner>/<repo>/...` go to the keeper's broker, which adds the owner's credential;
+a push, another repository and GitHub's GraphQL API (so `gh pr` and `gh issue`) are
+refused there (`docs/credentials.md`). Your model key is read each time from
+`KEELSON_MODEL_KEY_COMMAND`, a command that prints it, or else from `ANTHROPIC_API_KEY`,
+and is never stored.
+
+Until the second part of plan step 1.5 builds the sign-in, `up` refuses to run in the
+released command.
 
 ## Fields
 
@@ -264,7 +277,7 @@ with no default and "no" under Required is simply absent when left out.
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
 | `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |
-| `agent.model.endpoint` | no | `default` | 1.2, 1.5 | One of the seams (plan §3). `default` is the provider's own API. The instance reaches it through the broker |
+| `agent.model.endpoint` | no | `default` | 1.5 | One of the seams (plan §3). `default` is the provider's own API, `https://api.anthropic.com`. Anything else is the address of a gateway that speaks the same protocol, as `http://` or `https://`, with no credential in it, `?` or `#`. The instance never reaches either: its keeper's broker sends each model request on there, with the owner's key (`docs/credentials.md`) |
 | `agent.context_budget_tokens` | no | | 1.7, 6.3 | `up` warns when the starting context is larger than this. No warning when absent |
 | `test_env.compose` | with `test_env` | | 2.1 | The Compose file for the test environment's services. Leave `test_env` out for a project with none |
 | `test_env.seed` | no | | 2.1 | A command that loads test data once the services are up |

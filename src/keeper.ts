@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // The keeper: the process in the container beside each instance
 // (docs/architecture.md). It holds the instance's credentials in memory only, so it
-// comes back from any restart locked, and its broker refuses until the owner's CLI
-// hands them back.
+// comes back from any restart locked, and its broker (src/broker.ts, plan step 1.5)
+// refuses until the owner's CLI hands them back.
 //
 // It also writes the instance's event log (plan step 1.6), on a directory of the state
-// store that only it has. The steps that give it more work are 1.5 (the broker's
-// endpoints) and 3.4 (the egress proxy).
+// store that only it has. The step that gives it more work is 3.4 (the egress proxy).
 import { rmSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { BROKER_PORT, brokerHandler, KEEPER_HOST, readConfig, type BrokerConfig } from "./broker.ts";
 import { EventWriter, logFile, type NewEvent } from "./event-writer.ts";
 import { readTelemetry } from "./telemetry.ts";
 import { message } from "./tools.ts";
@@ -18,10 +18,7 @@ import pkg from "../package.json" with { type: "json" };
 
 export const KEEPER_BANNER = `keelson keeper ${pkg.version}`;
 
-// The keeper's name on the network it shares with the agent's container, and the port
-// its broker answers on there.
-export const KEEPER_HOST = "keeper";
-export const BROKER_PORT = 8080;
+export { BROKER_PORT, KEEPER_HOST };
 // Where Claude Code reports each call and each model request, on the same network.
 export const REPORT_PORT = 4318;
 
@@ -72,6 +69,13 @@ export class Keeper {
     this.log.protect(CREDENTIALS.flatMap((name) => this.#credentials?.[name]?.value ?? []));
   }
 
+  // One credential, for the broker to add to a request: null when the sign-in gave none
+  // of its kind, and "locked" when the keeper holds none that works.
+  credential(name: CredentialName, now = Date.now()): Credential | null | "locked" {
+    if (this.#credentials === undefined || expired(this.#credentials, now).includes(name)) return "locked";
+    return this.#credentials[name];
+  }
+
   status(now = Date.now()): KeeperStatus {
     return {
       locked: this.#credentials === undefined ? [...CREDENTIALS] : expired(this.#credentials, now),
@@ -119,15 +123,10 @@ function answer(res: ServerResponse, status: number, body: object): void {
   res.end(`${JSON.stringify(body)}\n`);
 }
 
-// What the agent's container can reach. It refuses everything: with a reason that
-// says whether the owner has to act.
-export function brokerServer(keeper: Keeper): Server {
-  return limited((_req, res) => {
-    const { locked, unlogged } = keeper.status();
-    if (unlogged !== undefined) answer(res, 503, { error: "the event log can't be written" });
-    else if (locked.length > 0) answer(res, 503, { error: "locked", locked });
-    else answer(res, 501, { error: "the broker has no endpoints until plan step 1.5" });
-  });
+// What the agent's container can reach: the broker. A model request arrives whole, and
+// can be tens of megabytes.
+export function brokerServer(keeper: Keeper, config: BrokerConfig): Server {
+  return limited(brokerHandler(keeper, config), 120_000);
 }
 
 // Where Claude Code's reports arrive from the agent's container. Whatever is sent here
@@ -165,8 +164,8 @@ export function reportServer(keeper: Keeper): Server {
 }
 
 // A server the agent's container can reach. A request that isn't whole in time is ended.
-function limited(handle: (req: IncomingMessage, res: ServerResponse) => void): Server {
-  const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000, connectionsCheckingInterval: 2_000 }, handle);
+function limited(handle: (req: IncomingMessage, res: ServerResponse) => void, requestTimeout = 10_000): Server {
+  const server = createServer({ requestTimeout, headersTimeout: 10_000, connectionsCheckingInterval: 2_000 }, handle);
   server.maxConnections = 64;
   return server;
 }
@@ -255,7 +254,7 @@ function serve(): void {
   // leads outside. The control socket comes second: a keeper that answers the CLI is
   // one whose other servers are already up.
   const [reports, control] = [reportServer(keeper), controlServer(keeper)];
-  brokerServer(keeper).listen(BROKER_PORT, KEEPER_HOST, () => {
+  brokerServer(keeper, readConfig(process.env)).listen(BROKER_PORT, KEEPER_HOST, () => {
     reports.listen(REPORT_PORT, KEEPER_HOST, () => {
       control.listen(CONTROL_SOCKET, () => console.log(KEEPER_BANNER));
     });

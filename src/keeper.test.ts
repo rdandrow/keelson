@@ -7,6 +7,8 @@ import { EventWriter } from "./event-writer.ts";
 import { brokerServer, controlServer, finish, Keeper, parseCredentials, REPORTS_HELD, reportServer } from "./keeper.ts";
 
 const NONE = '{"github":null,"model":null}';
+// A broker that could send nothing on if it tried.
+const CONFIG = { repo: undefined, model: "http://127.0.0.1:1", github: undefined, githubApi: undefined };
 
 // A keeper whose log is in memory, and is "full" when told so.
 function newKeeper() {
@@ -58,17 +60,18 @@ test("credentials that aren't a whole set are refused, without repeating what wa
   }
 });
 
-test("the broker refuses every request, and says when it's because the keeper is locked", async (t) => {
+test("the broker refuses a request it doesn't know, and says when one it knows is refused because the keeper is locked", async (t) => {
   const { keeper } = newKeeper();
-  const get = await serve(t, brokerServer(keeper));
+  const get = await serve(t, brokerServer(keeper, CONFIG));
   for (const init of [{}, { method: "POST", body: "x" }]) {
-    assert.deepEqual(await get("/anything", init), { status: 503, body: { error: "locked", locked: ["github", "model"] } });
+    assert.deepEqual(await get("/anything", init), { status: 404, body: { error: "the broker has no such request" } });
   }
+  assert.deepEqual(await get("/model/v1/messages", { method: "POST", body: "{}" }), { status: 503, body: { error: "locked", locked: ["model"] } });
   // What the CLI uses isn't offered to the agent's container.
-  assert.equal((await get("/unlock", { method: "POST", body: NONE })).status, 503);
+  assert.equal((await get("/unlock", { method: "POST", body: NONE })).status, 404);
   assert.deepEqual(keeper.status().locked, ["github", "model"]);
   keeper.unlock(NONE);
-  assert.equal((await get("/anything")).status, 501);
+  assert.deepEqual(await get("/model/v1/messages", { method: "POST", body: "{}" }), { status: 503, body: { error: "this instance was given no model key" } });
 });
 
 test("the control server unlocks a keeper, refuses bad credentials, and keeps the ones it had", async (t) => {
@@ -112,7 +115,7 @@ test("what Claude Code reports is logged with the keeper's own credentials taken
 test("a log that can't be written is refused once, shown in the status, closes the broker, and is tried again", async (t) => {
   const { keeper, events, log } = newKeeper();
   keeper.unlock(NONE);
-  const [reports, control, broker] = [await serve(t, reportServer(keeper)), await serve(t, controlServer(keeper)), await serve(t, brokerServer(keeper))];
+  const [reports, control, broker] = [await serve(t, reportServer(keeper)), await serve(t, controlServer(keeper)), await serve(t, brokerServer(keeper, CONFIG))];
   log.full = true;
   // Claude Code sends again what is answered with 503, and not what is with 500.
   assert.equal((await reports("/v1/logs", { method: "POST", body: report(BASH) })).status, 500);
@@ -121,7 +124,7 @@ test("a log that can't be written is refused once, shown in the status, closes t
   assert.deepEqual(await broker("/x"), { status: 503, body: { error: "the event log can't be written" } });
   log.full = false;
   assert.deepEqual(await control("/status"), { status: 200, body: { locked: [] } });
-  assert.equal((await broker("/x")).status, 501);
+  assert.equal((await broker("/x")).status, 404);
   assert.deepEqual(events().map((e) => (e.type === "log_error" ? e.original_type : e.type)), ["tool_call", "lifecycle"]);
   assert.equal((await control("/log", { method: "POST", body: '{"type":"lifecycle","action":"start","status":"ok"}' })).status, 200);
   assert.equal((await control("/log", { method: "POST", body: "{" })).status, 400);

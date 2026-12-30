@@ -215,7 +215,6 @@ test("every length and range limit in the schema holds at its edge", () => {
     "agent.context_budget_tokens maximum 9007199254740991",
     "agent.context_budget_tokens minimum 1",
     "agent.mcp[0] minLength 1",
-    "agent.model.endpoint minLength 1",
     "image.base minLength 1",
     "image.registry minLength 1",
     "image.setup[0] minLength 1",
@@ -270,6 +269,20 @@ test("each pattern in the schema holds at its edge", () => {
   }
   assert.deepEqual(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(63)}`)), []);
   assert.match(errorsFor((t) => t.replace("name: sample", `name: ${"a".repeat(64)}`))[0] ?? "", /^project\.name: not valid/);
+});
+
+test("agent.model.endpoint is the provider's own or an address with no credential in it, and the error doesn't repeat it", () => {
+  const endpoint = (value: string) => errorsFor((t) => `${t}agent:\n  model:\n    endpoint: ${JSON.stringify(value)}\n`);
+  for (const value of ["default", "https://gateway.example", "https://gateway.example:8443/anthropic/v2", "http://127.0.0.1:9100"]) assert.deepEqual(endpoint(value), [], value);
+  for (const value of [
+    "https://user:s3cret@gateway.example", "https://s3cret@gateway.example", "https://gateway.example/?key=s3cret", "https://gateway.example/#s3cret",
+    "https://gateway.example/a s3cret", "gateway.example", "ftp://gateway.example", "Default", "HTTPS://gateway.example", "https://", " default",
+  ]) {
+    const errors = endpoint(value);
+    assert.equal(errors.length, 1, value);
+    assert.match(errors[0] ?? "", /^agent\.model\.endpoint: not valid\. Expected: "default", or an http:\/\/ or https:\/\/ address/, value);
+    assert.ok(!errors[0]?.includes("s3cret"), value);
+  }
 });
 
 test("a project.repo that holds a credential is refused, and the error doesn't repeat it", () => {

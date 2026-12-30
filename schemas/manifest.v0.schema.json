@@ -139,7 +139,8 @@
           "properties": {
             "endpoint": {
               "type": "string",
-              "minLength": 1,
+              "pattern": "^(default|https?://[^\\s?#@]+)$",
+              "description": "\"default\", or an http:// or https:// address with no user name, password or token in it, and no space, ? or #",
               "default": "default"
             }
           }

@@ -58,7 +58,7 @@ function fake(answer: (call: Call) => Partial<ExecResult> | undefined = () => un
         const context = args.at(-1) as string;
         // What the build context held when Docker was given it.
         const held: Record<string, string> = {};
-        for (const name of ["managed-settings.json", "seed-plugins.sh", "setup.sh", "fetch-runtime.sh"]) {
+        for (const name of ["managed-settings.json", "seed-plugins.sh", "setup.sh", "fetch-runtime.sh", "gh-config.yml", "relay.c"]) {
           if (existsSync(`${context}/${name}`)) held[name] = readFileSync(`${context}/${name}`, "utf8");
         }
         contexts.push(held);
@@ -156,6 +156,8 @@ test("the project image is built from the pinned base, runtime and source, one p
   assert.match(held["seed-plugins.sh"] ?? "", new RegExp(`marketplace add 'example/plugins#${MARKET}' --json`));
   assert.match(held["setup.sh"] ?? "", /\nnpm ci\n$/);
   assert.equal(held["fetch-runtime.sh"], readFileSync(`${ROOT}docker/fetch-runtime.sh`, "utf8"));
+  assert.equal(held["relay.c"], readFileSync(`${ROOT}docker/relay.c`, "utf8"));
+  assert.equal(held["gh-config.yml"], "http_unix_socket: /run/keelson/gh.sock\nprompt: disabled\n");
   // Nothing is left behind, and Git ran away from the user's directory.
   const context = project.args.at(-1) as string;
   assert.ok(!existsSync(context));

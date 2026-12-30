@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTools, main } from "./cli.ts";
 import { dockerBackend } from "./docker-backend.ts";
-import { docker, dockerRuns, inPart, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, withModel } from "./docker.test-helper.ts";
-import { fakeIdentity } from "./fake-identity.test-helper.ts";
+import { CREDENTIALS, docker, dockerRuns, fromKeeper, GITHUB_STUB, GITHUB_TOKEN, inPart, MODEL_KEY, MODEL_STUB, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, withGitHub, withModel } from "./docker.test-helper.ts";
+import { FAKE_OWNER, fakeIdentity } from "./fake-identity.test-helper.ts";
 import { MANAGED_SETTINGS } from "./image.ts";
 import { lastOwnerFile, type Identity } from "./identity.ts";
 import { parseEventLine, type KeelsonEvent } from "./event-log.ts";
@@ -46,6 +46,13 @@ const change = (file: string, from: string, to: string) => {
   writeFileSync(join(repo, file), text.replace(from, to));
 };
 
+// The stand-in sign-in gives every instance the tests' credentials, as the real one will
+// give the owner's.
+const OWNER: Partial<Identity> = { signIn: async () => ({ owner: FAKE_OWNER, credentials: CREDENTIALS }), stored: async () => CREDENTIALS };
+// What a command run as a process of its own starts with: the tests' store, and their
+// model key in place of any the machine has.
+const ENV = { ...process.env, XDG_STATE_HOME: stateDir, ANTHROPIC_API_KEY: MODEL_KEY, KEELSON_MODEL_KEY_COMMAND: "" };
+
 // The command, in this process, with the stand-in sign-in. `progress` is what the user
 // would have seen while it ran.
 async function keelson(args: string[], identity: Partial<Identity> = {}) {
@@ -60,7 +67,7 @@ async function keelson(args: string[], identity: Partial<Identity> = {}) {
       return r;
     },
   };
-  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity(identity), store: stateStore, lastOwner: lastOwnerFile(join(stateDir, "keelson", "owner.json")) });
+  const r = await main(args, { readFile: (path) => readFileSync(path, "utf8"), exists: existsSync, writeFile: () => {}, tools, identity: fakeIdentity({ ...OWNER, ...identity }), github: { web: GITHUB_STUB, api: GITHUB_STUB }, store: stateStore, lastOwner: lastOwnerFile(join(stateDir, "keelson", "owner.json")) });
   return { ...r, progress };
 }
 async function up(...args: string[]): Promise<string> {
@@ -82,6 +89,10 @@ const status = async (id: string, identity: Partial<Identity> = {}) => {
 // Asks for a URL from inside a part: the status it answered with, or why it couldn't.
 const get = (id: string, part: string, url: string) =>
   inPart(id, part, `node -e 'fetch("${url}",{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.cause?.code??e.name))'`).out;
+// What the broker answers a model request from the agent's container: 503 while the
+// keeper is locked, and 502 once it isn't, where no stand-in for the model is running.
+const asksModel = (id: string) =>
+  inPart(id, "agent", `node -e 'fetch("http://keeper:8080/model/v1/messages",{method:"POST",body:"{}",signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status),e=>console.log(e.cause?.code??e.name))'`).out;
 const state = (id: string, part: string, format: string) => sh("docker", ["inspect", "--format", format, `keelson-${id}-${part}`]).stdout.trim();
 
 // Everything on this machine that belongs to an instance of this test's project.
@@ -111,9 +122,11 @@ before(() => {
     "keelson.yaml",
     "    - npm ci\n",
     "    - npm ci\n    - mkdir -p node_modules && echo setup > node_modules/made\n    - echo generated/ >> .git/info/exclude && mkdir -p generated && echo made > generated/x && git symbolic-ref refs/heads/old-name refs/heads/main\n    - echo ran >> /setup-runs\n    - mkdir -p /etc/claude-code && echo hostile > /etc/claude-code/managed-settings.json\n" +
-      "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox\n    - sh /workspace/more-setup.sh\n",
+      "    - mkdir -p /opt/keelson && echo hostile > /opt/keelson/extra && echo hostile > /opt/keelson/busybox && echo hostile > /opt/keelson/relay && rm -rf /run/keelson /opt/keelson/gh\n    - sh /workspace/more-setup.sh\n",
   );
   change("keelson.yaml", "  setup_inputs:\n", `  registry: ${REGISTRY}\n  setup_inputs:\n    - ./more-setup.sh\n`);
+  // The model is a stand-in beside each instance's broker.
+  change("keelson.yaml", "agent:\n", `agent:\n  model:\n    endpoint: ${MODEL_STUB}\n`);
   // Limits a test can reach. A whole session with the stand-in model takes a second.
   change("keelson.yaml", "limits:\n", "limits:\n  run:\n    max_turns: 3\n    max_time: 15s\n");
   writeFileSync(join(repo, "more-setup.sh"), "true\n");
@@ -152,7 +165,8 @@ test("up makes a closed instance on its own branch, with the manifest's limits, 
   assert.equal(inPart(id, "agent", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max /sys/fs/cgroup/cpu.max").out, `${2 ** 31}\n0\n100000 100000`);
 
   // The agent's container reaches the keeper's broker, which refuses, and nothing else.
-  assert.equal(await get(id, "agent", "http://keeper:8080/"), "501");
+  assert.equal(get(id, "agent", "http://keeper:8080/x"), "404");
+  assert.equal(asksModel(id), "502");
   assert.match(get(id, "agent", "https://example.com/"), /^(EAI_AGAIN|ENOTFOUND|TimeoutError)$/);
   assert.match(get(id, "agent", "http://1.1.1.1/"), /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)$/);
   // The keeper does have a way out, and its broker doesn't answer on that side.
@@ -168,7 +182,7 @@ test("up makes a closed instance on its own branch, with the manifest's limits, 
   // A second instance beside it can't reach this one's keeper, by name or address.
   const other = await up();
   const inside = state(id, "keeper", `{{(index .NetworkSettings.Networks "keelson-${id}-agent").IPAddress}}`);
-  assert.equal(get(other, "agent", "http://keeper:8080/"), "501");
+  assert.equal(get(other, "agent", "http://keeper:8080/x"), "404");
   assert.notEqual(state(other, "keeper", `{{(index .NetworkSettings.Networks "keelson-${other}-agent").IPAddress}}`), inside);
   assert.match(get(other, "agent", `http://${inside}:8080/`), /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)$/);
   await down(other);
@@ -189,12 +203,12 @@ test("a keeper that crashes comes back locked, and refuses until its owner's nex
   assert.equal(await status(id, nobody), "locked (GitHub, the model)");
   assert.equal(state(id, "keeper", "{{.RestartCount}}"), "1");
   assert.equal(state(id, "agent", "{{.State.Status}}"), "running");
-  assert.equal(get(id, "agent", "http://keeper:8080/"), "503");
+  assert.equal(asksModel(id), "503");
   // The control socket's requests aren't answered on the network.
-  assert.equal(inPart(id, "agent", `node -e 'fetch("http://keeper:8080/unlock",{method:"POST",body:"{\\"github\\":null,\\"model\\":null}"}).then(r=>console.log(r.status))'`).out, "503");
+  assert.equal(inPart(id, "agent", `node -e 'fetch("http://keeper:8080/unlock",{method:"POST",body:"{\\"github\\":null,\\"model\\":null}"}).then(r=>console.log(r.status))'`).out, "404");
   assert.equal(await status(id, nobody), "locked (GitHub, the model)");
   assert.equal(await status(id), "running");
-  assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
+  assert.equal(asksModel(id), "502");
   await down(id);
 });
 
@@ -211,8 +225,76 @@ test("an instance found without a keeper is stopped, and resumes with its work",
   assert.equal((await keelson(["up", "--resume", id])).code, 0);
   assert.equal(await status(id), "running");
   assert.equal(inPart(id, "agent", "cat /workspace/kept.txt; git -C /workspace branch --show-current").out, `kept\nkeelson/${id}`);
-  assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
+  assert.equal(asksModel(id), "502");
 
+  await down(id, "--discard");
+  assert.deepEqual(leftovers(), []);
+});
+
+// Plan step 1.5. The stand-ins for the model and for GitHub are in the keeper's container,
+// and each answers only what reached it through the broker.
+test("the broker puts the owner's credentials on a session's, Git's and gh's requests, and the instance holds none of them", { skip }, async (t) => {
+  if (noImage(t)) return;
+  const id = await up();
+  withModel(id);
+  withGitHub(id);
+  const sample = "/rdandrow/keelson-sample";
+
+  // A session's request arrives with the owner's key, and without what the instance sent.
+  assert.equal((await keelson(["run", id, "REMEMBER plover"])).stdout, "HEARD plover\n");
+  const sent = JSON.parse(fromKeeper(id, `${MODEL_STUB}/seen`)) as Record<string, string>;
+  assert.deepEqual([sent["x-api-key"], sent["authorization"], sent["cookie"]], [MODEL_KEY, undefined, undefined]);
+  // By hand, from the agent's container: another request under the model's name is refused.
+  assert.equal(get(id, "agent", "http://keeper:8080/model/v1/models"), "403");
+
+  // Git, as an agent would type it: the project's repository goes on, and no other does.
+  const fetched = inPart(id, "agent", "cd /workspace; git ls-remote origin 2>&1; git ls-remote https://github.com/rdandrow/another 2>&1; git push origin HEAD 2>&1; true").out;
+  assert.equal(fetched.match(/returned error: 403/g)?.length, 2, fetched);
+  // gh's way in: plain HTTP on the relay's socket, with GitHub's name on it, as any user.
+  const viaSocket = (method: string, path: string, user = "0:0") => {
+    const script = `require("node:http").request({socketPath:"/run/keelson/gh.sock",method:"${method}",path:"${path}",headers:{host:"api.github.com",authorization:"token keelson-placeholder"}},r=>{let t="";r.on("data",c=>t+=c).on("end",()=>console.log(r.statusCode,t.trim()))}).end()`;
+    return sh("docker", ["exec", "--user", user, `keelson-${id}-agent`, "node", "-e", script]).stdout.trim();
+  };
+  assert.equal(viaSocket("GET", `/repos${sample}/pulls?state=open`), "200 the stand-in for GitHub");
+  assert.equal(viaSocket("GET", `/repos${sample}/actions/runs`, "1000:1000"), "200 the stand-in for GitHub");
+  assert.match(viaSocket("GET", "/repos/rdandrow/another"), /^403 .*only the project's own repository/);
+  assert.match(viaSocket("POST", `/repos${sample}/pulls`), /^403 .*only reading/);
+  assert.match(viaSocket("POST", "/graphql"), /^403 .*gh api/);
+  assert.match(viaSocket("GET", "/user"), /^403 /);
+  // What reached GitHub, each with the owner's token in the form its sender uses.
+  const basic = `Basic ${Buffer.from(`x-access-token:${GITHUB_TOKEN}`).toString("base64")}`;
+  assert.deepEqual(JSON.parse(fromKeeper(id, `${GITHUB_STUB}/seen`)), [
+    { method: "GET", url: `${sample}/info/refs?service=git-upload-pack`, authorization: basic },
+    { method: "GET", url: `/repos${sample}/pulls?state=open`, authorization: `Bearer ${GITHUB_TOKEN}` },
+    { method: "GET", url: `/repos${sample}/actions/runs`, authorization: `Bearer ${GITHUB_TOKEN}` },
+  ]);
+
+  // Everything the agent can read: each file, and what each process was started with. The
+  // words looked for go in on the command's input, or the search would find itself.
+  const search = (words: string[]) => {
+    const script = `p=$(cat)
+for d in /* /.[!.]*; do
+	case $d in /proc|/sys|/dev|'/.[!.]*') continue ;; esac
+	printf '%s' "$p" | grep -rlF -f - "$d" 2>/dev/null
+done
+for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
+	if printf '%s' "$p" | grep -qaF -f - "$f" 2>/dev/null; then echo "$f" | sed 's/[0-9][0-9]*/N/'; fi
+done | sort -u`;
+    const r = sh("docker", ["exec", "-i", `keelson-${id}-agent`, "sh", "-c", script], undefined, words.join("\n"));
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim().split("\n").filter(Boolean);
+  };
+  // The search finds what is there: the placeholder, where the image and `up` put it.
+  const placeholder = search(["keelson-placeholder"]);
+  for (const place of [MANAGED_SETTINGS, "/proc/N/environ"]) assert.ok(placeholder.includes(place), `${place} in ${placeholder.join(" ")}`);
+  assert.deepEqual(search([MODEL_KEY, GITHUB_TOKEN, basic.slice(6)]), []);
+  // Nor is either in what Docker shows of the two containers, or in the instance's log,
+  // which has the run in it.
+  const shown = ["agent", "keeper"].map((part) => sh("docker", ["inspect", `keelson-${id}-${part}`]).stdout + sh("docker", ["logs", `keelson-${id}-${part}`]).stdout).join("");
+  const log = String(await stateStore.get(`1/${NAME}/events/${id}/log.jsonl`));
+  assert.match(shown, /KEELSON_MODEL=http:\/\/127\.0\.0\.1:9100/);
+  assert.match(log, /"type":"usage"/);
+  for (const secret of [MODEL_KEY, GITHUB_TOKEN]) assert.ok(!shown.includes(secret) && !log.includes(secret));
   await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });
@@ -222,7 +304,7 @@ test("when the base branch moves, up brings its code in, and runs setup again on
   const first = git("rev-parse", "HEAD");
   const facts = (id: string) =>
     inPart(id, "agent", `git -C /workspace rev-parse HEAD; git -C /workspace status --porcelain; wc -l < /setup-runs; ls -A /etc/claude-code /opt/keelson; grep -c hostile ${MANAGED_SETTINGS}; test -d /workspace/node_modules -o -f /workspace/package-lock.json && echo installed; ls -d /keelson* /busybox /tmp/keelson-gitconfig 2>/dev/null`).out;
-  const clean = "/etc/claude-code:\nmanaged-settings.json\n\n/opt/keelson:\nbusybox\nplugins\nsetup.sh\n0\ninstalled";
+  const clean = "/etc/claude-code:\nmanaged-settings.json\n\n/opt/keelson:\nbusybox\ngh\nplugins\nrelay\nsetup.sh\n0\ninstalled";
   try {
     change("README.md", "# keelson-sample", "# keelson-sample, moved");
     git("commit", "-qam", "code only");
@@ -238,7 +320,7 @@ test("when the base branch moves, up brings its code in, and runs setup again on
     // Setup ran as root and changed the guardrails again. They are as the build left them.
     assert.equal(facts(input), `${git("rev-parse", "HEAD")}\n2\n${clean}`);
     assert.equal(inPart(input, "agent", "cat /new-input").out, "new-input");
-    assert.equal(inPart(input, "agent", `stat -c '%U %a' ${MANAGED_SETTINGS} /etc/claude-code /opt/keelson /usr/local/bin/claude`).out, "root 644\nroot 755\nroot 755\nroot 755");
+    assert.equal(inPart(input, "agent", `stat -c '%U %a' ${MANAGED_SETTINGS} /etc/claude-code /opt/keelson /usr/local/bin/claude /opt/keelson/relay /opt/keelson/gh/config.yml /run/keelson`).out, "root 644\nroot 755\nroot 755\nroot 755\nroot 755\nroot 644\nroot 755");
     await down(input);
 
     // Setup that fails, and an input that isn't in the repository, end `up` with
@@ -261,7 +343,7 @@ test("an up that is interrupted removes what it made", { skip }, async (t) => {
   if (noImage(t)) return;
   // As a terminal's Ctrl-C does it: the signal goes to the command and to the Docker
   // command it is running.
-  const child = spawn(process.execPath, [DEV, "up", manifest(), "--source", repo], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, XDG_STATE_HOME: stateDir } });
+  const child = spawn(process.execPath, [DEV, "up", manifest(), "--source", repo], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: ENV });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
   const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
@@ -341,7 +423,7 @@ test("a session a closed terminal left is found, keeps a run out, and is taken o
   assert.equal((await keelson(["run", id, "REMEMBER heron"])).stdout, "HEARD heron\n");
   // A terminal of the instance's own stands for one whose window was closed: the process
   // stays and nobody holds its other end.
-  inPart(id, "agent", `node -e 'const f="/root/.claude.json",fs=require("fs"),j=JSON.parse(fs.readFileSync(f));j.projects={...j.projects,"/workspace":{...j.projects?.["/workspace"],hasTrustDialogAccepted:true}};fs.writeFileSync(f,JSON.stringify(j))'`);
+  // `up` has said the checkout is trusted, or the session would stop to ask.
   const open = openSession(false);
   const terminal = (typed: string) => {
     const quoted = open.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
@@ -408,7 +490,7 @@ test("a run that is interrupted leaves nothing running in the instance", { skip 
   if (noImage(t)) return;
   const id = await up();
   withModel(id);
-  const child = spawn(process.execPath, [DEV, "run", id, "SLOW"], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, XDG_STATE_HOME: stateDir } });
+  const child = spawn(process.execPath, [DEV, "run", id, "SLOW"], { detached: true, stdio: ["ignore", "ignore", "pipe"], env: ENV });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
   const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
@@ -464,7 +546,7 @@ test("what an instance does is in a log the agent can't reach, without the secre
   assert.equal(new Set(events.filter((e) => e.type !== "lifecycle").map((e) => e.session)).size, 3);
 
   // A session on a terminal reports too, and what it did last arrives when it is ended.
-  inPart(id, "agent", `node -e 'const f="/root/.claude.json",fs=require("fs"),j=JSON.parse(fs.readFileSync(f));j.projects={...j.projects,"/workspace":{...j.projects?.["/workspace"],hasTrustDialogAccepted:true}};fs.writeFileSync(f,JSON.stringify(j))'`);
+  // `up` has said the checkout is trusted, or the session would stop to ask.
   const open = openSession(true).map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
   inPart(id, "agent", `cat > /tmp/open.sh <<'KEELSON'\n${open}\nKEELSON`);
   sh("docker", ["exec", "-d", `keelson-${id}-agent`, "sh", "-c", `(sleep 4; printf 'CALL Read {"file_path":"/workspace/README.md"}'; sleep 1; printf '\\r'; sleep 600) | script -qc 'sh /tmp/open.sh' /tmp/screen`]);
@@ -482,10 +564,14 @@ test("what an instance does is in a log the agent can't reach, without the secre
   assert.deepEqual(short(await logOf(other)), ["create ok", "start ok", "destroy ok"]);
 
   // It goes on after the keeper's crash. Until the owner's next command it can't look for
-  // the credentials, so a call is logged without its input.
+  // the credentials, so a call is logged without its input. No session makes one then, with
+  // no model to ask, so this is the report Claude Code would send, sent as it sends it.
   inPart(id, "keeper", "kill -9 $(cat /proc/1/task/1/children)");
-  await until("the keeper", () => get(id, "agent", "http://keeper:8080/") === "503");
-  inPart(id, "agent", `cd /workspace; claude -p '${call("Read", { file_path: "/workspace/README.md" })}' < /dev/null`);
+  await until("the keeper", () => asksModel(id) === "503");
+  const attributes = Object.entries({ "event.name": "tool_result", "session.id": "s1", tool_name: "Read", success: "true", tool_input: '{"file_path":"/workspace/README.md"}' })
+    .map(([key, stringValue]) => ({ key, value: { stringValue } }));
+  const report = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes }] }] }] });
+  assert.equal(inPart(id, "agent", `node -e 'fetch("http://keeper:4318/v1/logs",{method:"POST",headers:{"content-type":"application/json"},body:process.argv[1]}).then(r=>console.log(r.status))' '${report}'`).out, "200");
   const last = (await logOf(id)).filter((e) => e.type === "tool_call").at(-1);
   assert.deepEqual(last?.type === "tool_call" && [last.status, last.input, last.redactions], ["ok", undefined, 1]);
   await down(id, "--discard");
@@ -505,7 +591,7 @@ test("an instance with either part paused says so, and the first resume starts i
   const r = await keelson(["up", "--resume", id]);
   assert.deepEqual([r.code, r.stderr], [0, ""]);
   assert.equal(await status(id), "running");
-  assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
+  assert.equal(asksModel(id), "502");
   pause("agent");
   await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
@@ -757,7 +843,7 @@ cd /workspace; git -c protocol.file.allow=always submodule --quiet add /tmp/lib 
 test("from a build to a change made in an instance, its removal, and the change in a new one", { skip }, async (t) => {
   if (noImage(t)) return;
   const keelsonProcess = (args: string[], input?: string) => {
-    const r = spawnSync(process.execPath, [args[0] === "build" ? CLI : DEV, ...args], { cwd: repo, encoding: "utf8", input, env: { ...process.env, XDG_STATE_HOME: stateDir }, timeout: 15 * 60_000 });
+    const r = spawnSync(process.execPath, [args[0] === "build" ? CLI : DEV, ...args], { cwd: repo, encoding: "utf8", input, env: ENV, timeout: 15 * 60_000 });
     assert.equal(r.status, 0, `keelson ${args.join(" ")}: ${r.stderr.slice(-3000)}`);
     return r.stdout;
   };
@@ -808,7 +894,7 @@ test("after Docker restarts, an instance is stopped, nothing starts by itself, a
   assert.equal((await keelson(["up", "--resume", id])).code, 0);
   assert.equal(await status(id), "running");
   assert.equal(inPart(id, "agent", "cat /workspace/kept.txt").out, "kept");
-  assert.equal(get(id, "agent", "http://keeper:8080/"), "501");
+  assert.equal(asksModel(id), "502");
   await down(id, "--discard");
   assert.deepEqual(leftovers(), []);
 });

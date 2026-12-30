@@ -3,7 +3,8 @@
 // does it.
 import { randomBytes } from "node:crypto";
 import { COPIES, type Backend, type Group, type Labels, type PartState } from "./backend.ts";
-import { WORKSPACE } from "./image.ts";
+import { GH_SOCKET, instanceEnv, keeperEnv } from "./broker.ts";
+import { RELAY_COMMAND, TOOLBOX, WORKSPACE } from "./image.ts";
 import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
@@ -28,6 +29,8 @@ export interface Context {
   sleep(ms: number): Promise<void>;
   // Aborted when the owner interrupts the command.
   signal?: AbortSignal;
+  // Where GitHub is, for a test's stand-in. Without it, GitHub's own addresses.
+  github?: { web: string; api: string };
 }
 
 export type Status = "running" | "locked" | "unguarded" | "paused" | "stopped";
@@ -194,7 +197,10 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     }
     made = { ...labels, commit: images.commit };
     const mount = { ...(await ctx.store.mount(eventsPrefix(made))), target: EVENTS_DIRECTORY };
-    await backend.create({ labels: made, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory, mount });
+    await backend.create({
+      labels: made, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory, mount,
+      command: RELAY_COMMAND, env: instanceEnv(manifest.project.repo), keeperEnv: keeperEnv(manifest.project.repo, manifest.agent.model.endpoint, ctx.github),
+    });
     interrupted(signal);
     await identity.keep(id, signed);
     // The keeper first: the agent's container never runs without one, nor before the log
@@ -205,6 +211,7 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     await backend.start(id, "agent");
     await record(made, { type: "lifecycle", action: "start", status: "ok" }, "keeper", ctx);
     interrupted(signal);
+    await checkRelay(id, ctx);
     const r = await backend.exec(id, "agent", ["git", "-C", WORKSPACE, "switch", "--quiet", "--create", workBranch(id)]);
     if (r.code !== 0) throw new Failure(`can't create the work branch: ${escapeText(firstLine(r.stderr))}`);
     interrupted(signal);
@@ -229,6 +236,17 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     }
     throw e;
   }
+}
+
+// The container's first process listens for `gh` within a moment of its start. An
+// instance works without it, so one that doesn't is said and isn't fatal: it can't where
+// the image's own user isn't root, until plan step 3.6 gives that process a user of its own.
+async function checkRelay(id: string, ctx: Context): Promise<void> {
+  for (let tries = 0; tries < 10; tries++) {
+    if ((await ctx.backend.exec(id, "agent", [TOOLBOX, "sh", "-c", `[ -S ${GH_SOCKET} ]`, "keelson-relay"])).code === 0) return;
+    await ctx.sleep(WAIT_MS);
+  }
+  ctx.tools.log(`gh can't reach GitHub from ${id}: nothing listens at ${GH_SOCKET}. docker logs keelson-${id}-agent says why`);
 }
 
 // Readies Claude Code for its first session and measures what one starts with. An

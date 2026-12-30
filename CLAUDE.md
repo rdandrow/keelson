@@ -46,7 +46,13 @@ current source of work.
   where what outlives an instance is kept. `src/saved-work.ts` saves an instance's work at
   `down` and puts it into a new one, with `docker/save-work.sh` and
   `docker/restore-work.sh`, which run in containers and never on this machine. `src/model-stub.test-helper.ts` stands in for the
-  model's API in an instance: no test or trial needs a key.
+  model's API beside an instance's broker: no test or trial needs a key.
+- `src/broker.ts`: the credential broker the keeper runs (plan step 1.5): which requests
+  from an instance go on to the model or to GitHub, with the owner's credential added, and
+  what the instance is given to reach it. Everything else is refused. `docker/relay.c` is
+  the agent's container's first process, which carries `gh`'s socket to it, and
+  `src/model-key.ts` reads the owner's model key (`KEELSON_MODEL_KEY_COMMAND`, or
+  `ANTHROPIC_API_KEY`), which Keelson never stores.
 - `src/event-writer.ts`: the event log's writer, which the keeper runs. `src/redact.ts` is
   what is taken out of a line first, and `src/telemetry.ts` turns what Claude Code reports
   into events. A new kind of event goes through the `contract-change` skill.
@@ -54,10 +60,12 @@ current source of work.
   (`src/backend.ts`), whose Docker implementation is `src/docker-backend.ts`.
   `src/keeper.ts` runs in the keeper's container, `src/rules.ts` reads a base branch's
   manifest and lock file, and `src/refresh.ts` settles which image an instance starts
-  from. Signing in is behind `src/identity.ts`; until step 1.5 builds it, the command
-  refuses `up`.
-- `scripts/dev-keelson.ts`: the command with a stand-in for the sign-in, for trying an
-  instance by hand (the `instance-trial` skill). Nothing in `src/cli.ts` may turn that on.
+  from. Signing in is behind `src/identity.ts`; until the second part of step 1.5 builds
+  it, the command refuses `up`.
+- `scripts/dev-keelson.ts`: the command with a stand-in for the GitHub sign-in, for trying an
+  instance by hand (the `instance-trial` skill). It hands the instance the owner's real
+  model key when one is set, so a session in it is billed. Nothing in `src/cli.ts` may
+  turn the stand-in on.
 - `src/lifecycle.docker.test.ts`: runs instances of the sample on a real Docker, under the
   same conditions as the next file. One test goes from `build` to `down` and back as a user
   would (plan step 1.9). A new test that runs instances goes in this file: every command looks at
@@ -77,8 +85,8 @@ current source of work.
 - `.claude/skills/`: procedures only this repo needs. `contract-change` covers a change
   to a published format, `design-step` a step whose output is a design page,
   `image-change` a change to what goes into an image or how it is built,
-  `instance-trial` a trial against a real instance, and `runtime-pin` a change of the
-  Claude Code version. The plan names the next ones at
+  `instance-trial` a trial against a real instance, `runtime-pin` a change of the
+  Claude Code version, and `broker-action` a change to what the broker passes on. The plan names the next ones at
   the steps that add them.
 - `.claude/kit-candidates.md`: lessons from here that could improve agent-skills-kit.
 - `.claude/project-profile.md`: this repo's facts (commands, branches, CI) for the

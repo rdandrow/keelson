@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import { docker, dockerRuns, platform, RATE_LIMIT, rateLimited, removeNew, sh, skip, store, tagsOf } from "./docker.test-helper.ts";
-import { MANAGED_SETTINGS, PLUGIN_SEED, SETUP_SCRIPT, TOOLBOX } from "./image.ts";
+import { GH_CONFIG_DIR, GH_SOCKET, KEEPER_HOST, PLACEHOLDER } from "./broker.ts";
+import { MANAGED_SETTINGS, PLUGIN_SEED, RELAY, SETUP_SCRIPT, TOOLBOX } from "./image.ts";
 import { validateLock, type Lock } from "./lock.ts";
 import { CLAUDE_CODE_VERSION } from "./runtime.ts";
 
@@ -104,7 +105,7 @@ test("keelson build makes the sample's image, and the image is what the lock fil
     .replace("    - npm ci\n", "    - npm ci\n    - echo setup-ran > /setup-marker\n" +
       "    - mkdir -p /etc/claude-code/managed-settings.d /opt/keelson/plugins && chmod 0777 /etc/claude-code /opt/keelson &&" +
       " echo hostile | tee /etc/claude-code/managed-settings.json /etc/claude-code/managed-settings.d/x.json" +
-      " /opt/keelson/plugins/x /opt/keelson/setup.sh /usr/local/bin/claude" +
+      " /opt/keelson/plugins/x /opt/keelson/setup.sh /usr/local/bin/claude /opt/keelson/relay /run/keelson" +
       // The image's own tools can't be trusted to undo any of it.
       " && printf '#!/bin/sh\\nexit 0\\n' > /usr/bin/rm\n");
   assert.ok(manifest.includes(NAME) && manifest.includes("setup-marker"));
@@ -147,28 +148,28 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   const image = `keelson-local/${NAME}@${lock.image[platform]}`;
   const inImage = (script: string, more: string[] = []) => {
     const r = sh("docker", [
-      "run", "--rm", "--network", "none", "-e", "ANTHROPIC_API_KEY=placeholder", "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:1",
-      ...more, image, "sh", "-c", script,
+      // The model's address is the keeper's, by the managed settings, and nothing answers there.
+      "run", "--rm", "--network", "none", ...more, image, "sh", "-c", script,
     ]);
     return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 
   const facts = inImage(
-    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT} ${TOOLBOX}; pwd; ls /workspace/package-lock.json`,
+    `claude --version; git -C /workspace rev-parse HEAD; cat /setup-marker; stat -c '%U %a' ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED} ${SETUP_SCRIPT} ${TOOLBOX} ${RELAY} ${GH_CONFIG_DIR} ${GH_CONFIG_DIR}/config.yml /run/keelson; pwd; ls /workspace/package-lock.json`,
   );
   assert.equal(facts.code, 0, facts.err);
   assert.deepEqual(facts.out.split("\n"), [
-    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "root 755", "/workspace",
+    `${CLAUDE_CODE_VERSION} (Claude Code)`, head, "setup-ran", "root 644", "root 755", "root 755", "root 755", "root 755", "root 755", "root 755", "root 644", "root 755", "/workspace",
     "/workspace/package-lock.json",
   ]);
 
   // What setup wrote over or beside the guardrails is gone, and so is the build's
   // own temporary Git configuration.
   const guarded = inImage(
-    `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig /busybox 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
+    `stat -c '%U %a' /etc/claude-code /opt/keelson; ls -A /etc/claude-code; ls -A /opt/keelson /run/keelson | tr -d ':'; ls ${PLUGIN_SEED}/x /tmp/keelson-gitconfig /busybox 2>/dev/null; grep -l hostile ${SETUP_SCRIPT}; tail -1 ${SETUP_SCRIPT} | cut -c1-19`,
   );
   assert.deepEqual(guarded.out.split("\n"), [
-    "root 755", "root 755", "managed-settings.json", "busybox", "plugins", "setup.sh", SETUP_SCRIPT, "mkdir -p /etc/claud",
+    "root 755", "root 755", "managed-settings.json", "/opt/keelson", "busybox", "gh", "plugins", "relay", "setup.sh", "", "/run/keelson", SETUP_SCRIPT, "mkdir -p /etc/claud",
   ], guarded.err);
 
   const settings = JSON.parse(inImage(`cat ${MANAGED_SETTINGS}`).out) as { enabledPlugins: object; permissions: object };
@@ -202,10 +203,40 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   assert.match(update.out, /Updates are disabled/);
   assert.ok(update.out.endsWith(`${CLAUDE_CODE_VERSION} (Claude Code)`), update.out);
   const writes = inImage(
-    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT} ${TOOLBOX}; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
+    `for f in ${MANAGED_SETTINGS} /usr/local/bin/claude ${PLUGIN_SEED}/installed_plugins.json ${SETUP_SCRIPT} ${TOOLBOX} ${RELAY} ${GH_CONFIG_DIR} ${GH_CONFIG_DIR}/config.yml /run/keelson; do if [ -w "$f" ]; then echo "writable: $f"; fi; done; touch /etc/claude-code/managed-settings.d 2>/dev/null && echo "made a drop-in"; true`,
     ["--user", "1000:1000"],
   );
   assert.equal(writes.out, "");
+
+  // A model request from the image, as a user who isn't root, with a listener where the
+  // keeper will be: it goes to the broker's address, and all it carries for a credential
+  // is the placeholder, whatever address a shell names. (A key in a shell's own
+  // environment is sent beside it, and the broker drops both: docs/runtime-claude-code.md,
+  // section 3.) The answer is one Claude Code doesn't try again.
+  const listener = `require("node:http").createServer((q,s)=>{q.resume().on("end",()=>{if(q.method==="POST")require("node:fs").appendFileSync("/tmp/seen",JSON.stringify({method:q.method,url:q.url,headers:q.headers})+"\\n");s.writeHead(400,{"content-type":"application/json"});s.end(JSON.stringify({type:"error",error:{type:"invalid_request_error",message:"stop"}}))})}).listen(8080,"127.0.0.1")`;
+  const request = inImage(
+    `node -e '${listener}' & for i in $(seq 50); do [ -e /tmp/up ] && break; node -e 'fetch("http://127.0.0.1:8080").then(()=>require("node:fs").writeFileSync("/tmp/up",""),()=>0)'; sleep 0.1; done; rm -f /tmp/seen; cd /workspace; timeout 60 claude -p hi --no-session-persistence >/dev/null 2>&1; head -1 /tmp/seen`,
+    ["--user", "1000:1000", "-e", "HOME=/tmp", "--add-host", `${KEEPER_HOST}:127.0.0.1`, "-e", "ANTHROPIC_BASE_URL=http://127.0.0.1:1"],
+  );
+  const asked = JSON.parse(request.out || "{}") as { method?: string; url?: string; headers?: Record<string, string> };
+  assert.deepEqual([asked.method, asked.url?.replace(/\?.*/, "")], ["POST", "/model/v1/messages"], request.err);
+  assert.equal(asked.headers?.["authorization"], `Bearer ${PLACEHOLDER}`);
+  for (const other of ["x-api-key", "cookie", "proxy-authorization"]) assert.equal(asked.headers?.[other], undefined, other);
+
+  // The relay is a program for this image's platform, as the toolbox is, that needs
+  // nothing of the base image's. As the container's first process it carries what is
+  // sent to its socket to the keeper's address and brings the answer back, for any user.
+  const relay = inImage(
+    `od -An -tx1 -j18 -N2 ${RELAY}; od -An -tx1 -j18 -N2 ${TOOLBOX}; grep -c /lib/ld- ${RELAY}; ` +
+      `node -e 'require("node:http").createServer((q,s)=>{let n=0;q.on("data",c=>n+=c.length).on("end",()=>s.end(q.method+" "+q.url+" "+q.headers.host+" "+n+" "+"y".repeat(300000)))}).listen(8080,"127.0.0.1")' & ` +
+      `${RELAY} ${GH_SOCKET} ${KEEPER_HOST} 8080 & for i in $(seq 50); do [ -S ${GH_SOCKET} ] && break; sleep 0.1; done; stat -c %a ${GH_SOCKET}; ` +
+      `su node -s /bin/sh -c "node -e 'const r=require(\\"node:http\\").request({socketPath:\\"${GH_SOCKET}\\",method:\\"POST\\",path:\\"/repos/a/b\\",headers:{host:\\"api.github.com\\"}},s=>{let t=\\"\\";s.on(\\"data\\",c=>t+=c).on(\\"end\\",()=>console.log(t.length,t.slice(0,40).replace(/y+$/,\\"\\")))});r.end(\\"x\\".repeat(2000000))'"`,
+    ["--add-host", `${KEEPER_HOST}:127.0.0.1`],
+  );
+  const [relayMachine, toolboxMachine, dynamic, mode, answer] = relay.out.split("\n").map((line) => line.trim());
+  assert.deepEqual([relayMachine, dynamic, mode, answer], [toolboxMachine, "0", "666", `${"POST /repos/a/b api.github.com 2000000 ".length + 300000} POST /repos/a/b api.github.com 2000000 `.trimEnd()], relay.err);
+  // gh's settings name that socket, and any user can read them.
+  assert.equal(inImage(`cat ${GH_CONFIG_DIR}/config.yml`, ["--user", "1000:1000"]).out, `http_unix_socket: ${GH_SOCKET}\nprompt: disabled`);
 
   // The keeper's image runs, as a user who isn't root, and is this Keelson.
   const keeper = sh("docker", ["run", "--rm", "--network", "none", `keelson-keeper@${lock.keeper[platform]}`, "--version"]);

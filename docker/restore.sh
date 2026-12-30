@@ -5,9 +5,9 @@
 # large and most refreshes don't run setup.
 set -eu
 b=/busybox
-guardrails='etc/claude-code opt/keelson usr/local/bin/claude'
+guardrails='etc/claude-code opt/keelson run/keelson usr/local/bin/claude'
 # The archive holds each file's contents, owner, mode and time, and any file added.
-# shellcheck disable=SC2086 # the list is meant to split into its three paths
+# shellcheck disable=SC2086 # the list is meant to split into its paths
 state() { $b tar -C "$1" -cf - $guardrails 2>/dev/null | $b sha256sum; }
 if [ "$(state /)" != "$(state /keelson-built)" ]; then
 	for path in $guardrails; do

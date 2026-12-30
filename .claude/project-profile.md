@@ -39,7 +39,9 @@ Docker only.
   sample: copy `examples/sample/` to a scratch directory, then `git init` and commit
   it first; `--source` builds what is committed). An instance of it:
   `node scripts/dev-keelson.ts up <manifest> --source <checkout>`, as
-  `.claude/skills/instance-trial/` says
+  `.claude/skills/instance-trial/` says. With `KEELSON_MODEL_KEY_COMMAND` or
+  `ANTHROPIC_API_KEY` set in the shell, that instance's sessions use the real model and
+  are billed: unset both for a trial with the stand-in
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** `node scripts/dev-keelson.ts list`, then `... down --discard <instance>`.
@@ -53,6 +55,10 @@ Docker only.
   `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
 - **Quirks:** code may use only syntax Node can erase: no `enum`, `namespace` or
   parameter properties (the type check refuses them)
+- **Credentials:** the owner's model key is read at each command from
+  `KEELSON_MODEL_KEY_COMMAND` (a command that prints it) or `ANTHROPIC_API_KEY`, handed
+  to the instance's keeper and stored nowhere. Tests use keys that work nowhere
+  (`src/docker.test-helper.ts`), with stand-ins for the model and GitHub
 - **Images:** two made by `keelson build`, and one `up` makes for an instance. The procedure for changing one is
   `.claude/skills/image-change/`
   - A project's image: `docker/project.Dockerfile`, with `docker/fetch-runtime.sh` and the

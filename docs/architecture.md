@@ -73,8 +73,12 @@ run on, so `up` can pick the digest. `exec` is two calls in the code: `exec`, wh
 output Keelson reads, and `attach`, which gives a command the owner's own terminal.
 
 The `spec` carries the image digests, the labels, `limits.cpu` and `limits.memory`,
-the test environment file (as read from the base branch), and **one optional mount,
-for the keeper only**, which the state store's implementation supplies (see below).
+the test environment file (as read from the base branch), the agent's container's first
+process and the variables its commands start with, the variables that tell the keeper
+what its broker serves (the project's repository, and where the model and GitHub are),
+and **one optional mount, for the keeper only**, which the state store's implementation
+supplies (see below). None of those variables is a secret: anyone who can list
+containers can read them.
 Nothing from the host's file system reaches the agent's container, and no host port
 is fixed (plan §3).
 
@@ -348,11 +352,15 @@ Inside the instance, the broker's endpoints are the keeper's name on the first
 network (`docs/credentials.md`). `gh` needs a Unix socket rather than an address, and
 no volume is shared between the two containers, so the supervisor (below) runs a
 small relay in the agent's container: a root-owned socket at a short, fixed path,
-passed on to the keeper's address. Step 1.5 builds the relay before 3.6 adds the
-supervisor and the unprivileged agent user, so until then the container's first
-process runs it, and 3.6 tests that the agent's user can't replace the socket. The alternative, a volume holding only the socket
-and mounted into both, would be the one thing shared between them; 1.5 picks the
-relay unless it fails. The keeper knows a request came from the agent's
+passed on to the keeper's address. Step 1.5 built the relay (`docker/relay.c`, a static
+program in the image) before 3.6 adds the supervisor and the unprivileged agent user, so
+until then the relay is the container's first process, and 3.6 tests that the agent's
+user can't replace the socket. **Tested** (1.5): a request sent to
+`/run/keelson/gh.sock`, by root and by another user, reaches the broker and its answer
+comes back. Until 3.6 the relay runs as the image's own user, so in an image whose user
+isn't root it can't make the socket: the instance is made all the same, and `up` says
+that `gh` has no route. The alternative, a volume holding only the socket
+and mounted into both, would be the one thing shared between them. The keeper knows a request came from the agent's
 container because nothing else is on that network. The services are on the second
 only, so they have no route to the broker or the proxy, and none outside once 3.4 has
 closed the gateway address: a service that needs the internet doesn't get it in V1.
@@ -382,7 +390,10 @@ front of it.
 2. `create` makes the group. `start` starts the keeper.
 3. The CLI sends the keeper its credentials over `exec`'s input stream. They are
    never in an environment variable, a label, an image or a file: `docker inspect`
-   shows the first three to anyone with access to Docker.
+   shows the first three to anyone with access to Docker. **Tested** (1.5): after a
+   session had run, neither credential was in what `docker inspect` and `docker logs`
+   show of either container, in the instance's event log, or in any file or process of
+   the agent's container.
 4. The keeper reports unlocked and logs that the instance was made. Then the services and
    the agent's container start. `up`
    then creates the work branch, `keelson/<instance>`, in the agent's container.
@@ -502,7 +513,8 @@ The plan's steps now say these.
   owner command unlocks it. `list` shows the four statuses, and the CLI stops an
   `unguarded` instance.
 - **1.5 Broker.** It runs in the keeper. Credentials arrive over `exec`'s input.
-  A relay in the agent's container carries `gh`'s socket to it.
+  A relay in the agent's container carries `gh`'s socket to it. Built in its first
+  part (`src/broker.ts`); the sign-in that supplies a GitHub token is its second.
 - **1.6 Event log writer.** It runs in the keeper and reaches the store as above, with
   its own directory only.
 - **2.1 Test environment**, **2.2 Preview URL.** Services are parts of the group on
@@ -533,7 +545,6 @@ The plan's steps now say these.
 | The backend can start a Compose file's services on a second internal network as parts of the group | 2.1 |
 | The heartbeat isn't tripped by a laptop waking | 3.7 |
 | What Docker Desktop does to running containers across a long sleep on battery, where macOS goes into standby (a short one on mains power froze and thawed both: 1.3) | 3.7, with the heartbeat's test |
-| Credentials sent over `exec`'s input appear in no log, label or `inspect` output | 1.5 |
 | The agent's user can't signal or replace the supervisor | 3.6 |
 | Each internal network's gateway address reaches no host service, from the agent's container and from a service, on Linux and on Docker Desktop | 3.4 |
 | One machine can host the group on AWS, and the interface needs no more calls | 1.11 |
