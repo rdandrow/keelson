@@ -20,6 +20,9 @@ sent. It returns where the request goes and which credential it gets, or a refus
 - **Refuse by default.** A request matches a route exactly or is refused: no prefix
   match on a path whose tail isn't checked, no "anything under `/v1`". A new service is
   a new route, never a tunnel.
+- **A credential goes only over `https://`**, or to the keeper's own loopback address.
+  Where the address is a project's choice (`agent.model.endpoint`), `up` tells the
+  owner, whose credential it is.
 - **The address a request goes on to comes from the keeper's settings, never from the
   request.** The request picks among routes; it doesn't supply a host, a scheme or a
   port.
@@ -37,6 +40,9 @@ sent. It returns where the request goes and which credential it gets, or a refus
 - **One credential a route, by name** (`model` or `github`). A route says how its
   service takes it (`x-api-key`, `Basic` with a fixed user name, `Bearer`).
 - **A size limit a route.** The body is the agent's.
+- **A route that reads sends no body on, and refuses a request that has one.** Node
+  writes a `GET`'s body after its headers with no length, and the service reads it as
+  the next request on the connection: one no route ever saw.
 
 ## 2. What goes on, and what comes back
 

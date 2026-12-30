@@ -75,7 +75,7 @@ async function broker(t: TestContext, options: { credentials?: string; locked?: 
       req.on("error", reject);
       req.end(body);
     });
-  return { ask, seen: up.seen, keeper, log };
+  return { ask, origin, seen: up.seen, keeper, log };
 }
 
 const API = { host: "api.github.com" };
@@ -236,6 +236,33 @@ test("a request larger than the broker passes on is refused", async (t) => {
   const unsaid = await b.ask("POST", "/github/example/sample/git-upload-pack", { "transfer-encoding": "chunked" }, "x".repeat(9 * 1024 * 1024));
   assert.equal(unsaid.status, 413);
   assert.deepEqual(b.seen.map((s) => s.body.length), []);
+  // In many pieces, as Git sends it: the refusal still arrives, and isn't cut off by the
+  // pieces that follow the one that passed the limit.
+  const pieces = await new Promise<number>((resolve, reject) => {
+    const req = request(`${b.origin}/github/example/sample/git-upload-pack`, { method: "POST", headers: { "transfer-encoding": "chunked" } }, (res) => {
+      res.resume().on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    for (let i = 0; i < 9 * 1024; i++) req.write("x".repeat(1024));
+    req.end();
+  });
+  assert.equal(pieces, 413);
+  assert.deepEqual(b.seen, []);
+});
+
+test("a request that only reads carries no body on, so nothing rides behind it to GitHub", async (t) => {
+  const b = await broker(t);
+  const hidden = "POST /gists HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 0\r\n\r\n";
+  for (const [path, headers] of [["/repos/example/sample", API], ["/github/example/sample/info/refs?service=git-upload-pack", {}]] as const) {
+    for (const how of [{ "transfer-encoding": "chunked" }, { "content-length": String(hidden.length) }]) {
+      const r = await b.ask("GET", path, { ...headers, ...how }, hidden);
+      assert.deepEqual([r.status, r.body], [400, '{"error":"a request that only reads has no body"}\n'], `${path} ${JSON.stringify(how)}`);
+    }
+  }
+  assert.equal(b.seen.length, 0);
+  // One with no body, or a length of nothing, goes on as before.
+  assert.equal((await b.ask("GET", "/repos/example/sample", { ...API, "content-length": "0" })).status, 200);
+  assert.deepEqual(b.seen.map((s) => [s.method, s.body]), [["GET", ""]]);
 });
 
 test("which requests are whose is decided on the path as it was sent", () => {

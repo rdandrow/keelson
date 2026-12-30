@@ -211,6 +211,12 @@ test("up carries the manifest's own model endpoint and a stand-in for GitHub to 
   const rules = { ...RULES, manifest: { ...RULES.manifest, agent: { ...RULES.manifest.agent, model: { endpoint: "https://gateway.example/v" } } } };
   await up(rules, {}, { ...w.ctx, github: { web: "http://127.0.0.1:9200", api: "http://127.0.0.1:9201" } });
   assert.deepEqual(w.specs[0]?.keeperEnv, { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://gateway.example/v", KEELSON_GITHUB: "http://127.0.0.1:9200", KEELSON_GITHUB_API: "http://127.0.0.1:9201" });
+  // The owner's key goes where the project's manifest says, so up says where, before
+  // anything is made. The provider's own address isn't news.
+  assert.deepEqual(w.logs.filter((line) => line.includes("model")), ["model requests from this instance, with your model key, go to https://gateway.example/v: this project's keelson.yaml says so"]);
+  const usual = world();
+  await up(RULES, {}, usual.ctx);
+  assert.deepEqual(usual.logs.filter((line) => line.includes("model")), []);
 });
 
 test("an instance whose relay never listens is still made, and up says gh has no route", async () => {

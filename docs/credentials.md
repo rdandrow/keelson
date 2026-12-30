@@ -186,6 +186,9 @@ repository, whatever the request says.
 
 Step 3.1 writes these names into the policy file's schema, and 3.3 builds the table.
 
+A `GET` or `HEAD` that has a body is refused, and none is sent on with one: sent on, the
+body would be read by GitHub as a second request, which the broker never saw.
+
 **What step 1.5 built of it** (`src/broker.ts`). Until 3.3 the broker knows three kinds
 of GitHub request, all for the project's repository and no other, whatever the request
 names: a Git fetch (`info/refs` and `git-upload-pack`), and a `GET` or `HEAD` on
@@ -298,7 +301,10 @@ is read from the environment of the command (plan D34, `src/model-key.ts`):
 - `ANTHROPIC_API_KEY`: the key itself, read when no command is named.
 
 Where the key is sent is the manifest's `agent.model.endpoint`: the provider's own API,
-or a gateway's address.
+or a gateway's address. The address is the project's choice and the key is the owner's,
+so `up` names an address that isn't the provider's own before the keeper is handed the
+key, and the manifest takes one only over `https://`. Asking the owner to agree to it,
+or keeping the addresses an owner accepts in their own settings, is open (part 2).
 
 ### How Claude Code reaches the broker
 

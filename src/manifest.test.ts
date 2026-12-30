@@ -273,14 +273,14 @@ test("each pattern in the schema holds at its edge", () => {
 
 test("agent.model.endpoint is the provider's own or an address with no credential in it, and the error doesn't repeat it", () => {
   const endpoint = (value: string) => errorsFor((t) => `${t}agent:\n  model:\n    endpoint: ${JSON.stringify(value)}\n`);
-  for (const value of ["default", "https://gateway.example", "https://gateway.example:8443/anthropic/v2", "http://127.0.0.1:9100"]) assert.deepEqual(endpoint(value), [], value);
+  for (const value of ["default", "https://gateway.example", "https://gateway.example:8443/anthropic/v2", "http://127.0.0.1:9100", "http://localhost/v", "http://[::1]:9100"]) assert.deepEqual(endpoint(value), [], value);
   for (const value of [
     "https://user:s3cret@gateway.example", "https://s3cret@gateway.example", "https://gateway.example/?key=s3cret", "https://gateway.example/#s3cret",
-    "https://gateway.example/a s3cret", "gateway.example", "ftp://gateway.example", "Default", "HTTPS://gateway.example", "https://", " default",
+    "https://gateway.example/a s3cret", "gateway.example", "http://gateway.example", "http://127.0.0.1.gateway.example", "http://127.0.0.1:9100@gateway.example", "http://localhost.gateway.example/v", "http://gateway.example/127.0.0.1", "http://gateway.example:80/localhost:9100", "ftp://gateway.example", "Default", "HTTPS://gateway.example", "https://", " default",
   ]) {
     const errors = endpoint(value);
     assert.equal(errors.length, 1, value);
-    assert.match(errors[0] ?? "", /^agent\.model\.endpoint: not valid\. Expected: "default", or an http:\/\/ or https:\/\/ address/, value);
+    assert.match(errors[0] ?? "", /^agent\.model\.endpoint: not valid\. Expected: "default", or an https:\/\/ address/, value);
     assert.ok(!errors[0]?.includes("s3cret"), value);
   }
 });

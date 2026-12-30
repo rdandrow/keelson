@@ -197,6 +197,10 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     }
     made = { ...labels, commit: images.commit };
     const mount = { ...(await ctx.store.mount(eventsPrefix(made))), target: EVENTS_DIRECTORY };
+    // The owner's key goes where the project says. It is the owner's to know, before the
+    // keeper is handed it.
+    const { endpoint } = manifest.agent.model;
+    if (endpoint !== "default") ctx.tools.log(`model requests from this instance, with your model key, go to ${escapeText(endpoint)}: this project's keelson.yaml says so`);
     await backend.create({
       labels: made, image: images.image, keeper: images.keeper, cpu: manifest.limits.cpu, memory: manifest.limits.memory, mount,
       command: RELAY_COMMAND, env: instanceEnv(manifest.project.repo), keeperEnv: keeperEnv(manifest.project.repo, manifest.agent.model.endpoint, ctx.github),

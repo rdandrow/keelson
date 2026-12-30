@@ -226,6 +226,13 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
     // serves a public repository to anyone.
     if (credential === null && r.credential === "model") return refused(503, { error: "this instance was given no model key" });
     if (Number(req.headers["content-length"] ?? 0) > r.limit) return refused(413, { error: "larger than the broker passes on" });
+    // Node sends a GET's body on as it came, with no length in front of it, and the
+    // service would read it as a second request on the connection: one this broker
+    // never saw.
+    const reads = req.method === "GET" || req.method === "HEAD";
+    if (reads && (req.headers["transfer-encoding"] !== undefined || Number(req.headers["content-length"] ?? 0) !== 0)) {
+      return refused(400, { error: "a request that only reads has no body" });
+    }
 
     const headers = { ...without(req.headers, NOT_SENT_ON), ...(credential === null ? {} : credentialHeader(r.scheme, credential.value)) };
     const send = r.to.protocol === "https:" ? httpsRequest : httpRequest;
@@ -240,15 +247,21 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
     on.on("error", () => answer(res, 502, { error: `${r.service} couldn't be reached` }));
     // The instance went away, or the answer is whole.
     res.on("close", () => on.destroy());
+    if (reads) {
+      req.resume();
+      return void on.end();
+    }
     let size = 0;
-    req.on("data", (chunk: Buffer) => {
+    const count = (chunk: Buffer) => {
       size += chunk.length;
-      if (size > r.limit) {
-        req.unpipe(on);
-        on.destroy();
-        refused(413, { error: "larger than the broker passes on" });
-      }
-    });
+      if (size <= r.limit) return;
+      // Once: what follows is read and dropped, and must not undo the answer.
+      req.off("data", count);
+      req.unpipe(on);
+      on.destroy();
+      refused(413, { error: "larger than the broker passes on" });
+    };
+    req.on("data", count);
     req.pipe(on);
   };
 }
