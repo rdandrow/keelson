@@ -58,11 +58,13 @@ export function parseRepo(url: string): Repo | undefined {
 }
 
 // An address to send requests on to, with no sign-in, query or fragment: https, or http
-// for this container's own address, since a credential goes with each request. The same
+// for this container's own address, since a credential goes with each request. Plain
+// letters, digits and . _ ~ - : / only, so it is sent to the host it reads as: no letter
+// of another alphabet, no escape, nothing that isn't printed. The same
 // rule as the manifest's schema has for agent.model.endpoint, held here too: the keeper
 // is told its addresses by whoever starts it.
 function origin(text: string | undefined): string | undefined {
-  if (text === undefined || !/^(https:\/\/[^\s?#@]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[^\s?#@]*)?)$/.test(text) || !URL.canParse(text)) return undefined;
+  if (text === undefined || !/^(https:\/\/[A-Za-z0-9._~\/:-]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[A-Za-z0-9._~\/:-]*)?)$/.test(text) || !URL.canParse(text)) return undefined;
   return text.replace(/\/+$/, "");
 }
 
@@ -221,7 +223,12 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
       answer(res, status, body);
     };
     if (keeper.status().unlogged !== undefined) return refused(503, { error: "the event log can't be written" });
-    const r = route(req.method ?? "", req.headers.host, req.url ?? "", config);
+    let r: Route;
+    try {
+      r = route(req.method ?? "", req.headers.host, req.url ?? "", config);
+    } catch {
+      return refused(503, { error: "the broker couldn't read this request's address" });
+    }
     if (!("to" in r)) return refused(r.status, { error: r.error });
     const credential = keeper.credential(r.credential);
     if (credential === "locked") return refused(503, { error: "locked", locked: [r.credential] });

@@ -139,8 +139,8 @@
           "properties": {
             "endpoint": {
               "type": "string",
-              "pattern": "^(default|https://[^\\s?#@]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[^\\s?#@]*)?)$",
-              "description": "\"default\", or an https:// address with no user name, password or token in it, and no space, ? or # (http:// only for 127.0.0.1, localhost or [::1])",
+              "pattern": "^(default|https://[A-Za-z0-9._~/:-]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[A-Za-z0-9._~/:-]*)?)$",
+              "description": "\"default\", or an https:// address made of letters, digits and . _ ~ - : / only, so with no user name, password, token, ? or # in it (http:// only for 127.0.0.1, localhost or [::1])",
               "default": "default"
             }
           }

@@ -20,7 +20,9 @@ sent. It returns where the request goes and which credential it gets, or a refus
 - **Refuse by default.** A request matches a route exactly or is refused: no prefix
   match on a path whose tail isn't checked, no "anything under `/v1`". A new service is
   a new route, never a tunnel.
-- **A credential goes only over `https://`**, or to the keeper's own loopback address.
+- **A credential goes only over `https://`**, or to the keeper's own loopback address,
+  and to an address of plain letters only: one the owner reads as the host it is.
+  `route()` may throw on what it can't make an address of; the handler refuses.
   Where the address is a project's choice (`agent.model.endpoint`), `up` tells the
   owner, whose credential it is.
 - **The address a request goes on to comes from the keeper's settings, never from the

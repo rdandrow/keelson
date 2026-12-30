@@ -288,7 +288,9 @@ test("the keeper reads what it brokers from its environment, and a part it can't
   }
   const env = { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://api.anthropic.com", KEELSON_GITHUB: "https://github.com", KEELSON_GITHUB_API: "https://api.github.com/" };
   assert.deepEqual(readConfig(env), { repo: { owner: "example", name: "sample" }, model: "https://api.anthropic.com", github: "https://github.com", githubApi: "https://api.github.com" });
-  for (const bad of ["", "default", "ftp://x", "https://user:pw@model.example", "https://model.example/?key=1", "https://model.example/#x", "not a url", "http://model.example", "http://127.0.0.1.model.example", "http://model.example/127.0.0.1"]) {
+  for (const bad of ["", "default", "ftp://x", "https://user:pw@model.example", "https://model.example/?key=1", "https://model.example/#x", "not a url", "http://model.example", "http://127.0.0.1.model.example", "http://model.example/127.0.0.1",
+    // What a reader of the address and the request's sender would take differently: a look-alike letter, an escape, a character that isn't printed.
+    "https://api.anthropi\u0441.com", "https://api.anthropic.com%2eevil.example", "https://model.example\u0001", "https://model.example/a\\b", "https://model.example/\u00e9"]) {
     assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
   }
   // A credential crosses no network in the clear: plain HTTP is for the keeper's own address.
@@ -302,6 +304,10 @@ test("a keeper that wasn't told where a service is refuses its requests", async 
   assert.deepEqual(await b.ask("POST", "/model/v1/messages", {}, "{}").then((r) => [r.status, r.body]), [503, '{"error":"this keeper wasn\'t told where the model is"}\n']);
   assert.equal((await b.ask("GET", "/repos/example/sample", API)).status, 503);
   assert.equal((await b.ask("GET", "/github/example/sample/info/refs?service=git-upload-pack")).status, 503);
+  // Nor does an address that can't be made into one stop the keeper: the request is refused.
+  const odd = await broker(t, { config: { model: "https://model.example\u0001" } });
+  assert.deepEqual(await odd.ask("POST", "/model/v1/messages", {}, "{}").then((r) => [r.status, r.body]), [503, '{"error":"the broker couldn\'t read this request\'s address"}\n']);
+  assert.equal(odd.seen.length, 0);
 });
 
 test("what an instance is given to reach the broker holds a placeholder and no credential", () => {
