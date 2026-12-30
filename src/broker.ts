@@ -57,9 +57,12 @@ export function parseRepo(url: string): Repo | undefined {
   return { owner: m[1] as string, name: m[2] as string };
 }
 
-// An address to send requests on to: http or https, with no sign-in, query or fragment.
+// An address to send requests on to, with no sign-in, query or fragment: https, or http
+// for this container's own address, since a credential goes with each request. The same
+// rule as the manifest's schema has for agent.model.endpoint, held here too: the keeper
+// is told its addresses by whoever starts it.
 function origin(text: string | undefined): string | undefined {
-  if (text === undefined || !/^https?:\/\/[^\s?#@]+$/.test(text) || !URL.canParse(text)) return undefined;
+  if (text === undefined || !/^(https:\/\/[^\s?#@]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[^\s?#@]*)?)$/.test(text) || !URL.canParse(text)) return undefined;
   return text.replace(/\/+$/, "");
 }
 

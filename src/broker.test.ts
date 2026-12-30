@@ -288,9 +288,12 @@ test("the keeper reads what it brokers from its environment, and a part it can't
   }
   const env = { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://api.anthropic.com", KEELSON_GITHUB: "https://github.com", KEELSON_GITHUB_API: "https://api.github.com/" };
   assert.deepEqual(readConfig(env), { repo: { owner: "example", name: "sample" }, model: "https://api.anthropic.com", github: "https://github.com", githubApi: "https://api.github.com" });
-  for (const bad of ["", "default", "ftp://x", "https://user:pw@model.example", "https://model.example/?key=1", "https://model.example/#x", "not a url"]) {
+  for (const bad of ["", "default", "ftp://x", "https://user:pw@model.example", "https://model.example/?key=1", "https://model.example/#x", "not a url", "http://model.example", "http://127.0.0.1.model.example", "http://model.example/127.0.0.1"]) {
     assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
   }
+  // A credential crosses no network in the clear: plain HTTP is for the keeper's own address.
+  for (const own of ["http://127.0.0.1:9100", "http://localhost/v", "http://[::1]:9100"]) assert.equal(readConfig({ ...env, KEELSON_GITHUB: own }).github, own, own);
+  assert.equal(readConfig({ ...env, KEELSON_GITHUB_API: "http://api.github.com" }).githubApi, undefined);
   assert.deepEqual(readConfig({}), { repo: undefined, model: undefined, github: undefined, githubApi: undefined });
 });
 
