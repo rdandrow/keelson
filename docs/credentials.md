@@ -108,15 +108,19 @@ owner approves a code in a browser at every `up`.
    The CLI then checks that the token reaches the project's repository and no other,
    since GitHub drops the limit silently when it can't apply it (above). If the
    check fails or can't be made, `up` stops and removes what it made (`CLAUDE.md`'s
-   rule 2). **Unverified:** how to check it. Listing the repositories the token can
-   reach (`GET /user/installations`, then each installation's repositories) is the
-   first thing 1.5 tries, but the docs describe that list as what the user can
-   reach and don't mention the token's limit. So 1.5 compares a limited token with
-   an unlimited one, and if their lists are the same, uses another signal, such as
-   a read of a second repository. The CLI calls `GET /user` with the new token to learn the owner
-   (`docs/architecture.md`), hands the access token to the keeper, and puts the
-   refresh token in the owner's credential store under the instance's ID. Step 1.5
-   picks the store for each operating system. It is never a file inside a repo.
+   rule 2). The check lists what the token reaches (`GET /user/installations`, then each
+   installation's repositories, every page, counted against the total GitHub gives)
+   and passes only when the list is the project's repository alone
+   (`src/github.ts`, `src/github-identity.ts`). **Unverified:** that the list follows
+   the token's limit. The docs describe it as what the user can reach and don't
+   mention the limit; if it doesn't follow it, the check refuses every token of an
+   app installed on two repositories, which the trial against a real app shows. The
+   repository's number comes from GitHub, asked without a token, or for a private
+   repository from the manifest's `github.repository_id`, which is then checked to be
+   `project.repo`'s with the new token. The CLI calls `GET /user` with the new token to learn the owner
+   (`docs/architecture.md`), hands the access token to the keeper, and keeps both
+   tokens in the owner's credential store under the instance's ID (the keychain, or
+   a file only the owner can read: plan D36). It is never a file inside a repo.
 2. **While the instance runs**: an owner command that finds the token close to
    expiring refreshes it, stores the new refresh token in place of the old one,
    runs the same check on the new access token, and hands it to the keeper only if
@@ -130,9 +134,11 @@ owner approves a code in a browser at every `up`.
 3. **`down`, and every other way an instance ends**: the keeper exits, and the CLI
    deletes the instance's refresh token. That includes a failed `up`, a sweep (8.6),
    and an instance removed behind Keelson's back: `down --discard` on its name deletes
-   the token (1.3). Finding such tokens without being told is step 1.5's: an instance missing from
-   the backend in use now may be running on another one, so each stored token has to
-   say which backend its instance is on.
+   the token (1.3). They are also found without being told: each kept sign-in says
+   which Docker engine its instance is on (the engine's own ID), and every command
+   that lists instances deletes the ones whose instance is gone from the engine in
+   use. One kept since the instances were listed is left, and a store that fails
+   stops no command.
    The access token stays valid at GitHub until its eight hours are up (see
    **Residual risks**).
 
@@ -383,9 +389,16 @@ The keeper's image is pushed beside the project's, as `<image.registry>/keeper`.
 **Unverified:** that a hosted registry accepts that second name without being set up
 for it (Amazon's needs each repository created first); 7.2 tests it.
 
-**The build clones the project's repository with no credential**, so until 1.5 a
-private repository is built from the commit checked out on the builder's machine
-(`keelson build --source`).
+**The build clones the project's repository with no credential when it can.** When the
+repository can't be read without one, `keelson build` signs the builder in by device code
+(plan D39), limited to that repository like any sign-in, and gives the token to the
+clone as a build secret (`GIT_AUTH_TOKEN.github.com`), which no layer, argument or
+label of the image holds. The token is kept nowhere. `up` gives the instance's own
+sign-in to the fetch of the base branch the same way, and to Git when it reads the
+rules, in variables of the command and in no argument (`src/git-auth.ts`).
+**Unverified** until the trial against a private repository: that the builder's clone
+takes a user access token this way. `keelson build --source` still builds from a
+checkout with no sign-in.
 
 ## What this changes
 
@@ -452,6 +465,8 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | Two device-code sign-ins by one owner give two tokens that both stay valid, and whether an eleventh ends an earlier one (a ten-token limit is documented for OAuth apps) | 1.5 |
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
 | How the CLI tells that a new token is limited to one repository, since GitHub ignores `repository_id` without an error when it can't apply it | 1.5 |
+| The list of repositories a token reaches follows the token's one-repository limit, so the check in `src/github-identity.ts` passes a limited token and refuses an unlimited one | 1.5 |
+| BuildKit's `GIT_AUTH_TOKEN.github.com` secret lets a build's `ADD` of a private repository use a user access token, and Git takes it as the password of `x-access-token` | 1.5 |
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
 | `secret-tool` keeps, returns and clears a sign-in as `src/secret-store.ts` asks it to (written from its manual page; no machine here has it) | 1.5 |
 | `gh` with no token set at all | Not needed: the instance sets the placeholder |
@@ -462,8 +477,9 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 
 Shown since, by step 1.5's first part: plain HTTP to the keeper's name is accepted by
 Claude Code and by Git, and a request reaches the keeper through the socket relay in the
-agent's container (above). The rows marked 1.5 are its second part's, which builds the
-sign-in.
+agent's container (above). The rows marked 1.5 are its second part's, which built the
+sign-in against a stand-in for GitHub: each is answered by a trial against a real
+GitHub App.
 
 None blocks Phase 1. If a renewed token loses its limit, the CLI's check refuses
 it, and the owner signs in again after every keeper restart and every eight hours;
@@ -473,13 +489,24 @@ time until the design changes, and 1.5 stops and asks.
 
 ## Decided since
 
+- **A private repository's number is the manifest's `github.repository_id`**
+  (2026-12-30, plan D38): GitHub gives it only to someone signed in, and the sign-in
+  is limited by it.
+- **`keelson build` signs in when the repository can't be read without it**
+  (2026-12-30, plan D39), and keeps nothing.
+- **`up <URL>` on a private repository asks for the manifest's path** (2026-12-30,
+  plan D40), which names the app. `up --resume` of a removed instance signs in from
+  what its labels say, then reads the rules, which must name the same app and number.
+- **`down --discard` removes a group with no owner, with no sign-in** (2026-12-30,
+  plan D41). Proposed by this step and open to the owner's word: see the plan.
+
 - **A sign-in is kept in the operating system's keychain, or in a file only the owner
-  can read where no keychain answers** (2026-12-31, plan D36). **Tested by hand** on
+  can read where no keychain answers** (2026-12-30, plan D36). **Tested by hand** on
   macOS 26: `security` took a sign-in on its input (its interactive mode, so the value
   is in no argument), gave it back, replaced it and deleted it. It failed on a line a
   little over 4,000 characters, and had kept something all the same, so nothing longer
   than 2,000 bytes is given to any store.
-- **The app's client ID is the manifest's `github.app_client_id`** (2026-12-31, plan D37).
+- **The app's client ID is the manifest's `github.app_client_id`** (2026-12-30, plan D37).
 - **The model key is read from the command's environment** (2026-12-30, plan D34):
   `KEELSON_MODEL_KEY_COMMAND`, or `ANTHROPIC_API_KEY`.
 - **Step 1.5 lands in two parts** (2026-12-30). The first built the broker, the

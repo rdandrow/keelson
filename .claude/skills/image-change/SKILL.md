@@ -27,8 +27,8 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 - **A project fact needs a manifest field** (`CLAUDE.md`, rule 1), added through
   `contract-change` before the image reads it.
 - **No secret in an image**, in a layer, an argument, a label or a build's metadata
-  (rule 4). A credential a build needs is a build secret, and the second part of step
-  1.5 adds the first. Where a tool insists on a credential the image holds
+  (rule 4). A credential a build needs is a build secret, named by a variable and never
+  written into an argument (`secretFor` in `src/git-auth.ts` is the first). Where a tool insists on a credential the image holds
   `PLACEHOLDER` (`src/broker.ts`), which the broker never sends on.
 - **A program Keelson adds to every image is static, and built for the image's
   platform on that platform** (the `relay` stage: no `--platform=$BUILDPLATFORM`). A

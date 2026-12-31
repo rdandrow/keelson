@@ -60,9 +60,13 @@ current source of work.
   (`src/backend.ts`), whose Docker implementation is `src/docker-backend.ts`.
   `src/keeper.ts` runs in the keeper's container, `src/rules.ts` reads a base branch's
   manifest and lock file, and `src/refresh.ts` settles which image an instance starts
-  from. Signing in is behind `src/identity.ts`; until the second part of step 1.5 builds
-  it, the command refuses `up`.
-- `scripts/dev-keelson.ts`: the command with a stand-in for the GitHub sign-in, for trying an
+  from. Signing in is behind `src/identity.ts`.
+- `src/github-identity.ts`: the owner's sign-in to GitHub: the device flow, the check
+  that a token reaches the project's repository alone, where a sign-in is kept
+  (`src/secret-store.ts`), its renewal under a lock, and the sweep of sign-ins whose
+  instance is gone. `src/github.ts` makes its requests, and `src/git-auth.ts` gives a
+  token to Git and to a build's clone, in variables and never in an argument.
+- `scripts/dev-keelson.ts`: the command with a stand-in for the GitHub sign-in, which needs no GitHub App, for trying an
   instance by hand (the `instance-trial` skill). It hands the instance the owner's real
   model key when one is set, so a session in it is billed. Nothing in `src/cli.ts` may
   turn the stand-in on.

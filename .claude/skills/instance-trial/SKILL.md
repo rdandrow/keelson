@@ -22,7 +22,8 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
 ```
 
 - `scripts/dev-keelson.ts` is the command with a stand-in for the owner's GitHub sign-in.
-  The released command refuses `up` until the second part of plan step 1.5.
+  The released command signs in through a real GitHub App (`github.app_client_id`), which
+  a trial of the sign-in itself needs; any other trial uses the stand-in.
 - **It hands the instance your real model key, if your shell has one**
   (`KEELSON_MODEL_KEY_COMMAND` or `ANTHROPIC_API_KEY`), and a session then talks to the
   model and is billed. A trial that isn't about the real model runs with both unset
