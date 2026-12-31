@@ -303,7 +303,7 @@ is read from the environment of the command (plan D34, `src/model-key.ts`):
 Where the key is sent is the manifest's `agent.model.endpoint`: the provider's own API,
 or a gateway's address. The address is the project's choice and the key is the owner's,
 so `up` names an address that isn't the provider's own before the keeper is handed the
-key, and the manifest takes one only over `https://`. Asking the owner to agree to it,
+key, and the manifest takes one only over `https://`, to the host that is written in it. Asking the owner to agree to it,
 or keeping the addresses an owner accepts in their own settings, is open (part 2).
 
 ### How Claude Code reaches the broker

@@ -323,3 +323,6 @@ test("what an instance is given to reach the broker holds a placeholder and no c
   });
   assert.equal(instanceEnv("https://gitlab.com/example/sample")["GH_REPO"], undefined);
 });
+  // Nor one that has no host, a port there isn't, or a number a machine reads as another address.
+  for (const bad of ["https:///model.example", "https://:443", "https://a:b:c", "https://model.example:99999", "https://2130706433", "https://127.1", "https://0x7f.0.0.1", "http://127.0.0.1:99999"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
+  for (const good of ["https://Model.example:443/v1", "https://10.0.0.5:8443"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: good }).model, good);

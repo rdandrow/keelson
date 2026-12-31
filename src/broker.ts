@@ -64,8 +64,16 @@ export function parseRepo(url: string): Repo | undefined {
 // rule as the manifest's schema has for agent.model.endpoint, held here too: the keeper
 // is told its addresses by whoever starts it.
 function origin(text: string | undefined): string | undefined {
-  if (text === undefined || !/^(https:\/\/[A-Za-z0-9._~\/:-]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[A-Za-z0-9._~\/:-]*)?)$/.test(text) || !URL.canParse(text)) return undefined;
+  if (text === undefined || !/^(https:\/\/[A-Za-z0-9._-]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\]))(:[0-9]+)?(\/[A-Za-z0-9._~\/:-]*)?$/.test(text) || !goesWhereItReads(text)) return undefined;
   return text.replace(/\/+$/, "");
+}
+
+// Whether an address can be sent to at all (a port there is), at the host written in it: a
+// number such as 2130706433 is 127.0.0.1 to a machine. A pattern can't tell, so the
+// manifest's check asks this as well.
+export function goesWhereItReads(address: string): boolean {
+  const host = /^https?:\/\/(\[[^\]]*\]|[^:/]*)/.exec(address)?.[1];
+  return host !== undefined && URL.canParse(address) && new URL(address).hostname === host.toLowerCase();
 }
 
 // The names of the variables the CLI gives a keeper's container. None is a secret.
