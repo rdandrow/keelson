@@ -52,6 +52,10 @@ export interface Identity {
   // Whether `stored` got the instance a new token in this command: its keeper still holds
   // the old one.
   renewed?(instance: string): boolean;
+  // The keeper has been given what `stored` returned. Until this is called, `renewed`
+  // stays true for a renewed sign-in in every later command: a handover that an error
+  // or an interrupt stopped is still owed.
+  handed?(instance: string): Promise<void>;
   // Deletes the sign-ins of instances that are gone from the backend in use, given the
   // ones that are there. It never rejects: a store that fails stops no command.
   // `asOf` is when they were listed: a sign-in kept since isn't one of a removed instance.

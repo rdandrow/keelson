@@ -323,6 +323,7 @@ async function unlock(id: string, credentials: Credentials, ctx: Context): Promi
     throw new Failure(`the keeper of ${id} is still locked after it was handed its credentials. Sign in again`);
   }
   if (status.unlogged !== undefined) throw new Failure(cantLog(id, status.unlogged));
+  await ctx.identity.handed?.(id);
 }
 
 // A terminal session has no limit: the token is renewed when under an hour of it is left.

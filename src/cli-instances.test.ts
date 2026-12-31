@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Backend, Group, PartState } from "./backend.ts";
-import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
+import { age, lazyIdentity, main, type BuildIo, type InstanceIo } from "./cli.ts";
 import { FAKE_OWNER, fakeIdentity, memoryLastOwner } from "./fake-identity.test-helper.ts";
 import { TOOLBOX } from "./image.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
@@ -170,6 +170,40 @@ test("up --resume signs in through the app the removed instance named, then read
     "git init http.https://github.com/example/sample.extraheader",
     "git ls-remote http.https://github.com/example/sample.extraheader",
   ]);
+});
+
+test("the sign-in the released command makes on first use is given every argument of every call", async () => {
+  const calls: unknown[][] = [];
+  let made = 0;
+  const note = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
+  const identity = lazyIdentity(async () => {
+    made++;
+    return {
+      signIn: async (...args) => (calls.push(["signIn", ...args]), { owner: FAKE_OWNER, credentials: { github: null, model: null } }),
+      keep: note("keep"),
+      stored: async (...args) => (calls.push(["stored", ...args]), undefined),
+      forget: note("forget"),
+      renewed: (...args) => (calls.push(["renewed", ...args]), true),
+      handed: note("handed"),
+      sweep: note("sweep"),
+    };
+  });
+  // Nothing was renewed by a store nobody has asked yet, and asking this doesn't make it.
+  assert.deepEqual([identity.renewed("a"), made], [false, 0]);
+  const signal = new AbortController().signal;
+  const signed = await identity.signIn({ repo: "r", githubOnly: true }, signal);
+  await identity.keep("a", signed);
+  await identity.stored("a", { proof: true });
+  await identity.stored("a", { lasting: 5 });
+  await identity.forget("a");
+  await identity.handed("a");
+  await identity.sweep(["a"], 7);
+  assert.equal(identity.renewed("a"), true);
+  assert.deepEqual(calls, [
+    ["signIn", { repo: "r", githubOnly: true }, signal], ["keep", "a", signed], ["stored", "a", { proof: true }], ["stored", "a", { lasting: 5 }],
+    ["forget", "a"], ["handed", "a"], ["sweep", ["a"], 7], ["renewed", "a"],
+  ]);
+  assert.equal(made, 1);
 });
 
 test("attach passes on the exit code of what it ran, and down says what it removed", async () => {

@@ -207,7 +207,17 @@ test("a keychain that doesn't take a sign-in leaves it to a file, and a sign-in 
   assert.equal(readFileSync(join(dir, "sample-1a2b3c4d"), "utf8"), SECRET);
   // It is read back while the keychain still refuses, and at the desk, where it answers.
   assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
+  // And removed there too: the keychain's refusal to delete what it never took stops nothing.
+  await store.delete("sample-1a2b3c4d");
+  assert.deepEqual(readdirSync(dir), []);
+  assert.match(k.logs.at(-1) ?? "", /^the keychain wasn't asked to delete the sign-in of sample-1a2b3c4d \(security exited with 36\): it was kept in a file, which is deleted$/);
+  // With nothing in a file, the keychain may hold one it won't delete, and that is said.
+  await assert.rejects(store.delete("sample-1a2b3c4d"), failure(/^can't delete the sign-in of sample-1a2b3c4d from the keychain/));
+  await store.set("sample-1a2b3c4d", SECRET);
   locked = false;
+  assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
+  // A file is there only when the keychain refused a later sign-in than its own, so the file's is the one.
+  k.held.set("sample-1a2b3c4d", Buffer.from("an older one").toString("base64"));
   assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
   // Kept again where the keychain answers, it is in the keychain alone.
   await store.set("sample-1a2b3c4d", "renewed");

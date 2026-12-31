@@ -67,6 +67,28 @@ test("Git reads with none of the sign-ins the machine's own Git holds", async (t
   assert.deepEqual(seen, ["none"]);
   await ask(gitAuth("https://github.com/example/another", TOKEN));
   assert.deepEqual(seen, ["none", "none"]);
+
+  // A program that answers Git's questions, as an editor's terminal sets one.
+  writeFileSync(join(dir, "empty"), "");
+  writeFileSync(join(dir, "askpass"), "#!/bin/sh\necho asked-for-it\n", { mode: 0o700 });
+  seen.length = 0;
+  for (const name of ["GIT_ASKPASS", "SSH_ASKPASS"]) {
+    const answers = { GIT_CONFIG_GLOBAL: join(dir, "empty"), [name]: join(dir, "askpass") };
+    await ask(answers);
+    assert.ok(seen.includes(`Basic ${Buffer.from("asked-for-it:asked-for-it").toString("base64")}`), name);
+    seen.length = 0;
+    await ask({ ...answers, ...GIT_ALONE });
+    assert.deepEqual(seen, ["none"], name);
+    seen.length = 0;
+  }
+  // An address the user's settings rewrite to another, which holds a sign-in.
+  const port = (server.address() as AddressInfo).port;
+  writeFileSync(join(dir, "config"), `[url "http://someone:their-own-token@127.0.0.1:${port}/"]\n\tinsteadOf = http://127.0.0.1:${port}/\n`);
+  await ask({ GIT_TERMINAL_PROMPT: "0" });
+  assert.ok(seen.includes(`Basic ${Buffer.from("someone:their-own-token").toString("base64")}`));
+  seen.length = 0;
+  await ask(GIT_ALONE);
+  assert.deepEqual(seen, ["none"]);
 });
 
 test("a token that could end its header, and a build's secret for another host, are refused", () => {

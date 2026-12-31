@@ -27,12 +27,16 @@ interface Kept {
   client_id: string;
   access: Required<Credential>;
   refresh: Required<Credential>;
+  // The access token was renewed, and the instance's keeper hasn't been given it yet.
+  owed?: true;
 }
 
 // A token this close to its end is renewed: a request in flight would outlive it.
 const MARGIN_MS = 60_000;
 const INDEX = "index.json";
 const MOST_LASTING_MS = 7 * 3_600_000;
+const REACH_TRIES = 3;
+const REACH_WAIT_MS = 2000;
 
 function readKept(text: string): Kept | undefined {
   try {
@@ -55,12 +59,15 @@ export function gitHubIdentity(options: {
   // Where the list of kept sign-ins and the locks are. Nothing in it is a secret.
   directory: string;
   now: () => number;
+  // Waits between two tries. A test's doesn't.
+  sleep?: (ms: number) => Promise<unknown>;
   log: (line: string) => void;
   modelKey: () => Promise<Credential | undefined>;
   // A name for the backend and engine in use, which an instance of another never has.
   engine: () => Promise<string>;
 }): GitHubIdentity {
   const { github, store, directory, now, log } = options;
+  const pause = options.sleep ?? ((ms: number) => wait(ms));
   // What each sign-in of this command needs kept, which a SignIn doesn't carry.
   const made = new WeakMap<SignIn, Omit<Kept, "owner" | "access">>();
   // One renewal at a time for an instance, in this process and across them.
@@ -119,9 +126,11 @@ export function gitHubIdentity(options: {
   // Which instance each kept sign-in is for, where that instance is, and when it was kept.
   type Index = Record<string, { engine: string; at: number }>;
 
-  // A list that can't be read as one (a write a power cut ended) is an empty one: all it
-  // loses is the deleting of sign-ins whose instance is gone, and the next change
-  // writes it whole again.
+  // A list that can't be read as one (a write a power cut ended) is an empty one, and is
+  // written again as that. What is lost: the sign-ins it listed are no longer deleted
+  // when their instance is removed without Keelson (docs/credentials.md, "Residual
+  // risks"). `down` still deletes its own.
+  let restart = false;
   function readIndex(): Index {
     const path = join(directory, INDEX);
     let text: string;
@@ -138,6 +147,7 @@ export function gitHubIdentity(options: {
       // As below.
     }
     log(`the list of sign-ins, ${escapeText(path)}, couldn't be read as one, and is started again`);
+    restart = true;
     return {};
   }
 
@@ -188,16 +198,23 @@ export function gitHubIdentity(options: {
       return e instanceof SignInAgain ? spent(kept.access) : asIs();
     }
     // The old refresh token is dead from here on, so the new one is kept whatever follows.
+    // What it reaches is asked more than once: the old token is dead, so an answer that
+    // didn't come would cost the owner a new sign-in.
     let why: string | undefined;
-    try {
-      why = tooWide(await github.reach(token.access.value), kept);
-    } catch (e) {
-      why = message(e);
+    for (let tries = 1; ; tries++) {
+      try {
+        why = tooWide(await github.reach(token.access.value), kept);
+        break;
+      } catch (e) {
+        why = message(e);
+        if (tries === REACH_TRIES) break;
+        await pause(REACH_WAIT_MS);
+      }
     }
     // A token that reaches too much goes nowhere: not to the keeper, and not into the
     // store. Only its refresh token is kept, since the old one is dead.
     const access = why === undefined ? token.access : spent(kept.access);
-    await store.set(instance, JSON.stringify({ ...kept, access, refresh: token.refresh } satisfies Kept));
+    await store.set(instance, JSON.stringify({ ...kept, access, refresh: token.refresh, ...(why === undefined ? { owed: true } : {}) } satisfies Kept));
     if (why !== undefined) log(`the renewed GitHub sign-in of ${instance} isn't used: ${why}`);
     else renewedHere.add(instance);
     return access;
@@ -251,6 +268,8 @@ export function gitHubIdentity(options: {
       const kept = text === undefined ? undefined : readKept(text);
       if (kept === undefined) return undefined;
       if (need.proof === true) return { github: kept.access, model: null };
+      // A renewal by an earlier command that never reached the keeper.
+      if (kept.owed === true) renewedHere.add(instance);
       // No more than a token's life allows: one just renewed has under eight hours.
       const margin = Math.min(Math.max(need.lasting ?? 0, MARGIN_MS), MOST_LASTING_MS);
       const github = expiredAt(kept.access, now()) > margin ? kept.access : await locked(instance, () => renew(instance, margin));
@@ -260,6 +279,17 @@ export function gitHubIdentity(options: {
 
     renewed: (instance) => renewedHere.has(instance),
 
+    async handed(instance) {
+      if (!renewedHere.delete(instance)) return;
+      await locked(instance, async () => {
+        const text = await store.get(instance);
+        const kept = text === undefined ? undefined : readKept(text);
+        if (kept?.owed !== true) return;
+        const { owed: _, ...rest } = kept;
+        await store.set(instance, JSON.stringify(rest satisfies Kept));
+      });
+    },
+
     async forget(instance) {
       await store.delete(instance);
       await changeIndex((index) => void delete index[instance]);
@@ -268,7 +298,9 @@ export function gitHubIdentity(options: {
     async sweep(present, asOf) {
       try {
         const engine = await options.engine();
-        const gone = Object.entries(readIndex()).filter(([id, at]) => at?.engine === engine && typeof at.at === "number" && at.at < asOf && !present.includes(id));
+        const index = readIndex();
+        if (restart) await changeIndex(() => (restart = false));
+        const gone = Object.entries(index).filter(([id, at]) => at?.engine === engine && typeof at.at === "number" && at.at < asOf && !present.includes(id));
         for (const [id] of gone) {
           await store.delete(id);
           await changeIndex((index) => void delete index[id]);

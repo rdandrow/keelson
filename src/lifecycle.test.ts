@@ -833,8 +833,12 @@ test("attach leaves an unlocked keeper's credentials alone, unless the owner jus
   // A sign-in this machine renewed is newer than the keeper's, whose token GitHub may have ended.
   w.ctx.identity.stored = async () => ({ github: { value: "y", expires_at: "2030-01-01T00:00:00Z" }, model: null });
   w.ctx.identity.renewed = (id) => id === w.id;
+  const handed: string[] = [];
+  w.ctx.identity.handed = async (id) => void handed.push(`${id} after ${unlocks() - before} handovers`);
   await attach(w.id, CLAUDE, w.ctx);
   assert.equal(unlocks(), before + 2);
+  // The sign-in's store is told once the keeper has it, and not before.
+  assert.deepEqual(handed, [`${w.id} after 2 handovers`]);
 });
 
 test("a group with no owner is removed by down --discard, with no sign-in, and never saved", async () => {

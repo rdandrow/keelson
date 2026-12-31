@@ -33,6 +33,7 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
     logs: [] as string[],
     calls: [] as string[],
     held: new Map<string, string>(),
+    slept: [] as number[],
     issued: 0,
     reach: [1296269],
   };
@@ -73,11 +74,13 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
   const identity = gitHubIdentity({
     github, store, directory,
     now: () => w.now,
+    sleep: async (ms) => void w.slept.push(ms),
     log: (line) => void w.logs.push(line),
     modelKey: async () => (w.modelKey === undefined ? w.model : w.modelKey()),
     engine: async () => w.engine,
   });
-  return { ...w, w, identity, directory, store };
+  Object.assign(w, { github, store, directory });
+  return { ...w, w: w as typeof w & { github: GitHub; store: SecretStore; directory: string }, identity, directory, store };
 }
 
 test("a sign-in shows the code, limits the token to the project's repository, and is checked before it is used", async (t) => {
@@ -173,6 +176,20 @@ test("a token that ran out is renewed once, checked again, and kept in place of 
   // The keeper holds the old one, and the command is told to hand it the new.
   assert.equal(identity.renewed("sample-1a2b3c4d"), true);
   assert.equal(identity.renewed("sample-00000000"), false);
+  // It stays owed, to this command and to later ones, until the keeper has it: an
+  // interrupt before the handover would leave the keeper with a token GitHub ended.
+  const later = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, modelKey: async () => w.model, engine: async () => w.engine });
+  assert.equal(later.renewed("sample-1a2b3c4d"), false);
+  await later.stored("sample-1a2b3c4d", { proof: true });
+  assert.equal(later.renewed("sample-1a2b3c4d"), false);
+  await later.stored("sample-1a2b3c4d");
+  assert.equal(later.renewed("sample-1a2b3c4d"), true);
+  await later.handed("sample-1a2b3c4d");
+  assert.equal(later.renewed("sample-1a2b3c4d"), false);
+  assert.ok(!(w.held.get("sample-1a2b3c4d") ?? "").includes("owed"));
+  const after = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, modelKey: async () => w.model, engine: async () => w.engine });
+  await after.stored("sample-1a2b3c4d");
+  assert.equal(after.renewed("sample-1a2b3c4d"), false);
   // One renewal for two commands: the second's refresh token would be dead.
   assert.deepEqual(w.calls, [`refresh ${CLIENT} ghr_refresh1`, "reach ghu_access2"]);
   assert.match(w.held.get("sample-1a2b3c4d") ?? "", /ghr_refresh2/);
@@ -199,9 +216,19 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
     assert.ok(Date.parse(stored?.github?.expires_at ?? "") <= w.now, what);
     assert.deepEqual(stored?.model, { value: "sk-ant-model-key" }, what);
     assert.equal(w.logs.length, said === undefined ? 0 : 1, what);
+    assert.deepEqual(w.slept, [], what);
     if (said !== undefined) assert.match(w.logs[0] ?? "", said);
     assert.ok(!w.logs.join().includes("ghr_"));
   }
+  // An answer about its reach that doesn't come is asked for again, before the owner is.
+  let answers = 0;
+  const flaky = world(t);
+  const reach = flaky.w.github.reach;
+  flaky.w.github.reach = async (access) => (++answers === 2 || answers === 3 ? Promise.reject(new Failure("GitHub answered the question of what the sign-in reaches with 502")) : reach(access));
+  await flaky.identity.keep("sample-1a2b3c4d", await flaky.identity.signIn(REQUEST));
+  flaky.w.now += 9 * HOUR;
+  assert.equal((await flaky.identity.stored("sample-1a2b3c4d"))?.github?.value, "ghu_access2");
+  assert.deepEqual([answers, flaky.w.slept], [4, [2000, 2000]]);
   // A token whose refresh token ran out too isn't sent anywhere.
   const { w, identity } = world(t);
   await identity.keep("sample-1a2b3c4d", await identity.signIn(REQUEST));
@@ -287,6 +314,11 @@ test("sign-ins of instances that are gone from this engine are deleted, and no o
     await identity.sweep([], w.now);
     assert.deepEqual([...w.held.keys()], ["here-00000001"]);
     assert.match(w.logs.at(-1) ?? "", /^the list of sign-ins, .*index\.json, couldn't be read as one, and is started again$/);
+    // Said once: the list is written again as an empty one.
+    assert.equal(readFileSync(join(directory, "index.json"), "utf8"), "{}\n");
+    const said = w.logs.length;
+    await identity.sweep([], w.now);
+    assert.equal(w.logs.length, said);
     await identity.keep("kept-00000005", await identity.signIn(REQUEST));
     assert.deepEqual(JSON.parse(readFileSync(join(directory, "index.json"), "utf8")), { "kept-00000005": { engine: "engine-a", at: w.now } });
     await identity.forget("kept-00000005");

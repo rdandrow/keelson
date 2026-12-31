@@ -9,6 +9,7 @@ import { build, digestTag, imageName, keeperName, platformTag, type BuildOptions
 import { serializeLock, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, SIGNING_KEY } from "./runtime.ts";
+import { GIT_ALONE } from "./git-auth.ts";
 import { Failure, type ExecOptions, type ExecResult, type Tools } from "./tools.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -164,7 +165,7 @@ test("the project image is built from the pinned base, runtime and source, one p
   const git = f.calls.find((c) => c.command === "git") as Call;
   assert.equal(git.options.cwd, context);
   // It asks nothing, and uses none of the sign-ins this machine's Git holds.
-  assert.deepEqual(git.options.env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
+  assert.deepEqual(git.options.env, GIT_ALONE);
   assert.deepEqual(git.args.slice(0, 2), ["ls-remote", "--"]);
   // The project's own repository is read the same way as a marketplace.
   assert.deepEqual(f.calls.filter((c) => c.command === "git").map((c) => c.options.env?.["GIT_CONFIG_KEY_0"]), ["credential.helper", "credential.helper"]);
@@ -428,7 +429,7 @@ test("a repository that can't be read is signed in for, and the token is the clo
   // No argument of any command, and nothing the build returns, holds the token.
   assert.ok(!JSON.stringify([f.calls.map((c) => c.args), built]).includes(TOKEN));
   // The marketplaces are public, and are read without it.
-  assert.deepEqual(f.calls.find((c) => c.args.at(-1) === "HEAD")?.options.env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
+  assert.deepEqual(f.calls.find((c) => c.args.at(-1) === "HEAD")?.options.env, GIT_ALONE);
 
   // One that can be read asks for no sign-in, and neither does a checkout.
   asked = 0;

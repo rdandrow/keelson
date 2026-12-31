@@ -398,9 +398,11 @@ clone as a build secret (`GIT_AUTH_TOKEN.github.com`), which no layer, argument 
 label of the image holds. The token is kept nowhere. `up` gives the instance's own
 sign-in to the fetch of the base branch the same way, and to Git when it reads the
 rules, in variables of the command and in no argument (`src/git-auth.ts`). Git runs
-for Keelson with none of the sign-ins the machine's own Git holds (its credential
-helpers are cleared), so a repository Git can read is one the build's clone can, and a
-private one is read with Keelson's sign-in or not at all.
+for Keelson with none of the user's or the machine's Git settings, and no program to
+ask (no credential helper, no rewritten address, no `GIT_ASKPASS`), so a repository
+Git can read is one the build's clone can, and a private one is read with Keelson's
+sign-in or not at all. A proxy set in Git's settings is therefore not used: set it in
+the environment (`HTTPS_PROXY`). A `~/.netrc` is still read by Git's HTTP library.
 **Unverified** until the trial against a private repository: that the builder's clone
 takes a user access token this way. `keelson build --source` still builds from a
 checkout with no sign-in.
@@ -460,6 +462,13 @@ Accepted for V1, and listed in `docs/threat-model.md`.
   the rule is the owner's call (**Left for the owner**).
 - **An owner who can use Docker can read a keeper's memory.** The owner is trusted
   (`docs/threat-model.md`), and they are the owner's own credentials.
+- **A kept sign-in can outlive its instance** in two cases. The list that says which
+  engine each kept sign-in's instance is on can be left unreadable (a write a power
+  cut ended): it is started again empty, and the sign-ins it listed are then deleted
+  by `down` only, not when their instance is removed without Keelson. And a session
+  with no keyring can't delete what an earlier session put in the keyring. Either
+  way what is left is a refresh token on the owner's own machine, which GitHub ends
+  after six months unused.
 
 ## Still unverified
 

@@ -12,11 +12,22 @@ function check(token: string): void {
 }
 
 // Variables for every Git command that reads a repository for Keelson: it asks no
-// question, and uses none of the sign-ins this machine's Git holds (an empty value
-// clears the list of helpers). What Git can read is then what a build's clone can,
-// which has no such helper, and a private repository is read with Keelson's own
-// sign-in or not at all.
-export const GIT_ALONE: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" };
+// question, by a terminal or by a program, and reads none of the user's or the
+// machine's Git settings, so none of their sign-ins, helpers or rewritten addresses
+// (the empty value clears helpers set any other way). What Git can read is then what a
+// build's clone can, which has none of those, and a private repository is read with
+// Keelson's own sign-in or not at all. A proxy is still taken from the environment.
+// Not covered: a ~/.netrc, which Git's HTTP library reads by itself.
+export const GIT_ALONE: Record<string, string> = {
+  GIT_TERMINAL_PROMPT: "0",
+  // Set and empty, it also keeps Git from SSH_ASKPASS (a test shows both).
+  GIT_ASKPASS: "",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "credential.helper",
+  GIT_CONFIG_VALUE_0: "",
+};
 
 // The same, and they make it send the token to the repository at `url`:
 // not to another repository on the same host, or to where a redirect leads on another.

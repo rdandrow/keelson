@@ -172,16 +172,9 @@ function behind(first: SecretStore, second: SecretStore, directory: string, tool
   return {
     kind: first.kind,
     async get(name) {
-      let failed: unknown;
-      try {
-        const value = await first.get(name);
-        if (value !== undefined) return value;
-      } catch (e) {
-        failed = e;
-      }
-      const value = await second.get(name);
-      if (value === undefined && failed !== undefined) throw failed;
-      return value;
+      // The file first: there is one only when the keychain refused a later sign-in than
+      // the one it holds.
+      return (await second.get(name)) ?? (await first.get(name));
     },
     async set(name, value) {
       try {
@@ -195,9 +188,15 @@ function behind(first: SecretStore, second: SecretStore, directory: string, tool
       await second.delete(name);
     },
     async delete(name) {
-      // The file first: it is the one that can always be reached.
+      const inFile = (await second.get(name)) !== undefined;
       await second.delete(name);
-      await first.delete(name);
+      try {
+        await first.delete(name);
+      } catch (e) {
+        // A keychain that refused the sign-in, which went to the file, refuses this too.
+        if (!inFile || !(e instanceof Refused)) throw e;
+        tools.log(`the ${first.kind} wasn't asked to delete the sign-in of ${name} (${e.why}): it was kept in a file, which is deleted`);
+      }
     },
   };
 }

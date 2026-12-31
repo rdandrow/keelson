@@ -68,7 +68,8 @@ test("build signs in for a repository it can't read, with what the manifest says
     command === "git" && args.at(-1) === "refs/heads/main" && options.env?.["GIT_CONFIG_KEY_1"] === undefined ? { code: 128, stdout: "", stderr: "fatal: could not read Username" } : plain(command, args, options);
   const r = await main(["build", "keelson.yaml", "--platform", "linux/arm64"], { ...f.io, identity });
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample", clientId: "Iv23liAbCdEfGhIjKlMnOp", repositoryId: 42 }]);
+  // For GitHub alone: a build has no use for the model key, and a command that prints it can't fail one.
+  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample", githubOnly: true, clientId: "Iv23liAbCdEfGhIjKlMnOp", repositoryId: 42 }]);
   assert.deepEqual(kept, []);
   assert.ok(!JSON.stringify([r, f.files, f.builds]).includes("ghu_"));
   assert.ok(f.builds[0]?.includes("id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN"));

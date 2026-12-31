@@ -284,12 +284,9 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
 // The owner's sign-in to GitHub (src/github-identity.ts). Which store keeps it is asked
 // of the machine once, when a command first needs a sign-in.
 function signInToGitHub(tools: Tools, backend: Backend, addresses: { web: string; api: string }, now: () => Date, pause: (ms: number) => Promise<void>): Identity {
-  let made: Promise<Required<Identity>> | undefined;
-  let renewedBy: Required<Identity> | undefined;
-  const real = () =>
-    (made ??= (async () => {
+  return lazyIdentity(async () => {
       const directory = join(localStorePath(), "sign-ins");
-      return (renewedBy = gitHubIdentity({
+      return (gitHubIdentity({
         github: gitHub({ addresses, now: () => now().getTime(), sleep: (ms) => pause(ms) }),
         store: await secretStore({ platform: process.platform, tools, directory }),
         directory,
@@ -298,15 +295,24 @@ function signInToGitHub(tools: Tools, backend: Backend, addresses: { web: string
         modelKey: () => readModelKey(process.env, tools),
         engine: () => backend.engine(),
       }));
-    })());
+  });
+}
+
+// An identity that is made when something is first asked of it, and then given every
+// argument of every call as it came.
+export function lazyIdentity(make: () => Promise<Required<Identity>>): Required<Identity> {
+  let made: Promise<Required<Identity>> | undefined;
+  let there: Required<Identity> | undefined;
+  const real = () => (made ??= make().then((identity) => (there = identity)));
   return {
-    signIn: async (request, signal) => (await real()).signIn(request, signal),
-    keep: async (instance, signIn) => (await real()).keep(instance, signIn),
-    stored: async (instance) => (await real()).stored(instance),
-    forget: async (instance) => (await real()).forget(instance),
+    signIn: async (...args) => (await real()).signIn(...args),
+    keep: async (...args) => (await real()).keep(...args),
+    stored: async (...args) => (await real()).stored(...args),
+    forget: async (...args) => (await real()).forget(...args),
     // Nothing is renewed before the store is asked.
-    renewed: (instance) => renewedBy?.renewed(instance) ?? false,
-    sweep: async (present, asOf) => (await real()).sweep(present, asOf),
+    renewed: (...args) => there?.renewed(...args) ?? false,
+    handed: async (...args) => (await real()).handed(...args),
+    sweep: async (...args) => (await real()).sweep(...args),
   };
 }
 
@@ -570,7 +576,7 @@ async function buildCommand(args: readonly string[], io: BuildIo & Partial<Insta
         const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
         const identity = io.identity ?? signInToGitHub(tools, dockerBackend(tools), io.github ?? { web: GITHUB, api: GITHUB_API }, io.now ?? (() => new Date()), io.sleep ?? sleep);
         const { github } = read.manifest;
-        const request = { repo: read.manifest.project.repo, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
+        const request = { repo: read.manifest.project.repo, githubOnly: true, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
         // Used for this build's clone, and kept nowhere.
         const token = (await identity.signIn(request, io.signal)).credentials.github?.value;
         if (token === undefined) throw new Failure("the sign-in gave no GitHub token");
