@@ -154,6 +154,15 @@ function remember(owner: Owner, ctx: Context): void {
   }
 }
 
+// Signs the owner in for a keeper about to be unlocked, and returns what it is handed. The
+// model key is read first: one that can't be read then costs the owner no sign-in, and
+// none is kept that the keeper was never given.
+async function signInToUse(request: SignInRequest, of: Labels | undefined, ctx: Context): Promise<{ signed: SignIn; credentials: Credentials }> {
+  const model = await ctx.modelKey?.();
+  const signed = await signIn(request, of, ctx);
+  return { signed, credentials: model === undefined ? signed.credentials : { ...signed.credentials, model } };
+}
+
 function interrupted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new Failure("interrupted");
 }
@@ -168,7 +177,7 @@ export async function up(given: Rules | RulesAfterSignIn, options: { sourceDir?:
   const { backend, identity, signal } = ctx;
   const { sourceDir, work } = options;
   const platform = await backend.platform();
-  const early = "read" in given ? await signIn(given.request, work?.labels, ctx) : undefined;
+  const early = "read" in given ? await signInToUse(given.request, work?.labels, ctx) : undefined;
   const rules = "read" in given ? await given.read(early?.credentials.github?.value) : given;
   const { manifest, lock } = rules;
   checkLock(manifest, lock, platform);
@@ -182,8 +191,7 @@ export async function up(given: Rules | RulesAfterSignIn, options: { sourceDir?:
     // The sign-in was limited by what the instance's labels said, which isn't the base branch's word.
     throw new Failure(`${MANIFEST_FILE} on the base branch names another repository or GitHub App than you signed in for. Run keelson up with the path of the checkout's ${MANIFEST_FILE}`);
   }
-  const signed = early ?? (await signIn(request, work?.labels, ctx));
-  const credentials = await withModelKey(signed.credentials, ctx);
+  const { signed, credentials } = early ?? (await signInToUse(request, work?.labels, ctx));
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -445,10 +453,8 @@ async function authorize({ group, status }: Instance, ctx: Context, use = true, 
     const renewed = ctx.identity.renewed?.(id) ?? false;
     return { credentials: use && (renewed || status !== "running") ? await withModelKey(stored, ctx) : stored, renewed };
   }
-  const signed = await signIn(signInFor(group.labels), group.labels, ctx);
-  // Before the sign-in is kept: with one kept and no key to hand over, the next command
-  // would take the keeper to have it already.
-  const credentials = use ? await withModelKey(signed.credentials, ctx) : signed.credentials;
+  const request = signInFor(group.labels);
+  const { signed, credentials } = use ? await signInToUse(request, group.labels, ctx) : await signIn(request, group.labels, ctx).then((s) => ({ signed: s, credentials: s.credentials }));
   await ctx.identity.keep(id, signed);
   return { credentials, renewed: true };
 }

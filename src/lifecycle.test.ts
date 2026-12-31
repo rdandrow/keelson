@@ -287,7 +287,7 @@ test("a model key that can't be read stops what needs it, and neither a removal 
   assert.equal(w.groups.size, 0);
 });
 
-test("a new sign-in isn't kept when the model key that goes with it can't be read: the keeper would never be given it", async () => {
+test("the model key is read before the owner is asked to sign in, so one that can't be read costs no sign-in", async () => {
   let signIns = 0;
   const token = () => ({ github: { value: `ghu_${signIns}` }, model: null });
   const w = world({ identity: { signIn: async () => (signIns++, { owner: FAKE_OWNER, credentials: token() }) } });
@@ -295,14 +295,18 @@ test("a new sign-in isn't kept when the model key that goes with it can't be rea
   // GitHub ended the one that was kept, and the keeper, which is running, still has it.
   w.kept.clear();
   await assert.rejects(attach(id, CLAUDE, { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) }), failure(/^no model key$/));
-  assert.equal(w.kept.size, 0);
+  assert.deepEqual([w.kept.size, signIns], [0, 1]);
   let reads = 0;
   await attach(id, CLAUDE, { ...w.ctx, modelKey: async () => (reads++, { value: "sk-the-key" }) });
-  assert.deepEqual(w.handed.at(-1), { github: { value: "ghu_3" }, model: { value: "sk-the-key" } });
+  assert.deepEqual(w.handed.at(-1), { github: { value: "ghu_2" }, model: { value: "sk-the-key" } });
   assert.equal(reads, 1);
+  const noKey = { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) };
+  const later = { request: { repo: RULES.manifest.project.repo }, read: async () => RULES };
+  for (const rules of [RULES, later]) await assert.rejects(up(rules, {}, noKey), failure(/^no model key$/));
+  assert.equal(signIns, 2);
   // Removing an instance signs in without the key.
   w.kept.clear();
-  await down(id, { discard: true }, { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) });
+  await down(id, { discard: true }, noKey);
   assert.equal(w.groups.size, 0);
 });
 
