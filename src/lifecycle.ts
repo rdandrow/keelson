@@ -435,17 +435,22 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
 // `lasting` is how long the GitHub token must still be good for.
-async function authorize({ group }: Instance, ctx: Context, use = true, lasting = 0): Promise<{ credentials: Credentials; renewed: boolean }> {
+// The model key is with them when the keeper is about to be handed them, and only then.
+async function authorize({ group, status }: Instance, ctx: Context, use = true, lasting = 0): Promise<{ credentials: Credentials; renewed: boolean }> {
   const { instance: id } = group.labels;
   const stored = await ctx.identity.stored(id, use ? { lasting } : { proof: true });
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
     remember(ownerOf(group.labels), ctx);
-    return { credentials: stored, renewed: ctx.identity.renewed?.(id) ?? false };
+    const renewed = ctx.identity.renewed?.(id) ?? false;
+    return { credentials: use && (renewed || status !== "running") ? await withModelKey(stored, ctx) : stored, renewed };
   }
   const signed = await signIn(signInFor(group.labels), group.labels, ctx);
+  // Before the sign-in is kept: with one kept and no key to hand over, the next command
+  // would take the keeper to have it already.
+  const credentials = use ? await withModelKey(signed.credentials, ctx) : signed.credentials;
   await ctx.identity.keep(id, signed);
-  return { credentials: signed.credentials, renewed: true };
+  return { credentials, renewed: true };
 }
 
 export interface RulesAfterSignIn {
@@ -477,7 +482,7 @@ export async function resume(id: string, ctx: Context): Promise<void> {
   if (status === "running" || status === "locked") throw new Failure(`${id} is already running`);
   if (group.parts.agent !== "stopped" && status !== "unguarded" && status !== "paused") throw new Failure(`${id} was never finished. Remove it with keelson down ${id}`);
   if (group.parts.keeper === "missing") throw new Failure(`${id} has lost its keeper and can't be started safely. Remove it with keelson down ${id}`);
-  const credentials = await withModelKey((await authorize(instance, ctx)).credentials, ctx);
+  const { credentials } = await authorize(instance, ctx);
   try {
     // Docker won't start a paused container. Stopping one works, and a keeper that is
     // started again is handed its credentials again in any case.
@@ -507,7 +512,7 @@ async function usable(id: string, ctx: Context, lasting: (labels: Labels) => num
   const { credentials, renewed } = await authorize(instance, ctx, true, lasting(instance.group.labels));
   // A keeper that isn't locked keeps what it has, which can be newer than this
   // machine's copy: the owner may have signed in from another one.
-  if (instance.status === "locked" || renewed) await unlock(id, await withModelKey(credentials, ctx), ctx);
+  if (instance.status === "locked" || renewed) await unlock(id, credentials, ctx);
   return instance;
 }
 
