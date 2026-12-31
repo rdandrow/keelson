@@ -453,6 +453,7 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
 | How the CLI tells that a new token is limited to one repository, since GitHub ignores `repository_id` without an error when it can't apply it | 1.5 |
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
+| `secret-tool` keeps, returns and clears a sign-in as `src/secret-store.ts` asks it to (written from its manual page; no machine here has it) | 1.5 |
 | `gh` with no token set at all | Not needed: the instance sets the placeholder |
 | The agent's user can't replace the relay's socket | 3.6 |
 | Which answer to a refused model request stops Claude Code quickly | 3.3 |
@@ -472,6 +473,13 @@ time until the design changes, and 1.5 stops and asks.
 
 ## Decided since
 
+- **A sign-in is kept in the operating system's keychain, or in a file only the owner
+  can read where no keychain answers** (2026-12-31, plan D36). **Tested by hand** on
+  macOS 26: `security` took a sign-in on its input (its interactive mode, so the value
+  is in no argument), gave it back, replaced it and deleted it. It failed on a line a
+  little over 4,000 characters, and had kept something all the same, so nothing longer
+  than 2,000 bytes is given to any store.
+- **The app's client ID is the manifest's `github.app_client_id`** (2026-12-31, plan D37).
 - **The model key is read from the command's environment** (2026-12-30, plan D34):
   `KEELSON_MODEL_KEY_COMMAND`, or `ANTHROPIC_API_KEY`.
 - **Step 1.5 lands in two parts** (2026-12-30). The first built the broker, the
