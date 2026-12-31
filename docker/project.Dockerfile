@@ -28,6 +28,16 @@ RUN dpkg --add-architecture "$TARGETARCH" \
 FROM scratch AS toolbox
 COPY --from=toolbox-package /package/files/bin/busybox /busybox
 
+# The relay that carries gh's socket to the keeper (relay.c). It is built for the image's
+# own platform, on that platform, and static: a project's base image may hold any C
+# library. musl's, because a static glibc can't look a name up.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS relay
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends musl-tools \
+	&& rm -rf /var/lib/apt/lists/*
+COPY relay.c /keelson/relay.c
+RUN musl-gcc -static -Os -Wall -Wextra -Werror -o /relay /keelson/relay.c
+
 # Its output is the same files for every platform, apart from which Claude Code binary
 # is handed on.
 FROM builder AS tools
@@ -95,7 +105,7 @@ RUN /opt/keelson/setup.sh
 # section 2). The tools come from the toolbox stage, static and named by path: setup
 # could have replaced the image's own rm, or its shell.
 RUN --mount=type=bind,from=toolbox,source=/busybox,target=/busybox \
-	["/busybox", "sh", "-euc", "b=/busybox; d='/etc/claude-code /opt/keelson'; $b rm -rf $d /usr/local/bin/claude; $b mkdir -p $d; $b chmod 0755 $d"]
+	["/busybox", "sh", "-euc", "b=/busybox; d='/etc/claude-code /opt/keelson /opt/keelson/gh /run/keelson'; $b rm -rf $d /usr/local/bin/claude; $b mkdir -p $d; $b chmod 0755 $d"]
 COPY --from=tools --chown=0:0 /claude-target /usr/local/bin/claude
 COPY --from=tools --chown=0:0 /seed /opt/keelson/plugins
 COPY --chown=0:0 --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
@@ -105,6 +115,10 @@ COPY --chown=0:0 --chmod=0755 setup.sh /opt/keelson/setup.sh
 # So do tools setup can't have replaced, for putting all of this back after it
 # (refresh.Dockerfile). Kept here so that `up` needs no other image.
 COPY --from=toolbox --chown=0:0 --chmod=0755 /busybox /opt/keelson/busybox
+# What takes `gh` to the broker: the relay, which is the container's first process and
+# listens in /run/keelson, and gh's settings, which name its socket (plan step 1.5).
+COPY --from=relay --chown=0:0 --chmod=0755 /relay /opt/keelson/relay
+COPY --chown=0:0 --chmod=0644 gh-config.yml /opt/keelson/gh/config.yml
 # A claude left earlier on the PATH would run in place of the one checked above.
 RUN --mount=type=bind,from=toolbox,source=/busybox,target=/busybox \
 	["/busybox", "sh", "-euc", "c=$(command -v claude); if [ \"$c\" != /usr/local/bin/claude ]; then echo \"keelson: claude on the image's PATH is $c, not the one the build checked\" >&2; exit 1; fi"]

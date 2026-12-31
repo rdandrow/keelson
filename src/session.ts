@@ -177,7 +177,8 @@ export function parseContext(text: string): number | undefined {
 
 // Claude Code's first start on a machine walks through a set-up that also checks it can
 // reach its publisher, and stops a terminal session when it can't: an instance never
-// can. This is the mark that set-up is done. It isn't documented (tested; section 6).
+// can. This is the mark that set-up is done, with the one that the checkout is trusted.
+// Neither is documented (tested; section 6).
 // An image's own file is added to, not replaced.
 export async function skipFirstStart(id: string, backend: Backend): Promise<void> {
   const file = "f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json\n";
@@ -191,9 +192,16 @@ export async function skipFirstStart(id: string, backend: Backend): Promise<void
   if (read.code !== 0 || typeof settings !== "object" || settings === null || Array.isArray(settings)) {
     throw new Failure(`can't prepare Claude Code in ${id}: the image's own .claude.json can't be read`);
   }
-  const r = await backend.exec(id, "agent", script("prepare", `${file}$b cat > "$f"\n`), `${JSON.stringify({ ...settings, hasCompletedOnboarding: true })}\n`);
+  // It would also ask, at the first terminal session, whether the checkout is to be
+  // trusted. The owner said so by making an instance of it (decided 2026-12-30), and
+  // every tool call is still asked about.
+  const projects = plainObject((settings as { projects?: unknown }).projects);
+  const prepared = { ...settings, hasCompletedOnboarding: true, projects: { ...projects, [WORKSPACE]: { ...plainObject(projects[WORKSPACE]), hasTrustDialogAccepted: true } } };
+  const r = await backend.exec(id, "agent", script("prepare", `${file}$b cat > "$f"\n`), `${JSON.stringify(prepared)}\n`);
   if (r.code !== 0) throw new Failure(`can't prepare Claude Code in ${id}: ${escapeText(firstLine(r.stderr))}`);
 }
+
+const plainObject = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 
 // Every object of an instance's sessions is under this.
 export const sessionPrefix = ({ ownerId, project, instance }: Labels) => `${ownerId}/${project}/sessions/${instance}/`;

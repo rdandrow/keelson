@@ -52,6 +52,9 @@ test("managed settings turn off updates, prompt-free mode and auto mode, and ena
       OTEL_BLRP_MAX_QUEUE_SIZE: "2048",
       NO_PROXY: "keeper,localhost,127.0.0.1",
       no_proxy: "keeper,localhost,127.0.0.1",
+      // Model requests go to the keeper's broker, with a placeholder for a credential.
+      ANTHROPIC_BASE_URL: "http://keeper:8080/model",
+      ANTHROPIC_AUTH_TOKEN: "keelson-placeholder",
       DISABLE_UPDATES: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",

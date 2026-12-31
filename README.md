@@ -8,8 +8,9 @@ the structure underneath your agents.* Pronounced "KEL-sun".
 
 > Status: **early building**. `keelson build` makes a project's image and its lock file,
 > and `up`, `list`, `attach`, `run` and `down` run instances of it on Docker, but only for
-> people working on Keelson: signing in, and with it any access to a model or GitHub,
-> comes next (plan step 1.5). What else exists so far: the
+> people working on Keelson: a broker beside each instance holds the model key and adds
+> it to requests, so the instance never has it, and signing in to GitHub comes next (the
+> second part of plan step 1.5). What else exists so far: the
 > [plan](docs/plans/keelson-v1.md), the [threat model](docs/threat-model.md), a record
 > of [what Claude Code was checked to do](docs/runtime-claude-code.md), the
 > [architecture](docs/architecture.md) and [credential design](docs/credentials.md), the

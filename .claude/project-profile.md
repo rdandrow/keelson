@@ -39,7 +39,9 @@ Docker only.
   sample: copy `examples/sample/` to a scratch directory, then `git init` and commit
   it first; `--source` builds what is committed). An instance of it:
   `node scripts/dev-keelson.ts up <manifest> --source <checkout>`, as
-  `.claude/skills/instance-trial/` says
+  `.claude/skills/instance-trial/` says. With `KEELSON_MODEL_KEY_COMMAND` or
+  `ANTHROPIC_API_KEY` set in the shell, that instance's sessions use the real model and
+  are billed: unset both for a trial with the stand-in
 - **Ready check:** n/a (no server)
 - **Port:** n/a
 - **Status / stop:** `node scripts/dev-keelson.ts list`, then `... down --discard <instance>`.
@@ -53,6 +55,10 @@ Docker only.
   `.forbidden-terms`, so don't copy it; the git hooks are shared by every worktree
 - **Quirks:** code may use only syntax Node can erase: no `enum`, `namespace` or
   parameter properties (the type check refuses them)
+- **Credentials:** the owner's model key is read when a keeper is handed it, from
+  `KEELSON_MODEL_KEY_COMMAND` (a command that prints it) or `ANTHROPIC_API_KEY`, handed
+  to the instance's keeper and stored nowhere. Tests use keys that work nowhere
+  (`src/docker.test-helper.ts`), with stand-ins for the model and GitHub
 - **Images:** two made by `keelson build`, and one `up` makes for an instance. The procedure for changing one is
   `.claude/skills/image-change/`
   - A project's image: `docker/project.Dockerfile`, with `docker/fetch-runtime.sh` and the
@@ -240,6 +246,13 @@ Docker only.
     where the new one shows more. Then try the plain mistakes a person makes (an email
     address as a URL's user name). Finding behind it: PR #18, such a URL kept its whole
     password, and the known limits didn't say so
+  - A route through the broker: use it with the real tool against a public repository, and
+    follow what the answer points at (a list's next page, a redirect). Finding behind it:
+    PR #19, `gh api --paginate` stopped after one page, because GitHub names the next by
+    the repository's number and the stand-in sent no such header
+  - A credential read from a command of the owner's: make that command fail, then run every
+    command, `down` first. Finding behind it: PR #19, a locked password manager stopped
+    `down` and `list`
 - **Probes:** a scratch script in the scratchpad that imports `src/*.ts` from the
   audit's worktree by absolute path and prints what each call returns; `run()` from
   `src/cli.ts` with an `Io` that returns the text, for what the CLI prints

@@ -104,7 +104,10 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       if (given) return ok(given);
       if (part === "keeper") {
         const keeper = keepers.get(id) as Keeper;
-        if (command.at(-1) === "unlock") keeper.unlock(input ?? "");
+        if (command.at(-1) === "unlock") {
+          keeper.unlock(input ?? "");
+          handed.push(JSON.parse(input ?? ""));
+        }
         if (command.at(-1) === "log") await keeper.log.write([JSON.parse(input ?? "")]);
         return ok({ stdout: JSON.stringify(keeper.status()) });
       }
@@ -127,6 +130,10 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   };
   const specs: Spec[] = [];
   const inputs: string[] = [];
+  // What each keeper was unlocked with, in turn.
+  const handed: unknown[] = [];
+  // A keeper that crashed is back at once, with nothing it held.
+  const crash = (id: string) => void keepers.set(id, new Keeper(new EventWriter(group(id).labels, { tail: async () => Buffer.alloc(0), append: async () => {} })));
   const tools: Tools = {
     async exec(_command, args) {
       if (args[0] === "info") return ok({ stdout: "io.containerd.snapshotter" });
@@ -169,7 +176,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       return [e.type === "lifecycle" ? e.action : e.type === "outcome" ? e.kind : e.type, "status" in e ? e.status : "", e.reason ?? ""].filter(Boolean).join(" ");
     });
   };
-  return { ctx, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
+  return { ctx, handed, crash, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
 }
 
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
@@ -179,7 +186,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
   const labels = await up(RULES, {}, w.ctx);
   assert.match(labels.instance, /^sample-[0-9a-f]{8}$/);
   assert.deepEqual(w.calls, [
-    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "keeper: log", "start agent", "keeper: log",
+    "create", "start keeper", "keeper: status", "keeper: unlock", "keeper: status", "keeper: log", "start agent", "keeper: log", "agent: keelson-relay",
     `agent: switch --quiet --create keelson/${labels.instance}`, "agent: keelson-settings", "agent: keelson-prepare", "agent: keelson-context",
   ]);
   assert.deepEqual(w.specs, [
@@ -193,9 +200,95 @@ test("up unlocks the keeper before the agent's container starts, then creates th
       cpu: 1.5,
       memory: "512m",
       mount: { source: `/the/store/1/sample/events/${labels.instance}/`, target: "/var/lib/keelson/events", user: "501:20" },
+      // The first process carries gh's socket to the broker, and Git and gh are sent there.
+      command: ["/opt/keelson/relay", "/run/keelson/gh.sock", "keeper", "8080"],
+      env: {
+        GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.http://keeper:8080/github/.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/",
+        GH_CONFIG_DIR: "/opt/keelson/gh", GH_TOKEN: "keelson-placeholder", GH_NO_UPDATE_NOTIFIER: "1", GH_REPO: "example/sample",
+      },
+      // The manifest's "default" model endpoint is the provider's own.
+      keeperEnv: { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://api.anthropic.com", KEELSON_GITHUB: "https://github.com", KEELSON_GITHUB_API: "https://api.github.com" },
     },
   ]);
   assert.deepEqual([...w.kept.keys()], [labels.instance]);
+});
+
+test("up carries the manifest's own model endpoint and a stand-in for GitHub to the keeper", async () => {
+  const w = world();
+  const rules = { ...RULES, manifest: { ...RULES.manifest, agent: { ...RULES.manifest.agent, model: { endpoint: "https://gateway.example/v" } } } };
+  await up(rules, {}, { ...w.ctx, github: { web: "http://127.0.0.1:9200", api: "http://127.0.0.1:9201" } });
+  assert.deepEqual(w.specs[0]?.keeperEnv, { KEELSON_REPO: "https://github.com/example/sample", KEELSON_MODEL: "https://gateway.example/v", KEELSON_GITHUB: "http://127.0.0.1:9200", KEELSON_GITHUB_API: "http://127.0.0.1:9201" });
+  // The owner's key goes where the project's manifest says, so up says where, before
+  // anything is made. The provider's own address isn't news.
+  assert.deepEqual(w.logs.filter((line) => line.includes("model")), ["model requests from this instance, with your model key, go to https://gateway.example/v: this project's keelson.yaml says so"]);
+  const usual = world();
+  await up(RULES, {}, usual.ctx);
+  assert.deepEqual(usual.logs.filter((line) => line.includes("model")), []);
+});
+
+test("up says where the model key goes before anything is made", async () => {
+  const w = world();
+  const { log } = w.ctx.tools;
+  const made: number[] = [];
+  const tools = { ...w.ctx.tools, log: (line: string) => (line.includes("with your model key") && made.push(w.calls.length), log(line)) };
+  const at = (endpoint: string) => ({ ...RULES, manifest: { ...RULES.manifest, agent: { ...RULES.manifest.agent, model: { endpoint } } } });
+  await up(at("https://gateway.example/\u001b[31m"), {}, { ...w.ctx, tools });
+  assert.deepEqual(made, [0]);
+  assert.ok(!w.logs.join("").includes("\u001b"));
+});
+
+test("the model key is read when a keeper is handed it, and is no part of the sign-in that is kept", async () => {
+  const w = world();
+  let reads = 0;
+  const ctx = { ...w.ctx, modelKey: async () => (reads++, { value: "sk-the-key" }) };
+  const { instance: id } = await up(RULES, {}, ctx);
+  assert.equal(reads, 1);
+  assert.deepEqual(w.kept.get(id), { owner: FAKE_OWNER, credentials: NO_CREDENTIALS });
+  assert.deepEqual(w.handed, [{ github: null, model: { value: "sk-the-key" } }]);
+  // An unlocked keeper has it already.
+  await list(ctx);
+  await attach(id, CLAUDE, ctx);
+  assert.equal(reads, 1);
+  w.crash(id);
+  await attach(id, CLAUDE, ctx);
+  w.crash(id);
+  await list(ctx);
+  w.set(id, "agent", "stopped");
+  w.set(id, "keeper", "stopped");
+  await resume(id, ctx);
+  assert.equal(reads, 4);
+  assert.equal(w.handed.length, 4);
+  assert.deepEqual(new Set(w.handed.map((c) => JSON.stringify(c))).size, 1);
+});
+
+test("a model key that can't be read stops what needs it, and neither a removal nor the list", async () => {
+  const w = world();
+  const [one, two] = [(await up(RULES, {}, w.ctx)).instance, (await up(RULES, {}, w.ctx)).instance];
+  const noKey = { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) };
+  w.crash(one);
+  assert.deepEqual((await list(noKey)).map((i) => [i.group.labels.instance, i.status]), [[one, "locked"], [two, "running"]]);
+  assert.ok(w.logs.includes("no model key"));
+  await assert.rejects(attach(one, CLAUDE, noKey), failure(/^no model key$/));
+  // Before anything is made, and before anything of a stopped instance is started.
+  let before = w.calls.length;
+  await assert.rejects(up(RULES, {}, noKey), failure(/^no model key$/));
+  assert.deepEqual(w.calls.slice(before), []);
+  w.set(two, "agent", "stopped");
+  w.set(two, "keeper", "stopped");
+  before = w.calls.length;
+  await assert.rejects(resume(two, noKey), failure(/^no model key$/));
+  assert.deepEqual(w.calls.slice(before).filter((call) => /^(start|stop)/.test(call)), []);
+  await down(one, { discard: true }, noKey);
+  await down(two, { discard: false }, noKey);
+  assert.equal(w.groups.size, 0);
+});
+
+test("an instance whose relay never listens is still made, and up says gh has no route", async () => {
+  const w = world({ answer: (call) => (call === "agent: keelson-relay" ? { code: 1 } : undefined) });
+  const labels = await up(RULES, {}, w.ctx);
+  assert.equal(w.calls.filter((call) => call === "agent: keelson-relay").length, 10);
+  assert.deepEqual(w.logs.filter((line) => line.includes("gh")), [`gh can't reach GitHub from ${labels.instance}: nothing listens at /run/keelson/gh.sock. docker logs keelson-${labels.instance}-agent says why`]);
+  assert.ok(w.calls.includes(`agent: switch --quiet --create keelson/${labels.instance}`));
 });
 
 test("a lock file that can't be used is refused before the owner is asked to sign in", async () => {
@@ -215,7 +308,7 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
   // Each call a whole `up` makes, failed in turn.
   const whole = world();
   await up(RULES, {}, whole.ctx);
-  assert.equal(whole.calls.length, 12);
+  assert.equal(whole.calls.length, 13);
   for (const [i, call] of whole.calls.entries()) {
     let n = 0;
     const w = world({
@@ -226,9 +319,9 @@ test("an up that fails at any step removes what it made and forgets the sign-in"
       },
     });
     const done = up(RULES, {}, w.ctx);
-    // A keeper that doesn't answer the first time is asked again, and an instance works
-    // without the size of its context.
-    if (i === 2 || call === "agent: keelson-context") {
+    // A keeper that doesn't answer the first time is asked again, and so is the relay; an
+    // instance works without the size of its context.
+    if (i === 2 || call === "agent: keelson-relay" || call === "agent: keelson-context") {
       await done;
       continue;
     }
@@ -897,7 +990,12 @@ test("conversations that can't be deleted stop a discard, so it can be tried aga
 
 test("up marks the first start done beside what the image already set, and stops at a file it can't read", async () => {
   const settings = (stdout: string) => world({ answer: (call) => (call === "agent: keelson-settings" ? { stdout } : undefined) });
-  for (const [had, wrote] of [["", { hasCompletedOnboarding: true }], ['{"a":1,"hasCompletedOnboarding":false}\n', { a: 1, hasCompletedOnboarding: true }]] as const) {
+  const trusted = { "/workspace": { hasTrustDialogAccepted: true } };
+  for (const [had, wrote] of [
+    ["", { hasCompletedOnboarding: true, projects: trusted }],
+    ['{"a":1,"hasCompletedOnboarding":false,"projects":{"/other":{"b":2},"/workspace":{"c":3,"hasTrustDialogAccepted":false}}}\n', { a: 1, hasCompletedOnboarding: true, projects: { "/other": { b: 2 }, "/workspace": { c: 3, hasTrustDialogAccepted: true } } }],
+    ['{"projects":[1]}', { hasCompletedOnboarding: true, projects: trusted }],
+  ] as const) {
     const w = settings(had);
     await up(RULES, {}, w.ctx);
     assert.deepEqual(w.inputs.map((text) => JSON.parse(text)), [wrote]);

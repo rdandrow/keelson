@@ -46,6 +46,13 @@ export interface Spec {
   cpu: number;
   // A size as the manifest writes it: "4g", "512m".
   memory: string;
+  // The agent's container's first process, which never ends, and the variables every
+  // command in it starts with. No secret is among them: anyone who can list containers
+  // can read both.
+  command: readonly string[];
+  env: Record<string, string>;
+  // What the keeper's broker serves, as the variables src/broker.ts reads.
+  keeperEnv: Record<string, string>;
   // The keeper's one directory of this machine, from the state store. Nothing of the
   // machine's is ever put into the agent's container.
   mount: { source: string; target: string; user?: string };

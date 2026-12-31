@@ -43,13 +43,42 @@ export const inPart = (id: string, part: string, script: string) => {
   return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
 };
 
-// Starts the stand-in for the model in an instance, and points Claude Code at it by its
-// user settings: an attached session takes no address from its own environment.
+// The owner's credentials in these tests. Neither works anywhere.
+export const MODEL_KEY = "sk-ant-keelson-test-owners-model-key";
+export const GITHUB_TOKEN = "ghu_keelsonTestOwnersGitHubToken";
+export const CREDENTIALS = { github: { value: GITHUB_TOKEN }, model: { value: MODEL_KEY } };
+// Where the stand-ins for the model and for GitHub are: in the keeper's own container,
+// where its broker reaches them and the agent's container doesn't.
+export const MODEL_STUB = "http://127.0.0.1:9100";
+export const GITHUB_STUB = "http://127.0.0.1:9200";
+
+// Starts the stand-in for the model beside an instance's broker. It takes the owner's key
+// and nothing else, so a session that gets an answer sent its request through the broker.
+// A keeper that restarted has lost it.
 export function withModel(id: string): void {
   const stub = readFileSync(new URL("./model-stub.test-helper.ts", import.meta.url), "utf8");
-  const env = { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9100", ANTHROPIC_AUTH_TOKEN: "placeholder" } };
-  assert.equal(sh("docker", ["exec", "-i", `keelson-${id}-agent`, "sh", "-c", "cat > /tmp/stub.ts"], undefined, stub).status, 0);
-  sh("docker", ["exec", "-d", `keelson-${id}-agent`, "node", "/tmp/stub.ts", "9100"]);
-  const r = inPart(id, "agent", `echo '${JSON.stringify(env)}' > ~/.claude/settings.json; for i in $(seq 50); do node -e 'fetch("http://127.0.0.1:9100").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
+  const keeper = `keelson-${id}-keeper`;
+  assert.equal(sh("docker", ["exec", "-i", keeper, "sh", "-c", "cat > /tmp/stub.ts"], undefined, stub).status, 0);
+  sh("docker", ["exec", "-d", keeper, "node", "/tmp/stub.ts", "9100", MODEL_KEY]);
+  const r = inPart(id, "keeper", `for i in $(seq 50); do node -e 'fetch("${MODEL_STUB}/seen").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
   assert.equal(r.code, 0, r.err);
 }
+
+// Starts a stand-in for GitHub beside an instance's broker: it answers every request
+// with its own words, and GET /seen lists what it was sent, each with its credential.
+export function withGitHub(id: string): void {
+  const stub = `const seen = [];
+require("node:http").createServer((req, res) => {
+  if (req.url === "/seen") return res.end(JSON.stringify(seen));
+  seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization ?? null });
+  req.resume().on("end", () => res.end("the stand-in for GitHub"));
+}).listen(9200, "127.0.0.1");`;
+  const keeper = `keelson-${id}-keeper`;
+  assert.equal(sh("docker", ["exec", "-i", keeper, "sh", "-c", "cat > /tmp/github.cjs"], undefined, stub).status, 0);
+  sh("docker", ["exec", "-d", keeper, "node", "/tmp/github.cjs"]);
+  const r = inPart(id, "keeper", `for i in $(seq 50); do node -e 'fetch("${GITHUB_STUB}/seen").then(()=>0,()=>process.exit(1))' && exit 0; sleep 0.1; done; exit 1`);
+  assert.equal(r.code, 0, r.err);
+}
+
+// What a stand-in in the keeper's container answers to a GET.
+export const fromKeeper = (id: string, url: string) => inPart(id, "keeper", `node -e 'fetch("${url}").then(r=>r.text()).then(t=>console.log(t))'`).out;

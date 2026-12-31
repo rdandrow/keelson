@@ -324,6 +324,16 @@ question that blocks Phase 1.
   revoke it at `down`, and the model provider issues none per instance; `docs/credentials.md`, **Residual risks**.)
   A test reads everything the agent can read inside the instance and finds no
   secret.
+  It lands in two parts (decided 2026-12-30). **Part 1 (#19, done):** the broker in the
+  keeper, limited to the project's repository; the instance's placeholders, and the relay
+  for `gh`; the model key (D34); the manifest's `agent.model.endpoint` narrowed to an
+  address; `up` answers Claude Code's question about trusting the checkout (D35); and the
+  tests of all of that, with stand-ins for the model and GitHub. **Part 2:** the GitHub
+  sign-in and everything that needs its token: the device flow and the checks of a
+  token's reach, the owner's credential store and the lock around a renewal, the app's
+  client ID, `project.repo` narrowed, the token for a private repository's build and
+  fetch, stored sign-ins that say where their instance is, and who may remove a group
+  with no owner. It needs a GitHub App to try against, which the owner registers.
   From 0.7 and 0.6 (`docs/credentials.md`):
   - The broker runs in the keeper. Each `up` signs the owner in to GitHub by device
     code, limited to the project's repository: one sign-in can't serve two instances,
@@ -376,8 +386,8 @@ question that blocks Phase 1.
     route out. An attached session said "Not logged in" with `ANTHROPIC_BASE_URL` and a
     key or token in its process's environment, and worked with the same two in the `env` of
     a settings file: put them in managed settings, and test `attach` as well as `run`.
-    Decide too whether `up` answers Claude Code's "do you trust this folder?", which every
-    new instance's first `attach` asks.
+    `up` also answers Claude Code's "do you trust this folder?", which every new
+    instance's first `attach` asked (D35).
 - [x] **1.6 Event log writer.** Tool calls, usage and lifecycle events are appended
   to the state store by a process the agent can't write to, so the agent can't edit
   or delete its own log. The redaction rules from 0.4 run before each line is
@@ -547,8 +557,9 @@ owner opens the preview URL.
   records whether such a tool passes through the gate hook at all (unverified in 0.8).
   This step builds the agent's command for reading a PR, since `gh`'s own uses
   GraphQL; 3.8 builds the one that opens a PR.
-  **Local skill to add in this step: `broker-action`.** How a named action is added:
-  its route in the broker, its name in the policy schema, its row in
+  **Local skill to extend in this step: `broker-action`** (`.claude/skills/broker-action/`,
+  begun in 1.5 with the rules for a route). Add how a named action is added:
+  its name in the policy schema, its row in
   `docs/credentials.md`, the event log's `action` value, and a test that the request
   is refused without it.
   From 0.7: the GitHub endpoint is a table of named REST routes limited to the
@@ -885,6 +896,8 @@ step, check that real use still calls for it.
 | D31 | Who registers the GitHub App that owners sign in through? | Each team its own: it controls the permissions and depends on nobody else. The alternative, one that Keelson publishes, is easier to adopt and gives every adopter the same permissions and one maintainer to rely on; it could be added later as a default. Cost: a set-up step before a team's first `up`, which the quickstart (1.10) covers | **As recommended** (2026-12-28) |
 | D32 | May a `keelson run` write Claude Code's own memory in its instance? | Yes, until 4.2. A run can edit the checkout already, its `CLAUDE.md` included, so blocking this alone closes little, and the memory goes with the instance. Cost: what one run read can steer a later session in the same instance, with nobody having reviewed it | **As recommended** (2026-12-28) |
 | D33 | What of `/workspace` does `down` save? | All that Git tracks or would add, stashes, and commits nothing leads to any more. Files Git ignores are left out and named before anything is removed: they can hold secrets or be very large, and setup usually makes them again. The alternative, saving small ignored files too, puts their secrets on the owner's disk. Cost: a `.env` edited by hand is lost unless it is copied out first | **As recommended** (2026-12-28) |
+| D34 | Where does an owner say how Keelson gets their model key? | In the environment of the command: `KEELSON_MODEL_KEY_COMMAND` names a command that prints it (a password manager's), and without one `ANTHROPIC_API_KEY` is read. Keelson stores neither. The alternative, a file of the owner's settings, is one more format to specify and keep reading; it can be added when there is a second setting to put in it. Cost: a key already in a shell's `ANTHROPIC_API_KEY` is used without being named for Keelson, where D18 recommends one made for it | **As recommended** (2026-12-30) |
+| D35 | Does `up` answer Claude Code's "do you trust this folder?" | Yes. The owner chose the repository by making an instance of it, the checkout is the base branch's code, and each tool call is still asked about. Cost: the repository's own hooks and MCP servers are no longer held back by that question at the first terminal session; the managed settings and the gate (Phase 3) are what limit them | **As recommended** (2026-12-30) |
 
 ## 7. Progress log
 
@@ -906,6 +919,7 @@ step, check that real use still calls for it.
 | 1.6 | #16 | 2026-12-28 | The keeper writes the event log: tool calls and usage from Claude Code's telemetry, lifecycle and run ends from the CLI, redacted, on a directory only that keeper has. D31 and D32 settled. Tested in instances: a planted secret, a refused call, a terminal session that was ended, and a keeper's crash |
 | 1.8 | #17 | 2026-12-28 | `down` saves the work and conversations of an instance, running or dead, and `up --resume` puts them into a new one on the same commit. `list --saved`, D33. Git runs on a copy, in a container with no network, through a repository of Keelson's own. Tested with an instance killed mid-edit and with programs planted in its Git config and hooks. Found on the way: `up` leaves the image's old commit in the checkout when the base has moved, which looked like lost work |
 | 1.9 | #17 | 2026-12-28 | A test that goes from `build` to `down` and back with the command itself, on every PR |
+| 1.5, part 1 | #19 | 2026-12-30 | The broker: a model request and a Git fetch or an API read of the project's repository go on with the owner's credential, and everything else is refused. The instance holds a placeholder, and a relay as its first process carries `gh`'s socket to the keeper. The model key is read from a command or a variable (D34), and `up` marks the checkout trusted (D35). Tested in instances with stand-ins for the model and GitHub, and by hand with Git and `gh` against GitHub. Found on the way: a key in a shell's own `ANTHROPIC_API_KEY` is sent beside the placeholder, which the broker drops; `gh` no longer takes `origin` for GitHub once Git rewrites its address, so it is told the repository. The sign-in is part 2 |
 
 ## 8. Revision notes
 

@@ -185,6 +185,24 @@ repository, whatever the request says.
 | Anything else, merging included | | Refuse |
 
 Step 3.1 writes these names into the policy file's schema, and 3.3 builds the table.
+
+A `GET` or `HEAD` that has a body is refused, and none is sent on with one: sent on, the
+body would be read by GitHub as a second request, which the broker never saw.
+
+**What step 1.5 built of it** (`src/broker.ts`). Until 3.3 the broker knows three kinds
+of GitHub request, all for the project's repository and no other, whatever the request
+names: a Git fetch (`info/refs` and `git-upload-pack`), and a `GET` or `HEAD` on
+`/repos/<owner>/<repo>` and below. That is wider than the rows above (it reads any part
+of the repository the token can), and narrower in that nothing is written: a push, a
+`POST` and `/graphql` are refused. A refusal isn't logged yet, and there is no policy to
+ask. With no GitHub token (the stand-in sign-in gives none) a request for the project's
+repository goes on with no credential, which serves a public one.
+
+**Tested against GitHub (1.5):** the `Link` header of a list names its other pages as
+`https://api.github.com/repositories/<number>/...`, which the broker refuses, since a
+number doesn't say whose repository it is. So the broker rewrites those addresses in the
+answer to the project's own `/repos/<owner>/<repo>/...`, and `gh api --paginate` and a long
+`gh run list` follow them.
 Responses are untrusted content like any other the agent reads: an issue's text can
 carry instructions (`docs/threat-model.md`).
 
@@ -213,6 +231,16 @@ Three things the trial showed that the design has to respect:
   container, where a relay passes it on to the keeper's address. The supervisor
   runs the relay once 3.6 adds it (`docs/architecture.md`, **Network**).
 
+**Tested in an instance (1.5).** The socket is `/run/keelson/gh.sock`, and the relay
+(`docker/relay.c`) is the agent's container's first process. A request sent to the
+socket with `Host: api.github.com` reached the keeper's broker and, for the project's
+repository, went on with the owner's token as `Authorization: Bearer`; one for another
+repository, a `POST` and `/graphql` were refused there. The instance's `gh` is pointed
+at the socket by a settings directory in the image (`GH_CONFIG_DIR`), holds the
+placeholder as `GH_TOKEN`, and is told the repository in `GH_REPO`: Git shows `origin`
+with the broker's address in place of GitHub's, which `gh` doesn't take for a GitHub
+repository.
+
 **Tested: a custom host is not a route.** With `GH_HOST` set to the broker's address,
 `gh` asked for `https://<host>/api/v3/...` and failed against a plain HTTP listener.
 **Docs:** `gh`'s source builds `https://` for every host except the literal
@@ -228,6 +256,13 @@ that starts with this value will be rewritten to start, instead, with <base>"
 socket in its documentation, so Git uses the keeper's TCP address and `gh` uses a
 socket. Not tried: a push, which goes to the quarantine repo and not to this endpoint
 (3.8).
+
+**Tested in an instance (1.5).** The rewrite is set in the agent's container's
+environment (`GIT_CONFIG_COUNT` and the two variables it counts), so it holds for every
+user and needs no file. `git ls-remote` of the project's repository went to
+`http://keeper:8080/github/<owner>/<repo>/info/refs` as plain HTTP, and the broker sent
+it on with the owner's token as the password of `x-access-token`. Another repository,
+and a push, got a 403 from the broker.
 
 **Docs: the GitHub MCP server is not offered in V1.** It takes a personal token in
 its environment and "HTTPS is required and enforced: non-HTTPS hosts are refused ...
@@ -263,20 +298,39 @@ fails.
 
 **Keelson never stores the key.** The owner names a command that prints it, or an
 environment variable that holds it, and the CLI reads it at `up` and whenever it
-unlocks a keeper. Step 1.5 defines the setting. It belongs to the owner's own
-configuration, not the manifest.
+unlocks a keeper, and at no other time: a command that fails (a locked password manager)
+stops neither `down` nor `list`, which shows an instance it can't unlock as locked. The key
+isn't part of the sign-in that is kept for the instance. It belongs to the owner's own configuration, not the manifest, and
+is read from the environment of the command (plan D34, `src/model-key.ts`):
+
+- `KEELSON_MODEL_KEY_COMMAND`: a command, run by `sh`, that prints the key. A password
+  manager's command line, or the operating system's keychain tool. It comes first, and
+  when it fails nothing else is tried.
+- `ANTHROPIC_API_KEY`: the key itself, read when no command is named.
+
+Where the key is sent is the manifest's `agent.model.endpoint`: the provider's own API,
+or a gateway's address. The address is the project's choice and the key is the owner's,
+so `up` names an address that isn't the provider's own before the keeper is handed the
+key, and the manifest takes one only over `https://`, to the host that is written in it. Asking the owner to agree to it,
+or keeping the addresses an owner accepts in their own settings, is open (part 2).
 
 ### How Claude Code reaches the broker
 
 **Tested.** With `ANTHROPIC_BASE_URL` set to a plain HTTP address with a path prefix,
 and `ANTHROPIC_API_KEY` set to a placeholder, Claude Code 2.1.332 sent
 `POST <base>/v1/messages?beta=true` with the placeholder in `x-api-key`. The broker
-replaces that header. Plain HTTP was accepted for a loopback address. **Unverified:**
-that it is accepted for the keeper's name on the instance's network; 1.5 tests it
-first, and the fallback is a relay on the instance's loopback address. **Tested in an
+replaces that header. Plain HTTP was accepted for a loopback address. **Tested in an
 instance (1.4):** an attached session ignored both variables in its environment and took
-them from a settings file's `env` (`docs/runtime-claude-code.md`, section 6), so 1.5 sets
-them there.
+them from a settings file's `env` (`docs/runtime-claude-code.md`, section 6).
+
+**Tested in an instance (1.5).** The image's managed settings set `ANTHROPIC_BASE_URL` to
+`http://keeper:8080/model` and `ANTHROPIC_AUTH_TOKEN` to the placeholder. Claude Code
+accepted plain HTTP to the keeper's name, in a headless run and in a terminal session,
+so no relay on the loopback address is needed. A token and not an API key, because a
+terminal session asks before it uses a key it finds. The request arrived as
+`POST /model/v1/messages?beta=true` with the placeholder in `Authorization: Bearer`; the
+broker takes that header and `x-api-key` off and puts the owner's key in `x-api-key`. A
+shell that sets another `ANTHROPIC_BASE_URL` changes nothing: the managed settings win.
 
 **Tested, and the reason the instance must hold no sign-in.** With no API key set,
 the same command sent the machine's Claude subscription sign-in, as
@@ -293,7 +347,8 @@ and tests how long Claude Code takes to stop.
 **Docs** ([gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)):
 the paths are "`/v1/messages`, `/v1/messages/count_tokens` (optional)", with the
 `anthropic-beta` and `anthropic-version` headers passed on. A gateway may reject the
-`HEAD /api/hello` probe. The broker forwards those two paths and nothing else (3.3).
+`HEAD /api/hello` probe. The broker forwards those two paths and nothing else (built in
+1.5; 3.3 adds the answer to a refusal that stops Claude Code quickly, and logs it).
 
 ### Usage
 
@@ -406,13 +461,16 @@ Accepted for V1, and listed in `docs/threat-model.md`.
 | `repository_id` is honored on the device flow as documented, and a request for another repository is refused by GitHub | 1.5 |
 | How the CLI tells that a new token is limited to one repository, since GitHub ignores `repository_id` without an error when it can't apply it | 1.5 |
 | A user access token pushes over HTTPS, and is refused for a workflow file without the Workflows permission | 3.8 |
-| `gh` with no token set at all | 1.5 |
-| Plain HTTP to the keeper's name is accepted by Claude Code, and by Git | 1.5 |
-| `gh` reaches the keeper through a socket relay in the agent's container | 1.5 |
+| `gh` with no token set at all | Not needed: the instance sets the placeholder |
 | The agent's user can't replace the relay's socket | 3.6 |
 | Which answer to a refused model request stops Claude Code quickly | 3.3 |
 | The upstream GitHub MCP server through a loopback relay | Not needed in V1 |
 | A GitHub App token against GitHub's registry (the docs name only the classic token) | Not needed in V1 |
+
+Shown since, by step 1.5's first part: plain HTTP to the keeper's name is accepted by
+Claude Code and by Git, and a request reaches the keeper through the socket relay in the
+agent's container (above). The rows marked 1.5 are its second part's, which builds the
+sign-in.
 
 None blocks Phase 1. If a renewed token loses its limit, the CLI's check refuses
 it, and the owner signs in again after every keeper restart and every eight hours;
@@ -422,6 +480,11 @@ time until the design changes, and 1.5 stops and asks.
 
 ## Decided since
 
+- **The model key is read from the command's environment** (2026-12-30, plan D34):
+  `KEELSON_MODEL_KEY_COMMAND`, or `ANTHROPIC_API_KEY`.
+- **Step 1.5 lands in two parts** (2026-12-30). The first built the broker, the
+  instance's side of it and the model key, tested with stand-ins for the model and for
+  GitHub. The second builds the GitHub sign-in, and tests it against a GitHub App.
 - **Each team registers its own GitHub App** (2026-12-28, plan D31), so its permissions
   are under the team's control and it depends on nobody else. Step 1.5 says where the
   app's client ID is given, and 1.10's quickstart covers registering one.

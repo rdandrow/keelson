@@ -30,6 +30,8 @@ export function labelArgs(labels: Labels): string[] {
 
 const KEEPER_MEMORY = "512m";
 
+const envArgs = (env: Record<string, string>) => Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
+
 const container = (id: string, part: AnyPart) => `keelson-${id}-${part}`;
 
 // The agent and the keeper share "agent", the agent and the test environment's
@@ -103,7 +105,7 @@ export function dockerBackend(tools: Tools): Backend {
       // restart of Docker (docs/architecture.md, "After a crash, a restart or a sleep").
       "--restart", "on-failure", "--network", network(id, "outside"),
       // Who its log is about: it can't read its own labels.
-      "--env", `KEELSON_INSTANCE=${id}`, "--env", `KEELSON_OWNER=${spec.labels.owner}`,
+      "--env", `KEELSON_INSTANCE=${id}`, "--env", `KEELSON_OWNER=${spec.labels.owner}`, ...envArgs(spec.keeperEnv),
       // What the agent sends it is held in its memory. One that uses this up is ended, and
       // restarted locked.
       "--memory", KEEPER_MEMORY, "--memory-swap", KEEPER_MEMORY,
@@ -113,13 +115,14 @@ export function dockerBackend(tools: Tools): Backend {
       spec.keeper,
     ]);
     await docker("connect the keeper", ["network", "connect", "--alias", KEEPER_HOST, network(id, "agent"), container(id, "keeper")]);
-    // It waits, and commands are run in it. The base image's own entrypoint isn't run.
+    // Commands are run in it. Its first process is Keelson's, and the base image's own
+    // entrypoint isn't run.
     await docker("make the agent's container", [
       "container", "create", "--pull", "never", "--init", "--name", container(id, "agent"), ...labels, "--label", `${PART_LABEL}=agent`,
       "--restart", "no", "--network", network(id, "agent"),
       // With no swap allowance of its own, a container gets as much again as swap.
       "--cpus", String(spec.cpu), "--memory", spec.memory, "--memory-swap", spec.memory,
-      "--entrypoint", "sleep", spec.image, "infinity",
+      ...envArgs(spec.env), "--entrypoint", spec.command[0] as string, spec.image, ...spec.command.slice(1),
     ]);
     await docker("connect the agent's container", ["network", "connect", network(id, "services"), container(id, "agent")]);
   };

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Stands in for the model's API inside an instance, so tests and trials can run whole
-// sessions with no credential, no cost and no network (plan steps 1.4 and 1.9). It is
-// copied into the agent's container and imports nothing of Keelson's. The last thing
-// said to it decides what it answers:
+// Stands in for the model's API, so tests and trials can run whole sessions with no real
+// credential, no cost and no network (plan steps 1.4, 1.5 and 1.9). It is copied into an
+// instance's keeper, where the broker sends on what the manifest's agent.model.endpoint
+// names, and imports nothing of Keelson's. The last thing said to it decides what it
+// answers:
 //   CALL <Tool> <JSON input>   asks for that tool call, then reports its result
 //   LOOP                       asks to read a file, forever
 //   SLOW                       never answers
 //   anything else              "HEARD" and every word that followed REMEMBER so far
-// It listens on loopback at the port it is given.
+// It listens on loopback at the port it is given. With a key given after the port, a
+// request that carries another, or anything else that could be a credential, gets a 401.
+// GET /seen answers with the headers of the last request it took.
 import { createServer } from "node:http";
 
 interface Block {
@@ -36,11 +39,19 @@ function reply(messages: Message[]): object | undefined {
   return { type: "text", text: `HEARD ${[...all.matchAll(/REMEMBER (\w+)/g)].map((m) => m[1]).join(" ")}` };
 }
 
+const key = process.argv[3];
+let seen: object = {};
+
 createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += String(chunk);
+  if (req.method === "GET" && req.url === "/seen") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(seen));
+  if (key !== undefined && (req.headers["x-api-key"] !== key || req.headers.authorization !== undefined || req.headers.cookie !== undefined)) {
+    return void res.writeHead(401, { "content-type": "application/json" }).end('{"type":"error","error":{"type":"authentication_error","message":"not the key"}}');
+  }
   if (req.method !== "POST" || !/^\/v1\/messages(\?|$)/.test(req.url ?? "")) return void res.writeHead(404).end("{}");
   const { model, messages } = JSON.parse(body) as { model: string; messages: Message[] };
+  seen = req.headers;
   const block = reply(messages) as { type: string; text?: string; input?: unknown } | undefined;
   if (block === undefined) return;
   res.writeHead(200, { "content-type": "text/event-stream" });

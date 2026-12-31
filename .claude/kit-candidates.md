@@ -245,3 +245,28 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   built from its own special characters, and read only those where the new one lets more
   through. Evidence: PR #18, where this found two leaks that chosen examples missed; and of
   the mutations no test caught, it told those that leak from those that change nothing.
+- KC-67 [open] 2026-12-30 (kit-dev:work-step, step 4): A test that searches a machine or a
+  container for a secret gives the search its words on standard input, never as arguments:
+  the search's own command line is one of the things searched, and it finds itself. And
+  search for each form the secret travels in (its Base64 in a Basic header is another
+  string). Evidence: the broker's test here, whose sweep reads every process's arguments.
+- KC-68 [open] 2026-12-30 (kit-dev:work-step, step 4): Put a stand-in for an outside service
+  where only the component under test can reach it (its own loopback address), and have
+  the stand-in refuse a request that carries anything but the expected credential. Tests
+  that reach the stand-in directly keep passing when the component in between does
+  nothing. Evidence: this repo's model stand-in ran inside the instance, and every
+  session test passed with no broker at all until it moved beside the broker.
+- KC-69 [open] 2026-12-30 (kit-dev:work-step, rules): An edit made by a script (a Python or
+  sed replace) asserts that its target was found, once, before it writes. A replace that
+  matches nothing reports nothing, and the next test run reads the old file. Evidence: a
+  replace here silently missed, and the run after it was taken for the new code's.
+- KC-70 [open] 2026-12-30 (kit-dev:work-step, checking-tools.md): What a settings file sets
+  for a tool doesn't say what else the tool reads. Check what it sends with a listener in
+  the service's place, under a hostile environment (the same variables set otherwise in
+  the shell). Evidence: Claude Code, given a token by managed settings, also sent an API
+  key from the shell's environment in a second header.
+- KC-71 [open] 2026-12-30 (new: kit-dev:proxy-route): A procedure for adding a request to a
+  proxy that attaches a credential: exact routes and refusal by default, the upstream
+  address from configuration, the path read once and odd spellings refused, every
+  credential header from the client dropped, a list of near-miss requests in the test.
+  It lives here as .claude/skills/broker-action/. Evidence: plan step 1.5, part 1.

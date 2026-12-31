@@ -21,8 +21,13 @@ npm --prefix <keelson> run -s keelson -- build "$PWD/keelson.yaml" --source "$PW
 node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
 ```
 
-- `scripts/dev-keelson.ts` is the command with a stand-in for the owner's sign-in. The
-  released command refuses `up` until plan step 1.5.
+- `scripts/dev-keelson.ts` is the command with a stand-in for the owner's GitHub sign-in.
+  The released command refuses `up` until the second part of plan step 1.5.
+- **It hands the instance your real model key, if your shell has one**
+  (`KEELSON_MODEL_KEY_COMMAND` or `ANTHROPIC_API_KEY`), and a session then talks to the
+  model and is billed. A trial that isn't about the real model runs with both unset
+  (`env -u ANTHROPIC_API_KEY -u KEELSON_MODEL_KEY_COMMAND node ...`) and the stand-in
+  below. One that is needs the owner's go-ahead first, with what it will cost.
 - Build again after changing anything under `docker/`, `src/image.ts` or
   `src/keeper.ts`: the keeper runs the copy of `src/` in its image, and the lock file
   names that image. An `up` with an old one tries the old code.
@@ -41,17 +46,30 @@ node <keelson>/scripts/dev-keelson.ts up keelson.yaml --source .
 - **`attach` needs a terminal**, which a test and a tool call don't have. Run it under
   Python's `pty.fork()` (and don't call the script `pty.py`), or ask the owner to type
   `! node scripts/dev-keelson.ts attach <id>`.
-- **A session needs a model, and `src/model-stub.test-helper.ts` stands in for one.** Copy
-  it into the agent's container, start it with `docker exec -d <agent> node /tmp/stub.ts
-  9100`, and write `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` into the `env` of the
-  container's `~/.claude/settings.json` (an attached session ignores the process's
-  environment). `withModel` in `src/lifecycle.docker.test.ts` does all three. Then
+- **A session needs a model, and `src/model-stub.test-helper.ts` stands in for one.** A
+  session's requests go to the keeper's broker, by the image's managed settings, and the
+  broker sends them on to the manifest's `agent.model.endpoint`. So the stand-in runs in
+  the keeper's container, where only the broker reaches it: set `agent.model.endpoint` to
+  `http://127.0.0.1:9100` in the trial's manifest before the build, copy the stand-in into
+  the keeper, and start it with `docker exec -d <keeper> node /tmp/stub.ts 9100 <key>`.
+  With a key named it answers only a request that carries that key and nothing else, so
+  hand the instance the same one (`ANTHROPIC_API_KEY=<key>` on the `up`). `withModel` in
+  `src/docker.test-helper.ts` does this, and `withGitHub` beside it starts a stand-in for
+  GitHub that lists what reached it. A keeper that restarted has lost both. Then
   `keelson run <id> 'CALL Write {"file_path":"/workspace/x","content":"y"}'` tries one tool
   call, `LOOP` never stops, `SLOW` never answers, and `REMEMBER <word>` shows whether a
   later session has the earlier one's history.
 - **Tell a refusal from another error.** A tool call can fail for a reason that has nothing
   to do with permission ("File has not been read yet"). Read `permission_denials`, which
   `run` prints as "refused".
+- **What the broker passes on and refuses** is tried from the agent's container, as its
+  tools would: `git ls-remote origin` and of another repository, a request on
+  `/run/keelson/gh.sock` with `Host: api.github.com` (`gh api` where the image has `gh`),
+  and `curl` or `node -e 'fetch(...)'` on `http://keeper:8080/...`. A stand-in shows what
+  arrived and with which credential; that GitHub itself accepts it needs GitHub, so try
+  a public repository as well. Then look for the credentials where the agent could read
+  them, with the words given on the search's input and not as its arguments, which the
+  search would find.
 - **Read the instance's log**, in `$XDG_STATE_HOME/keelson/1/<project>/events/<id>/log.jsonl`:
   it has a line for each thing the trial did, and none holds a secret the trial planted.
   Claude Code's reports arrive up to a second late, or when its session ends. To see an

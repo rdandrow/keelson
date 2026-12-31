@@ -27,8 +27,13 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 - **A project fact needs a manifest field** (`CLAUDE.md`, rule 1), added through
   `contract-change` before the image reads it.
 - **No secret in an image**, in a layer, an argument, a label or a build's metadata
-  (rule 4). A credential a build needs is a build secret, and step 1.5 adds the
-  first.
+  (rule 4). A credential a build needs is a build secret, and the second part of step
+  1.5 adds the first. Where a tool insists on a credential the image holds
+  `PLACEHOLDER` (`src/broker.ts`), which the broker never sends on.
+- **A program Keelson adds to every image is static, and built for the image's
+  platform on that platform** (the `relay` stage: no `--platform=$BUILDPLATFORM`). A
+  project's base image may have any C library or none of the usual tools. The image
+  test reads its header beside the toolbox's and looks for a loader's name in it.
 - **Nothing reaches an image from a developer's directory except a commit.**
   `--source` first copied the directory as it was, and a review found what came with
   it: ignored files holding secrets, the project's own `.dockerignore` deciding what
@@ -51,7 +56,7 @@ went wrong on the way. Use it with `kit-dev:work-step`.
 ## 2. Guardrail files
 
 For anything the agent must not change (managed settings, the plugin seed, the
-runtime's binary, the setup script):
+runtime's binary, the setup script, the relay and `gh`'s settings):
 
 - Owned by root (`--chown=0:0`), with the mode stated (`--chmod`).
 - **Make the directory first, with its mode stated.** A `COPY --chmod=0644` that
@@ -67,7 +72,13 @@ runtime's binary, the setup script):
   image (`docker/refresh.Dockerfile`), so add its path to the list in
   `docker/restore.sh` too, unless it is under one already there.
 - Put a Claude Code variable in the managed settings' `env`, not in the image's
-  `ENV`: a shell can unset the second.
+  `ENV`: a shell can unset the second. A variable for another tool (Git, `gh`) that
+  only routes it to the broker is given to the container at `up` (`instanceEnv` in
+  `src/broker.ts`): losing it loses the route, and no credential.
+- **A variable set in managed settings doesn't stop the same tool reading others.**
+  Claude Code sent an `ANTHROPIC_API_KEY` from the shell beside the token the settings
+  set. Test what a request carries with a listener where the service will be, not what
+  the settings say.
 
 ## 3. Test it in the image, as the agent would meet it
 

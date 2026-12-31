@@ -216,7 +216,15 @@ working with non-essential traffic off, in attached sessions too (**tested**, se
 `Authorization: Bearer`, and an `apiKeyHelper` command's output as both, re-run every
 five minutes by default and after a 401 or 403. In an interactive session Claude Code
 asks once before using an API key; in `-p` it never asks. Step 0.7 used these:
-the instance holds a placeholder key (`docs/credentials.md`).
+the instance holds a placeholder (`docs/credentials.md`).
+
+**Tested in the image (1.5):** with `ANTHROPIC_AUTH_TOKEN` set to a placeholder in the
+managed settings, a headless run that also had an `ANTHROPIC_API_KEY` in its shell's
+environment sent both, the token as `Authorization: Bearer` and the key as `X-Api-Key`.
+So what a request carries is everything the process can find, and the broker takes both
+headers off. A shell's own `ANTHROPIC_BASE_URL` didn't move the request: the managed
+settings' address won. Plain HTTP to a name that isn't a loopback address (the keeper's)
+was accepted.
 
 **Unverified:** which of those hosts Claude Code still needs when `ANTHROPIC_BASE_URL`
 points at the broker and non-essential traffic is off. Step 3.4 finds out, since it
@@ -368,11 +376,15 @@ paths) without sizes. It is a cheap way to compare two instances (step 7.4).
   api.anthropic.com", with `ANTHROPIC_BASE_URL` pointing at a server that answered. With
   `"hasCompletedOnboarding": true` in `~/.claude.json` it started. No page documents that
   field. It then asks once for each folder whether to trust it; a headless run doesn't.
+  **Tested (1.5):** with `"hasTrustDialogAccepted": true` under `projects` and the folder's
+  path in the same file, a terminal session started without asking. `up` writes both
+  marks (plan D35).
 - **An attached session takes the model's address and key from settings.** **Tested
   (1.4):** with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, or an API key, in the
   process's environment, it said "Not logged in" and sent nothing. With the address and
   the token in the `env` of `~/.claude/settings.json` it worked. A headless run took
-  either. Why is **unverified**; 1.5 puts them in managed settings and tests both.
+  either. Why is **unverified**. **Tested (1.5):** with both in the managed settings'
+  `env`, a headless run and a terminal session each sent their requests to the broker.
 - **Before Phase 3** a headless run has nobody to answer a prompt. **Tested:** with
   `--permission-mode manual --permission-prompts none`, and with
   `--permission-mode dontAsk`, a call that would have asked was refused at once and
@@ -555,7 +567,7 @@ the changes, and the plan's steps now say them.
 | `onFailure: "block"` for an unknown exit code and a hook that throws (tried only without it) | 3.1 |
 | Whether provider-side tools pass through `PreToolUse` | 3.3 |
 | Which hosts Claude Code needs with the broker as its only route | 3.4 |
-| Why an attached session ignores the model's address and key in its environment | 1.5 |
+| Why an attached session ignores the model's address and key in its environment | Not needed: both are in the managed settings (1.5), where each kind of session reads them |
 | `/context` in `-p`, and the field that marks the first start done, keep working across versions | At each change of pin (`src/lifecycle.docker.test.ts` fails if either stops) |
 | Claude Code refuses prompt-free mode as root | 3.6 |
 | The agent's user can't make the managed settings unreadable, and Keelson notices unreadable ones before a session starts | 3.2 |

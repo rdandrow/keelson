@@ -86,7 +86,9 @@ a gap.
 | The model's server-side tools reach a host the egress allowlist refuses | 3.3 refused at the broker, 3.9 evals |
 | A request reaches the host's network or cloud metadata | 3.4 private and metadata addresses refused, 8.5 |
 | The instance reaches a service on the host through the gateway address of either of its networks, which Docker's internal networks leave open | 3.4 tests that nothing on the host answers there, from the agent's container and from a service |
-| Claude Code sends a credential it finds to wherever its base URL points (in a trial it sent a machine's own sign-in) | 1.5 the image holds no sign-in, and a test shows a request carries only a placeholder |
+| Claude Code sends a credential it finds to wherever its base URL points (in a trial it sent a machine's own sign-in) | 1.5 the image holds no sign-in, the base URL is the broker's in settings a shell can't change, and a test shows a request carries only a placeholder. What a process in the instance puts in its own environment is sent too, to the broker, which drops it |
+| A project's manifest names where model requests go (`agent.model.endpoint`), and the owner's model key goes with them | 1.5 the address is `https://` and plain letters only, and its host is the one a machine reads there (no number that stands for another address), so it goes to the host it reads as, and `up` names one that isn't the provider's own before the keeper is handed the key. Residual until 1.5's second part decides it: the owner is told, not asked |
+| A body sent behind a request that only reads is taken by GitHub as a second request, which the broker never routed | 1.5 the broker refuses a `GET` or `HEAD` with a body and sends none on, with a test |
 | A GraphQL request hides a write the broker's route table can't read | 3.3 the broker refuses GraphQL in V1 |
 | A GitHub token reaches more than the project's repository: GitHub ignores the limit at sign-in without an error when the app can't reach the repository, and a renewal may not keep it. Such a token reaches every repository that both the owner and the app can access | 1.5 the CLI checks each new or renewed token's reach and never uses one that isn't limited to the project's repository |
 | Secret exfiltration | 1.5 credentials kept outside the instance, 3.4 egress, 1.6 redaction, 3.8 secret scan on every pushed commit, 4.2 secret scan on memory |
@@ -155,8 +157,8 @@ stands in for them until then:
 - **Credentials are already outside the instance** (1.5), so a mistake costs what the
   instance's own scoped access allows.
 - **The network is closed, not filtered.** The agent's container has no route out
-  except to its keeper, which offers nothing until 1.5 (tested in 1.3), so an instance
-  can't install a package before 3.4's proxy. What stays open until 3.4 is the host: a
+  except to its keeper, whose broker offers the model and reading the project's own
+  repository on GitHub (1.5), so an instance can't install a package before 3.4's proxy. What stays open until 3.4 is the host: a
   service listening there can be reached through a network's gateway address. Phase 1
   and 2 instances are for the sample project and for people watching the session.
   Don't point one at a repo with secrets in it.
