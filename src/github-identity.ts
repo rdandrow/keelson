@@ -5,6 +5,7 @@
 //
 // The model key isn't part of what is kept: it is read again at every command
 // (src/model-key.ts).
+import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -88,10 +89,11 @@ export function gitHubIdentity(options: {
   async function withFile<T>(name: string, act: () => Promise<T>): Promise<T> {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const path = join(directory, `${name}.lock`);
+    const mine = `${process.pid} ${randomBytes(8).toString("hex")}`;
     for (let tries = 0; ; tries++) {
       try {
         closeSync(openSync(path, "wx", 0o600));
-        writeFileSync(path, String(process.pid));
+        writeFileSync(path, mine);
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw new Failure(`can't take the lock on the sign-in of ${name}: ${escapeText(message(e))}`);
@@ -103,14 +105,21 @@ export function gitHubIdentity(options: {
     try {
       return await act();
     } finally {
-      rmSync(path, { force: true });
+      // Not another command's, which took it from this one for being slow.
+      let held: string | undefined;
+      try {
+        held = readFileSync(path, "utf8");
+      } catch {
+        held = undefined;
+      }
+      if (held === mine) rmSync(path, { force: true });
     }
   }
 
   function holderRuns(path: string): boolean {
     let pid: number;
     try {
-      pid = Number(readFileSync(path, "utf8"));
+      pid = Number(readFileSync(path, "utf8").split(" ")[0]);
     } catch {
       return false;
     }
@@ -197,7 +206,9 @@ export function gitHubIdentity(options: {
       // GitHub's refusal ends the old token too. Anything else may have left it alone.
       return e instanceof SignInAgain ? spent(kept.access) : asIs();
     }
-    // The old refresh token is dead from here on, so the new one is kept whatever follows.
+    // The old refresh token is dead from here on, so the new one is kept at once,
+    // whatever follows: an interrupt, or a command that stops waiting for this one.
+    await store.set(instance, JSON.stringify({ ...kept, access: spent(kept.access), refresh: token.refresh } satisfies Kept));
     // What it reaches is asked more than once: the old token is dead, so an answer that
     // didn't come would cost the owner a new sign-in.
     let why: string | undefined;
@@ -208,12 +219,20 @@ export function gitHubIdentity(options: {
       } catch (e) {
         why = message(e);
         if (tries === REACH_TRIES) break;
+        log(`asking GitHub again what the renewed sign-in of ${instance} reaches: ${why}`);
         await pause(REACH_WAIT_MS);
       }
     }
     // A token that reaches too much goes nowhere: not to the keeper, and not into the
     // store. Only its refresh token is kept, since the old one is dead.
     const access = why === undefined ? token.access : spent(kept.access);
+    // A command that stopped waiting may have renewed again: then this one's token is
+    // dead, and what that command kept stands.
+    const since = await store.get(instance).then((text) => (text === undefined ? undefined : readKept(text)));
+    if (since?.refresh.value !== token.refresh.value) {
+      if (since === undefined) return undefined;
+      return expiredAt(since.access, now()) > MARGIN_MS ? since.access : spent(since.access);
+    }
     await store.set(instance, JSON.stringify({ ...kept, access, refresh: token.refresh, ...(why === undefined ? { owed: true } : {}) } satisfies Kept));
     if (why !== undefined) log(`the renewed GitHub sign-in of ${instance} isn't used: ${why}`);
     else renewedHere.add(instance);
@@ -279,11 +298,15 @@ export function gitHubIdentity(options: {
 
     renewed: (instance) => renewedHere.has(instance),
 
-    async handed(instance) {
-      if (!renewedHere.delete(instance)) return;
+    async handed(instance, token) {
+      if (!renewedHere.has(instance)) return;
       await locked(instance, async () => {
         const text = await store.get(instance);
         const kept = text === undefined ? undefined : readKept(text);
+        // Another command renewed it since: the keeper has an older one, and the newer
+        // is still owed.
+        if (kept?.owed === true && kept.access.value !== token) return;
+        renewedHere.delete(instance);
         if (kept?.owed !== true) return;
         const { owed: _, ...rest } = kept;
         await store.set(instance, JSON.stringify(rest satisfies Kept));

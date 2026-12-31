@@ -211,6 +211,12 @@ test("a keychain that doesn't take a sign-in leaves it to a file, and a sign-in 
   await store.delete("sample-1a2b3c4d");
   assert.deepEqual(readdirSync(dir), []);
   assert.match(k.logs.at(-1) ?? "", /^the keychain wasn't asked to delete the sign-in of sample-1a2b3c4d \(security exited with 36\): it was kept in a file, which is deleted$/);
+  // A file that others could reach isn't read, and is deleted all the same.
+  await store.set("sample-1a2b3c4d", SECRET);
+  chmodSync(dir, 0o755);
+  await store.delete("sample-1a2b3c4d");
+  assert.deepEqual(readdirSync(dir), []);
+  chmodSync(dir, 0o700);
   // With nothing in a file, the keychain may hold one it won't delete, and that is said.
   await assert.rejects(store.delete("sample-1a2b3c4d"), failure(/^can't delete the sign-in of sample-1a2b3c4d from the keychain/));
   await store.set("sample-1a2b3c4d", SECRET);

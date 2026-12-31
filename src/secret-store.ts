@@ -188,7 +188,8 @@ function behind(first: SecretStore, second: SecretStore, directory: string, tool
       await second.delete(name);
     },
     async delete(name) {
-      const inFile = (await second.get(name)) !== undefined;
+      // A file that can't be read (others can reach its directory) is still one to delete.
+      const inFile = await second.get(name).then((value) => value !== undefined, () => true);
       await second.delete(name);
       try {
         await first.delete(name);

@@ -196,12 +196,12 @@ test("the sign-in the released command makes on first use is given every argumen
   await identity.stored("a", { proof: true });
   await identity.stored("a", { lasting: 5 });
   await identity.forget("a");
-  await identity.handed("a");
+  await identity.handed("a", "t");
   await identity.sweep(["a"], 7);
   assert.equal(identity.renewed("a"), true);
   assert.deepEqual(calls, [
     ["signIn", { repo: "r", githubOnly: true }, signal], ["keep", "a", signed], ["stored", "a", { proof: true }], ["stored", "a", { lasting: 5 }],
-    ["forget", "a"], ["handed", "a"], ["sweep", ["a"], 7], ["renewed", "a"],
+    ["forget", "a"], ["handed", "a", "t"], ["sweep", ["a"], 7], ["renewed", "a"],
   ]);
   assert.equal(made, 1);
 });

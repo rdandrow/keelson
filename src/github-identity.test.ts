@@ -184,7 +184,11 @@ test("a token that ran out is renewed once, checked again, and kept in place of 
   assert.equal(later.renewed("sample-1a2b3c4d"), false);
   await later.stored("sample-1a2b3c4d");
   assert.equal(later.renewed("sample-1a2b3c4d"), true);
-  await later.handed("sample-1a2b3c4d");
+  // A keeper given an older token than the kept one is still owed the kept one.
+  await later.handed("sample-1a2b3c4d", "ghu_access1");
+  assert.equal(later.renewed("sample-1a2b3c4d"), true);
+  assert.ok((w.held.get("sample-1a2b3c4d") ?? "").includes("owed"));
+  await later.handed("sample-1a2b3c4d", "ghu_access2");
   assert.equal(later.renewed("sample-1a2b3c4d"), false);
   assert.ok(!(w.held.get("sample-1a2b3c4d") ?? "").includes("owed"));
   const after = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, modelKey: async () => w.model, engine: async () => w.engine });
@@ -229,6 +233,36 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
   flaky.w.now += 9 * HOUR;
   assert.equal((await flaky.identity.stored("sample-1a2b3c4d"))?.github?.value, "ghu_access2");
   assert.deepEqual([answers, flaky.w.slept], [4, [2000, 2000]]);
+  assert.deepEqual(flaky.w.logs.slice(-2), Array(2).fill("asking GitHub again what the renewed sign-in of sample-1a2b3c4d reaches: GitHub answered the question of what the sign-in reaches with 502"));
+
+  // The new refresh token is kept before anything else is asked: the old one is dead, and
+  // an interrupt during the question would otherwise cost a new sign-in.
+  const cut = world(t);
+  await cut.identity.keep("sample-1a2b3c4d", await cut.identity.signIn(REQUEST));
+  cut.w.now += 9 * HOUR;
+  const asked = cut.w.github.reach;
+  let keptThen = "";
+  cut.w.github.reach = async (access) => ((keptThen = cut.w.held.get("sample-1a2b3c4d") ?? ""), asked(access));
+  await cut.identity.stored("sample-1a2b3c4d");
+  assert.ok(keptThen.includes("ghr_refresh2") && !keptThen.includes("ghu_access2") && !keptThen.includes("ghr_refresh1"));
+
+  // A command that stopped waiting for this one and renewed again: its sign-in stands,
+  // this one's token is dead, and so is this one's hold on the lock.
+  const raced = world(t);
+  await raced.identity.keep("sample-1a2b3c4d", await raced.identity.signIn(REQUEST));
+  raced.w.now += 9 * HOUR;
+  const lock = join(raced.directory, "sample-1a2b3c4d.lock");
+  const theirs = (raced.w.held.get("sample-1a2b3c4d") ?? "").replace("ghr_refresh1", "ghr_refresh3").replace("ghu_access1", "ghu_access3").replace("2026-01-01T08:00:00.000Z", "2026-01-01T17:00:00.000Z");
+  const plain = raced.w.github.reach;
+  raced.w.github.reach = async (access) => {
+    raced.w.held.set("sample-1a2b3c4d", theirs);
+    writeFileSync(lock, "999999999 theirs");
+    return plain(access);
+  };
+  assert.equal((await raced.identity.stored("sample-1a2b3c4d"))?.github?.value, "ghu_access3");
+  assert.equal(raced.w.held.get("sample-1a2b3c4d"), theirs);
+  assert.equal(raced.identity.renewed("sample-1a2b3c4d"), false);
+  assert.equal(readFileSync(lock, "utf8"), "999999999 theirs");
   // A token whose refresh token ran out too isn't sent anywhere.
   const { w, identity } = world(t);
   await identity.keep("sample-1a2b3c4d", await identity.signIn(REQUEST));
