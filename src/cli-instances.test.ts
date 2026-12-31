@@ -2,7 +2,7 @@
 // lifecycle.test.ts, and against a real Docker in lifecycle.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Backend, Group, PartState } from "./backend.ts";
@@ -77,6 +77,36 @@ test("the way the command is given to read the model key is the one that is used
   const f = { ...io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["model"]), identity: fakeIdentity(), modelKey: async () => (reads++, null) };
   await main(["list"], f);
   assert.equal(reads, 1);
+});
+
+test("the owner's own sign-in never reads the model key: only a keeper about to be unlocked does", async (t) => {
+  const state = mkdtempSync(join(tmpdir(), "keelson-cli-test-"));
+  const directory = join(state, "keelson", "sign-ins");
+  const before = { XDG_STATE_HOME: process.env["XDG_STATE_HOME"], KEELSON_MODEL_KEY_COMMAND: process.env["KEELSON_MODEL_KEY_COMMAND"] };
+  Object.assign(process.env, { XDG_STATE_HOME: state, KEELSON_MODEL_KEY_COMMAND: "print-the-key" });
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(state, { recursive: true, force: true });
+  });
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const good = (value: string) => ({ value, expires_at: "2099-01-01T00:00:00Z" });
+  writeFileSync(join(directory, "sample-1"), JSON.stringify({ version: 1, owner: { login: "someone", id: 1 }, repo: "https://github.com/example/sample", repository_id: 42, client_id: "Iv23liAbCdEfGhIjKlMnOp", access: good("ghu_a"), refresh: good("ghr_a") }), { mode: 0o600 });
+  // The owner's command fails, as a locked password manager's does.
+  const asked = async (command: string, locked: string[], more: Partial<InstanceIo> = {}) => {
+    let reads = 0;
+    const { identity: _, ...f } = io([group("sample-1", "2026-01-02T00:00:00Z")], {}, locked);
+    f.tools.exec = async (_command, args) => (args[1] === "print-the-key" && reads++, { code: 1, stdout: "", stderr: "" });
+    const r = await main([command, "sample-1"].slice(0, command === "list" ? 1 : 2), { ...f, ...more });
+    return [r.code, reads, /there is no model key/.test(r.stderr)];
+  };
+  assert.deepEqual(await asked("attach", []), [5, 0, false]);
+  assert.deepEqual(await asked("attach", ["model"]), [1, 1, true]);
+  assert.deepEqual((await asked("list", ["model"])).slice(0, 2), [0, 1]);
+  // A stand-in for the sign-in doesn't bring the owner's real key with it.
+  assert.deepEqual((await asked("list", ["model"], { identity: fakeIdentity() })).slice(0, 2), [0, 0]);
 });
 
 test("an age is in the largest unit that says something", () => {
@@ -198,7 +228,7 @@ test("the sign-in the released command makes on first use is given every argumen
   // Nothing was renewed by a store nobody has asked yet, and asking this doesn't make it.
   assert.deepEqual([identity.renewed("a"), made], [false, 0]);
   const signal = new AbortController().signal;
-  const signed = await identity.signIn({ repo: "r", githubOnly: true }, signal);
+  const signed = await identity.signIn({ repo: "r" }, signal);
   await identity.keep("a", signed);
   await identity.stored("a", { proof: true });
   await identity.stored("a", { lasting: 5 });
@@ -207,7 +237,7 @@ test("the sign-in the released command makes on first use is given every argumen
   await identity.sweep(["a"], 7);
   assert.equal(identity.renewed("a"), true);
   assert.deepEqual(calls, [
-    ["signIn", { repo: "r", githubOnly: true }, signal], ["keep", "a", signed], ["stored", "a", { proof: true }], ["stored", "a", { lasting: 5 }],
+    ["signIn", { repo: "r" }, signal], ["keep", "a", signed], ["stored", "a", { proof: true }], ["stored", "a", { lasting: 5 }],
     ["forget", "a"], ["handed", "a", "t"], ["sweep", ["a"], 7], ["renewed", "a"],
   ]);
   assert.equal(made, 1);

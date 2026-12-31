@@ -313,8 +313,7 @@ test("a sign-in is asked for with the project's repository and its GitHub App, a
   w.kept.clear();
   await down(labels.instance, { discard: true }, w.ctx);
   const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
-  // Removing needs to know who asks, and no model key.
-  assert.deepEqual(asked, [request, { ...request, githubOnly: true }]);
+  assert.deepEqual(asked, [request, request]);
   // A manifest that names none says so to the sign-in, and a label that isn't an ID's shape isn't passed on.
   asked.length = 0;
   const none = await up(RULES, {}, w.ctx);
@@ -324,7 +323,7 @@ test("a sign-in is asked for with the project's repository and its GitHub App, a
   odd.labels = { ...odd.labels, githubApp: "https://example.com/another-app", githubRepository: "1e3" };
   w.kept.clear();
   await down(none.instance, { discard: true }, w.ctx);
-  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample", githubOnly: true }]);
+  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample" }]);
 });
 
 test("the base branch is read with the owner's sign-in, and without one when the sign-in gave none", async () => {

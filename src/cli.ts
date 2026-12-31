@@ -261,6 +261,8 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
   const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
   const backend = io.backend ?? dockerBackend(tools);
   const now = io.now ?? (() => new Date());
+  // The owner's own key goes with their own sign-in: a stand-in's instances get none by default.
+  const modelKey = io.modelKey ?? (io.identity === undefined ? async () => (await readModelKey(process.env, tools)) ?? null : undefined);
   const ctx: Context = {
     tools,
     backend,
@@ -273,7 +275,7 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     sleep: io.sleep ?? sleep,
     ...(io.signal === undefined ? {} : { signal: io.signal }),
     ...(io.github === undefined ? {} : { github: io.github }),
-    ...(io.modelKey === undefined ? {} : { modelKey: io.modelKey }),
+    ...(modelKey === undefined ? {} : { modelKey }),
   };
   try {
     return await command(rest, ctx, io);
@@ -294,7 +296,6 @@ function signInToGitHub(tools: Tools, backend: Backend, addresses: { web: string
         directory,
         now: () => now().getTime(),
         log: tools.log,
-        modelKey: () => readModelKey(process.env, tools),
         engine: () => backend.engine(),
       }));
   });
@@ -578,7 +579,7 @@ async function buildCommand(args: readonly string[], io: BuildIo & Partial<Insta
         const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
         const identity = io.identity ?? signInToGitHub(tools, dockerBackend(tools), io.github ?? { web: GITHUB, api: GITHUB_API }, io.now ?? (() => new Date()), io.sleep ?? sleep);
         const { github } = read.manifest;
-        const request = { repo: read.manifest.project.repo, githubOnly: true, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
+        const request = { repo: read.manifest.project.repo, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
         // Used for this build's clone, and kept nowhere.
         const token = (await identity.signIn(request, io.signal)).credentials.github?.value;
         if (token === undefined) throw new Failure("the sign-in gave no GitHub token");

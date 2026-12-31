@@ -28,8 +28,6 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
   const w = {
     now: START,
     engine: "engine-a",
-    model: { value: "sk-ant-model-key" } as { value: string } | undefined,
-    modelKey: undefined as (() => Promise<{ value: string } | undefined>) | undefined,
     logs: [] as string[],
     calls: [] as string[],
     held: new Map<string, string>(),
@@ -76,7 +74,6 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
     now: () => w.now,
     sleep: async (ms) => void w.slept.push(ms),
     log: (line) => void w.logs.push(line),
-    modelKey: async () => (w.modelKey === undefined ? w.model : w.modelKey()),
     engine: async () => w.engine,
   });
   Object.assign(w, { github, store, directory });
@@ -88,13 +85,10 @@ test("a sign-in shows the code, limits the token to the project's repository, an
   const signed = await identity.signIn(REQUEST);
   assert.deepEqual(signed, {
     owner: { login: "octocat", id: 583231 },
-    credentials: { github: { value: "ghu_access1", expires_at: "2026-01-01T08:00:00.000Z" }, model: { value: "sk-ant-model-key" } },
+    credentials: { github: { value: "ghu_access1", expires_at: "2026-01-01T08:00:00.000Z" }, model: null },
   });
   assert.deepEqual(w.calls, ["repository example/sample", `code ${CLIENT}`, `token ${CLIENT} 1296269`, "user ghu_access1", "reach ghu_access1"]);
   assert.deepEqual(w.logs, ["To sign in to GitHub for example/sample, open https://github.com/login/device and enter the code WDJB-MJHT"]);
-  // With no model key the instance still gets GitHub.
-  w.model = undefined;
-  assert.equal((await identity.signIn(REQUEST)).credentials.model, null);
 });
 
 test("a token that reaches anything but the project's repository is never handed over", async (t) => {
@@ -143,21 +137,19 @@ test("what a sign-in needs is asked for before GitHub is", async (t) => {
   await assert.rejects(stopped.identity.signIn(REQUEST, gone.signal), failure(/given up/));
 });
 
-test("a sign-in that is kept comes back for its instance, with the model key read again", async (t) => {
+test("a sign-in that is kept comes back for its instance", async (t) => {
   const { w, identity } = world(t);
   const signed = await identity.signIn(REQUEST);
   assert.equal(await identity.stored("sample-1a2b3c4d"), undefined);
   await identity.keep("sample-1a2b3c4d", signed);
-  w.model = { value: "sk-ant-another-key" };
   w.now += 7 * HOUR;
   w.calls.length = 0;
-  assert.deepEqual(await identity.stored("sample-1a2b3c4d"), { github: signed.credentials.github, model: { value: "sk-ant-another-key" } });
+  assert.deepEqual(await identity.stored("sample-1a2b3c4d"), { github: signed.credentials.github, model: null });
   assert.equal(identity.renewed("sample-1a2b3c4d"), false);
   assert.deepEqual(w.calls, []);
-  // What is kept is the sign-in and what renewing it takes, and no model key.
+  // What is kept is the sign-in and what renewing it takes.
   const kept = JSON.parse(w.held.get("sample-1a2b3c4d") ?? "") as Record<string, unknown>;
   assert.deepEqual(Object.keys(kept).sort(), ["access", "client_id", "owner", "refresh", "repo", "repository_id", "version"]);
-  assert.ok(!JSON.stringify(kept).includes("sk-ant"));
   // Only what this command signed in can be kept.
   await assert.rejects(identity.keep("sample-00000000", { ...signed }), failure(/isn't a sign-in this command made/));
   await identity.forget("sample-1a2b3c4d");
@@ -178,7 +170,7 @@ test("a token that ran out is renewed once, checked again, and kept in place of 
   assert.equal(identity.renewed("sample-00000000"), false);
   // It stays owed, to this command and to later ones, until the keeper has it: an
   // interrupt before the handover would leave the keeper with a token GitHub ended.
-  const later = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, modelKey: async () => w.model, engine: async () => w.engine });
+  const later = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, engine: async () => w.engine });
   assert.equal(later.renewed("sample-1a2b3c4d"), false);
   await later.stored("sample-1a2b3c4d", { proof: true });
   assert.equal(later.renewed("sample-1a2b3c4d"), false);
@@ -191,7 +183,7 @@ test("a token that ran out is renewed once, checked again, and kept in place of 
   await later.handed("sample-1a2b3c4d", "ghu_access2");
   assert.equal(later.renewed("sample-1a2b3c4d"), false);
   assert.ok(!(w.held.get("sample-1a2b3c4d") ?? "").includes("owed"));
-  const after = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, modelKey: async () => w.model, engine: async () => w.engine });
+  const after = gitHubIdentity({ github: w.github, store: w.store, directory: w.directory, now: () => w.now, log: () => undefined, engine: async () => w.engine });
   await after.stored("sample-1a2b3c4d");
   assert.equal(after.renewed("sample-1a2b3c4d"), false);
   // One renewal for two commands: the second's refresh token would be dead.
@@ -218,7 +210,6 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
     assert.equal(stored?.github?.value, "ghu_access1", what);
     assert.ok(!(w.held.get("sample-1a2b3c4d") ?? "").includes("ghu_access2"), what);
     assert.ok(Date.parse(stored?.github?.expires_at ?? "") <= w.now, what);
-    assert.deepEqual(stored?.model, { value: "sk-ant-model-key" }, what);
     assert.equal(w.logs.length, said === undefined ? 0 : 1, what);
     assert.deepEqual(w.slept, [], what);
     if (said !== undefined) assert.match(w.logs[0] ?? "", said);
@@ -272,19 +263,14 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
   assert.deepEqual(w.calls, []);
 });
 
-test("a command is given only what it needs: proof asks nothing of GitHub or the model key, and a long session renews first", async (t) => {
+test("a command is given only what it needs: proof asks nothing of GitHub, and a long session renews first", async (t) => {
   const { w, identity } = world(t);
   const signed = await identity.signIn(REQUEST);
   await identity.keep("sample-1a2b3c4d", signed);
-  // The command that prints the model key fails: removing an instance doesn't need it.
-  let asked = 0;
-  w.modelKey = async () => (asked++, Promise.reject(new Failure("KEELSON_MODEL_KEY_COMMAND failed (exit 1), so there is no model key")));
   w.now += 9 * HOUR;
   w.calls.length = 0;
   assert.deepEqual(await identity.stored("sample-1a2b3c4d", { proof: true }), { github: signed.credentials.github, model: null });
-  assert.equal((await identity.signIn({ ...REQUEST, githubOnly: true })).credentials.model, null);
-  assert.deepEqual([asked, w.calls.filter((c) => c.startsWith("refresh"))], [0, []]);
-  await assert.rejects(identity.stored("sample-1a2b3c4d"), failure(/there is no model key/));
+  assert.deepEqual(w.calls, []);
 
   // A token with ten minutes left is good for a command, and not for an hour's run.
   const later = world(t);

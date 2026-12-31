@@ -25,14 +25,11 @@ export interface SignInRequest {
   repo: string;
   clientId?: string;
   repositoryId?: number;
-  // The sign-in is for GitHub alone (a build's clone, or proof of who removes an
-  // instance): the model key isn't read, so a command that prints it can't fail this.
-  githubOnly?: boolean;
 }
 
 // What a command needs of a kept sign-in.
 export interface Need {
-  // Only who the owner is: nothing is renewed, and the model key isn't read.
+  // Only who the owner is: nothing is renewed.
   proof?: boolean;
   // How long the GitHub token must still be good for, in milliseconds: one with less
   // left is renewed first, since nothing renews it while a session runs.

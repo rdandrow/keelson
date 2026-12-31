@@ -3,8 +3,8 @@
 // checked to be. It is kept on the owner's machine with what renewing it takes, and
 // renewed when its token has run out.
 //
-// The model key isn't part of what is kept: it is read again at every command
-// (src/model-key.ts).
+// The model key isn't part of a sign-in: it is read when a keeper is handed it
+// (src/lifecycle.ts, src/model-key.ts).
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -63,7 +63,6 @@ export function gitHubIdentity(options: {
   // Waits between two tries. A test's doesn't.
   sleep?: (ms: number) => Promise<unknown>;
   log: (line: string) => void;
-  modelKey: () => Promise<Credential | undefined>;
   // A name for the backend and engine in use, which an instance of another never has.
   engine: () => Promise<string>;
 }): GitHubIdentity {
@@ -240,7 +239,7 @@ export function gitHubIdentity(options: {
   }
 
   return {
-    async signIn({ repo: url, clientId, repositoryId, githubOnly }, signal) {
+    async signIn({ repo: url, clientId, repositoryId }, signal) {
       if (clientId === undefined) throw new Failure("this project's keelson.yaml names no GitHub App to sign in through. Add github.app_client_id (docs/manifest.md)");
       const repo = parseRepo(url);
       if (repo === undefined) throw new Failure(`${escapeText(url)} isn't a repository on GitHub`);
@@ -268,7 +267,7 @@ export function gitHubIdentity(options: {
       const kept = { version: 1 as const, repo: url, repository_id: id, client_id: clientId, refresh: token.refresh };
       const why = tooWide(await github.reach(token.access.value), kept);
       if (why !== undefined) throw new Failure(why);
-      const signed: SignIn = { owner, credentials: { github: token.access, model: githubOnly === true ? null : ((await options.modelKey()) ?? null) } };
+      const signed: SignIn = { owner, credentials: { github: token.access, model: null } };
       made.set(signed, kept);
       return signed;
     },
@@ -293,7 +292,7 @@ export function gitHubIdentity(options: {
       const margin = Math.min(Math.max(need.lasting ?? 0, MARGIN_MS), MOST_LASTING_MS);
       const github = expiredAt(kept.access, now()) > margin ? kept.access : await locked(instance, () => renew(instance, margin));
       if (github === undefined) return undefined;
-      return { github, model: (await options.modelKey()) ?? null };
+      return { github, model: null };
     },
 
     renewed: (instance) => renewedHere.has(instance),

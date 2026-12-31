@@ -443,7 +443,7 @@ async function authorize({ group }: Instance, ctx: Context, use = true, lasting 
     remember(ownerOf(group.labels), ctx);
     return { credentials: stored, renewed: ctx.identity.renewed?.(id) ?? false };
   }
-  const signed = await signIn({ ...signInFor(group.labels), ...(use ? {} : { githubOnly: true }) }, group.labels, ctx);
+  const signed = await signIn(signInFor(group.labels), group.labels, ctx);
   await ctx.identity.keep(id, signed);
   return { credentials: signed.credentials, renewed: true };
 }
