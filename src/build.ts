@@ -5,6 +5,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitAuth, secretFor } from "./git-auth.ts";
 import { ghConfig, managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
 import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type Platform } from "./lock.ts";
 import type { Manifest } from "./manifest.ts";
@@ -29,6 +30,9 @@ export interface BuildOptions {
   // Keelson's own directory (the one holding docker/ and src/), and its version.
   keelsonRoot: string;
   keelsonVersion: string;
+  // Signs the owner in to GitHub for the project's repository and gives the token. It is
+  // asked only when the repository can't be read without one.
+  signIn?: () => Promise<string>;
 }
 
 export type BuildResult = { ok: true; lock: Lock } | { ok: false; error: string };
@@ -107,7 +111,13 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
     tools.log(`marketplace ${github} at ${commit}${kept ? " (from keelson.lock)" : ""}`);
     marketplaces.push({ github, commit });
   }
-  const source = await resolveSource(options, exec, tools);
+  const source = await resolveSource(options, exec, tools).catch(async (e: unknown) => {
+    // A repository that can't be read may be private: then the owner signs in, and the
+    // token is used for this build's clone and kept nowhere.
+    if (!(e instanceof CantRead) || options.signIn === undefined) throw e;
+    tools.log(`${e.message}. If it is private, signing in reads it`);
+    return resolveSource({ ...options, token: await options.signIn() }, exec, tools);
+  });
 
   writeFileSync(join(context, "managed-settings.json"), managedSettings(manifest));
   writeFileSync(join(context, "seed-plugins.sh"), seedScript(marketplaces, manifest.agent.plugins.enabled));
@@ -129,7 +139,7 @@ async function run(options: BuildOptions, tools: Tools, context: string): Promis
       "--build-arg", `RUNTIME_SHA256_ARM64=${sha256["linux/arm64"]}`,
       "--build-arg", `SIGNER_FINGERPRINT=${SIGNING_KEY}`,
       ...source.args,
-    ]);
+    ], source.env);
     tools.log(`building ${keeper} for ${platform}`);
     keeperDigests[platform] = await buildImage(exec, context, platform, keeper, [
       "--file", join(options.keelsonRoot, "docker", "keeper.Dockerfile"),
@@ -276,7 +286,13 @@ async function resolveRuntime(options: BuildOptions, tools: Tools): Promise<Reco
 
 // Where the app's code comes from, as build arguments, and its commit when that is
 // known before the build. A `commit` that was read already isn't asked for again.
-export async function resolveSource(options: Pick<BuildOptions, "manifest" | "sourceDir"> & { commit?: string }, exec: Exec, tools: Tools): Promise<{ args: string[]; commit?: string }> {
+// `token` is the owner's sign-in, for a repository that is private: Git and the build's
+// clone are given it, and `env` is what the build must then run with.
+export async function resolveSource(
+  options: Pick<BuildOptions, "manifest" | "sourceDir"> & { commit?: string; token?: string },
+  exec: Exec,
+  tools: Tools,
+): Promise<{ args: string[]; commit?: string; env?: Record<string, string> }> {
   const { base_branch } = options.manifest.project;
   // A slash at the end means nothing in a repository's address, and Git's hosts
   // don't find "<repo>/.git".
@@ -295,7 +311,7 @@ export async function resolveSource(options: Pick<BuildOptions, "manifest" | "so
       args: ["--build-arg", "SOURCE_KIND=directory", "--build-arg", `ORIGIN=${repo}`, "--build-context", `app=${gitDir}`],
     };
   }
-  // The build clones over HTTPS with no credential (plan step 1.5 adds one). A URL
+  // The build clones over HTTPS, with the owner's token when one is given. A URL
   // is passed to Git and Docker as an argument, and "#" starts the commit.
   if (!/^https:\/\/[^\s#]+$/.test(repo)) {
     throw new Failure(
@@ -303,16 +319,20 @@ export async function resolveSource(options: Pick<BuildOptions, "manifest" | "so
     );
   }
   const url = repo.endsWith(".git") ? repo : `${repo}.git`;
-  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`));
+  const { token } = options;
+  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`, token === undefined ? {} : gitAuth(url, token)));
   tools.log(`source: ${repo} at ${commit} (${base_branch})`);
-  return { args: ["--build-arg", "SOURCE_KIND=git", "--build-arg", `SOURCE=${url}#${commit}`], commit };
+  const secret = token === undefined ? undefined : secretFor(url, token);
+  return { args: ["--build-arg", "SOURCE_KIND=git", "--build-arg", `SOURCE=${url}#${commit}`, ...(secret?.args ?? [])], commit, ...(secret === undefined ? {} : { env: secret.env }) };
 }
+
+class CantRead extends Failure {}
 
 // The commit a ref of a remote repository points at. This reads the remote and runs
 // nothing from it.
-async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
-  const r = await exec("git", ["ls-remote", "--", url, ref], { env: { GIT_TERMINAL_PROMPT: "0" } });
-  if (r.code !== 0) throw new Failure(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
+async function lsRemote(exec: Exec, url: string, ref: string, auth: Record<string, string> = {}): Promise<string> {
+  const r = await exec("git", ["ls-remote", "--", url, ref], { env: { GIT_TERMINAL_PROMPT: "0", ...auth } });
+  if (r.code !== 0) throw new CantRead(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
   const line = r.stdout.split("\n").find((l) => l.split("\t")[1] === ref);
   const commit = line?.split("\t")[0] ?? "";
   if (!COMMIT.test(commit)) throw new Failure(`${escapeText(url)} has no ${escapeText(ref)}`);
@@ -320,8 +340,8 @@ async function lsRemote(exec: Exec, url: string, ref: string): Promise<string> {
 }
 
 // Builds a project's image or the keeper's, and gives it the tag it keeps.
-async function buildImage(exec: Exec, context: string, platform: Platform, name: string, args: readonly string[]): Promise<string> {
-  const digest = await dockerBuild(exec, context, platform, platformTag(name, platform), args);
+async function buildImage(exec: Exec, context: string, platform: Platform, name: string, args: readonly string[], env?: Record<string, string>): Promise<string> {
+  const digest = await dockerBuild(exec, context, platform, platformTag(name, platform), args, env);
   const kept = digestTag(name, platform, digest);
   const tagged = await exec("docker", ["tag", `${name}@${digest}`, kept]);
   if (tagged.code !== 0) throw new Failure(`can't tag ${kept}: ${escapeText(firstLine(tagged.stderr))}`);
@@ -331,7 +351,8 @@ async function buildImage(exec: Exec, context: string, platform: Platform, name:
 // Builds one image for one platform into Docker's own image store and returns its
 // digest. Provenance and SBOM attestations are off so the digest is the image's own
 // and not a list's: it is what `docker run <name>@<digest>` takes.
-export async function dockerBuild(exec: Exec, context: string, platform: Platform, tag: string, args: readonly string[]): Promise<string> {
+// `env` holds what a `--secret` among the arguments names, and nothing else.
+export async function dockerBuild(exec: Exec, context: string, platform: Platform, tag: string, args: readonly string[], env?: Record<string, string>): Promise<string> {
   const metadata = join(context, `metadata-${platform.replace("/", "-")}.json`);
   rmSync(metadata, { force: true });
   const r = await exec(
@@ -340,7 +361,7 @@ export async function dockerBuild(exec: Exec, context: string, platform: Platfor
       "buildx", "build", "--platform", platform, "--provenance=false", "--sbom=false",
       ...args, "--tag", tag, "--metadata-file", metadata, "--load", context,
     ],
-    { show: true },
+    { show: true, ...(env === undefined ? {} : { env }) },
   );
   if (r.code !== 0) throw new Failure(`docker buildx build failed for ${tag} (exit ${r.code})`);
   let digest: unknown;

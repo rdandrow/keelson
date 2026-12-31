@@ -34,6 +34,8 @@ export interface ImageOptions {
   sourceDir?: string;
   labels: Omit<Labels, "commit">;
   keelsonRoot: string;
+  // The owner's GitHub sign-in, which a private repository's base branch is fetched with.
+  token?: string;
 }
 
 // Checks what can be checked before anything is downloaded, built or signed in for.
@@ -77,7 +79,7 @@ export async function instanceImages(options: ImageOptions, tools: Tools): Promi
       ...labelArgs({ ...options.labels, commit: source.commit ?? "" }),
       "--build-arg", `IMAGE=${locked}`,
       ...source.args,
-    ]);
+    ], source.env);
     const image = `${INSTANCE_IMAGE}@${digest}`;
     const r = await inImage(exec, image, "git", ["-C", WORKSPACE, "rev-parse", "HEAD"]);
     const commit = r.stdout.trim();

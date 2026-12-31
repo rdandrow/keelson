@@ -128,8 +128,11 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   };
   const specs: Spec[] = [];
   const inputs: string[] = [];
+  // What each read of the base branch was signed in with.
+  const reads: (string | undefined)[] = [];
   const tools: Tools = {
-    async exec(_command, args) {
+    async exec(_command, args, given = {}) {
+      if (args[0] === "ls-remote") return ok({ stdout: `${COMMIT}\t${args.at(-1)}\n`, ...(void reads.push(given.env?.["GIT_CONFIG_KEY_0"]), {}) });
       if (args[0] === "info") return ok({ stdout: "io.containerd.snapshotter" });
       if (args[0] === "run") return ok({ stdout: setupScript([]) + managedSettings(manifest) });
       if (args[0] === "image") images++;
@@ -170,7 +173,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       return [e.type === "lifecycle" ? e.action : e.type === "outcome" ? e.kind : e.type, "status" in e ? e.status : "", e.reason ?? ""].filter(Boolean).join(" ");
     });
   };
-  return { ctx, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
+  return { ctx, objects, logOf, inputs, calls, logs, groups, kept, specs, set, reads, imagesAsked: () => images };
 }
 
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
@@ -187,7 +190,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
     {
       labels: {
         instance: labels.instance, owner: FAKE_OWNER.login, ownerId: "1", project: "sample", repo: "https://github.com/example/sample",
-        commit: COMMIT, created: "2026-01-02T03:04:05.000Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h", githubApp: "",
+        commit: COMMIT, created: "2026-01-02T03:04:05.000Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "",
       },
       image: `keelson-local/sample:linux-arm64-${hex("d", 12)}@sha256:${hex("d")}`,
       keeper: `keelson-keeper:linux-arm64-${hex("e", 12)}@sha256:${hex("e")}`,
@@ -240,22 +243,52 @@ test("a sign-in is asked for with the project's repository and its GitHub App, a
   const signIn = async (request: SignInRequest) => (asked.push(request), { owner: FAKE_OWNER, credentials: NO_CREDENTIALS });
   const w = world({ identity: { signIn } });
   const app = "Iv23liAbCdEfGhIjKlMnOp";
-  const labels = await up({ ...RULES, manifest: { ...RULES.manifest, github: { app_client_id: app } } }, {}, w.ctx);
-  assert.equal(labels.githubApp, app);
+  const labels = await up({ ...RULES, manifest: { ...RULES.manifest, github: { app_client_id: app, repository_id: 42 } } }, {}, w.ctx);
+  assert.deepEqual([labels.githubApp, labels.githubRepository], [app, "42"]);
   // A machine that holds no sign-in for it signs in again, through the app the instance names.
   w.kept.clear();
   await down(labels.instance, { discard: true }, w.ctx);
-  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample", clientId: app }, { repo: "https://github.com/example/sample", clientId: app }]);
+  const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
+  assert.deepEqual(asked, [request, request]);
   // A manifest that names none says so to the sign-in, and a label that isn't an ID's shape isn't passed on.
   asked.length = 0;
   const none = await up(RULES, {}, w.ctx);
-  assert.equal(none.githubApp, "");
+  assert.deepEqual([none.githubApp, none.githubRepository], ["", ""]);
   const odd = w.groups.get(none.instance);
   assert.ok(odd);
-  odd.labels = { ...odd.labels, githubApp: "https://example.com/another-app" };
+  odd.labels = { ...odd.labels, githubApp: "https://example.com/another-app", githubRepository: "1e3" };
   w.kept.clear();
   await down(none.instance, { discard: true }, w.ctx);
   assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample" }]);
+});
+
+test("the base branch is read with the owner's sign-in, and without one when the sign-in gave none", async () => {
+  const signed = world({ identity: { signIn: async () => ({ owner: FAKE_OWNER, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }) } });
+  await up({ manifest, lock }, {}, signed.ctx);
+  assert.deepEqual(signed.reads, ["http.https://github.com/example/sample.extraheader"]);
+  const none = world();
+  await up({ manifest, lock }, {}, none.ctx);
+  assert.deepEqual(none.reads, [undefined]);
+});
+
+test("rules that can only be read signed in are read after the sign-in, and must be for what was signed in for", async () => {
+  const app = "Iv23liAbCdEfGhIjKlMnOp";
+  const steps: string[] = [];
+  const w = world({ identity: { signIn: async (request) => (steps.push(`sign in ${JSON.stringify(request)}`), { owner: FAKE_OWNER, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }) } });
+  const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
+  const hidden: Rules = { ...RULES, manifest: { ...manifest, github: { app_client_id: app, repository_id: 42 } } };
+  const read = (rules: Rules) => async (token: string | undefined) => (steps.push(`read with ${token}`), rules);
+  const labels = await up({ request, read: read(hidden) }, {}, w.ctx);
+  assert.deepEqual(steps, [`sign in ${JSON.stringify(request)}`, "read with ghu_0123456789abcdefghij"]);
+  assert.deepEqual([labels.githubApp, labels.githubRepository], [app, "42"]);
+  // A base branch that names another app, another number or none: the token was limited by a label's word.
+  for (const github of [{ app_client_id: "Iv23liZzZzZzZzZzZzZz", repository_id: 42 }, { app_client_id: app, repository_id: 43 }, { app_client_id: app }, undefined]) {
+    const { github: _, ...rest } = manifest;
+    const other: Rules = { ...RULES, manifest: github === undefined ? rest : { ...rest, github } };
+    const before = w.groups.size;
+    await assert.rejects(up({ request, read: read(other) }, {}, w.ctx), failure(/^keelson\.yaml on the base branch names another repository or GitHub App than you signed in for/));
+    assert.equal(w.groups.size, before);
+  }
 });
 
 test("every command that looks at instances has the sign-ins of the ones that are gone deleted", async () => {
@@ -784,7 +817,7 @@ test("a group with no owner is removed by down --discard, with no sign-in, and n
   const group = w.groups.get(w.id);
   assert.ok(group);
   // What something else labelled keelson.instance, or what lost its other labels.
-  group.labels = { ...group.labels, owner: "", ownerId: "", repo: "", githubApp: "" };
+  group.labels = { ...group.labels, owner: "", ownerId: "", repo: "", githubApp: "", githubRepository: "" };
   w.kept.clear();
   w.calls.length = 0;
   asked = 0;

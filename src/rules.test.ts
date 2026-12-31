@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createTools } from "./cli.ts";
 import { serializeLock, type Lock } from "./lock.ts";
 import { readRules } from "./rules.ts";
-import { Failure } from "./tools.ts";
+import { Failure, type Tools } from "./tools.ts";
 
 const hex = (c: string, n = 64) => c.repeat(n);
 const manifest = (repo: string, more = "", cpu = 1) =>
@@ -50,6 +50,28 @@ const tools = createTools({ write: () => true });
 const REPO = "https://github.com/example/sample";
 const readFrom = (from: string) => readRules(REPO, "0.1.0", tools, from);
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
+
+test("with the owner's sign-in, every request to the repository carries it, and no argument does", async (t) => {
+  const TOKEN = "ghu_0123456789abcdefghij";
+  const r = repository(t);
+  r.commit({ "keelson.yaml": manifest(REPO), "keelson.lock": lock(REPO) });
+  const seen: { args: readonly string[]; key: string | undefined }[] = [];
+  const watching = (given: string | undefined): Tools => ({
+    ...tools,
+    exec: (command, args, options = {}) => {
+      seen.push({ args, key: options.env?.["GIT_CONFIG_KEY_0"] });
+      assert.equal(options.env?.["GIT_TERMINAL_PROMPT"], "0");
+      assert.equal(options.env?.["GIT_CONFIG_COUNT"], given === undefined ? undefined : "2");
+      return tools.exec(command, args, options);
+    },
+  });
+  await readRules(REPO, "0.1.0", watching(TOKEN), r.dir, TOKEN);
+  assert.ok(seen.some((c) => c.args[0] === "fetch") && seen.every((c) => c.key === `http.${r.dir}.extraheader`));
+  assert.ok(!JSON.stringify(seen).includes(TOKEN));
+  seen.length = 0;
+  await readRules(REPO, "0.1.0", watching(undefined), r.dir);
+  assert.ok(seen.some((c) => c.args[0] === "fetch") && seen.every((c) => c.key === undefined));
+});
 
 test("the rules are the base branch's, whatever an agent's branch says", async (t) => {
   const r = repository(t);

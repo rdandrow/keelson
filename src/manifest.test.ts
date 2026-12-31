@@ -215,6 +215,8 @@ test("every length and range limit in the schema holds at its edge", () => {
     "agent.context_budget_tokens maximum 9007199254740991",
     "agent.context_budget_tokens minimum 1",
     "agent.mcp[0] minLength 1",
+    "github.repository_id maximum 9007199254740991",
+    "github.repository_id minimum 1",
     "image.base minLength 1",
     "image.registry minLength 1",
     "image.setup[0] minLength 1",
@@ -335,6 +337,20 @@ test("github.app_client_id is a GitHub App's client ID, and never a secret", () 
   }
   assert.match(errorsFor((t) => `${t}github:\n  app_client_id: Iv1.0123456789abcdef\n  client_secret: x\n`)[0] ?? "", /^github\.client_secret: unknown field/);
   assert.match(errorsFor((t) => `${t}github: {}\n`)[0] ?? "", /^github\.app_client_id: required/);
+});
+
+test("github.repository_id is the repository's number on GitHub, as a whole number", () => {
+  const id = (value: string) => errorsFor((t) => `${t}github:\n  app_client_id: Iv1.0123456789abcdef\n  repository_id: ${value}\n`);
+  for (const value of ["1", "1296269", "9007199254740991"]) assert.deepEqual(id(value), [], value);
+  for (const value of ["0", "-5", "1.5", '"1296269"', "9007199254740992", "example/sample", "null"]) {
+    const errors = id(value);
+    assert.equal(errors.length, 1, value);
+    assert.match(errors[0] ?? "", /^github\.repository_id: /, value);
+  }
+  const read = validateManifest(`${MINIMAL}github:\n  app_client_id: Iv1.0123456789abcdef\n  repository_id: 1296269\n`, "0.1.0");
+  assert.equal(read.ok && read.manifest.github?.repository_id, 1296269);
+  // It names no app, so it doesn't stand alone.
+  assert.match(errorsFor((t) => `${t}github:\n  repository_id: 1\n`)[0] ?? "", /^github\.app_client_id: required/);
 });
 
 test("errors hold no control character from the file, for any caller", () => {

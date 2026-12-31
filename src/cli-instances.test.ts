@@ -54,7 +54,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   };
 }
 const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
-  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h", githubApp: "" },
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "" },
   parts: { agent, keeper: "running" },
 });
 
@@ -152,6 +152,26 @@ test("the released command signs in through the project's GitHub App, and says w
   assert.deepEqual(withApp.calls, []);
 });
 
+test("up --resume signs in through the app the removed instance named, then reads the rules with the sign-in", async () => {
+  const made = group("sample-1", "");
+  made.labels = { ...made.labels, githubApp: "Iv23liAbCdEfGhIjKlMnOp", githubRepository: "42" };
+  const f = io([made], {}, [], "", NOTHING_DONE.replace("commits 0", "changed\ncommits 1"));
+  assert.equal((await main(["down", "sample-1"], f)).code, 0);
+  const steps: string[] = [];
+  const identity = fakeIdentity({
+    signIn: async (request) => (steps.push(`sign in ${JSON.stringify(request)}`), { owner: { login: "someone", id: 1 }, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }),
+  });
+  const tools = { ...f.tools, exec: async (command: string, args: readonly string[], options: { env?: Record<string, string> } = {}) => (steps.push(`${command} ${args[0]} ${options.env?.["GIT_CONFIG_KEY_0"] ?? "unsigned"}`), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
+  const r = await main(["up", "--resume", "sample-1"], { ...f, identity, tools, backend: { ...(f.backend as Backend), list: async () => [] } });
+  // No hint about a manifest: the sign-in was there, and the failure is the network's.
+  assert.equal(r.stderr, "keelson: can't read https://github.com/example/sample: no network\n");
+  assert.deepEqual(steps, [
+    'sign in {"repo":"https://github.com/example/sample","clientId":"Iv23liAbCdEfGhIjKlMnOp","repositoryId":42}',
+    "git init http.https://github.com/example/sample.extraheader",
+    "git ls-remote http.https://github.com/example/sample.extraheader",
+  ]);
+});
+
 test("attach passes on the exit code of what it ran, and down says what it removed", async () => {
   const f = io([group("sample-1", "")]);
   assert.equal((await main(["attach", "sample-1"], f)).code, 5);
@@ -205,6 +225,8 @@ test("down says what it saved, list --saved shows it, and up --resume looks for 
   assert.equal(ran.at(-1), "git ls-remote --symref -- http://127.0.0.1:9200/example/sample HEAD");
   // Or in a manifest that is named.
   assert.match((await main(["up", "--resume", "sample-1", "p/keelson.yaml"], gone)).stderr, /can't read p\/keelson\.yaml/);
+  // A repository that can't be read may be private, and a URL names no app to sign in through.
+  assert.equal((await main(["up", "https://github.com/example/sample"], gone)).stderr, "keelson: can't read https://github.com/example/sample: no network. If the repository is private, run keelson up with the path of its checkout's keelson.yaml, which names the GitHub App to sign in through\n");
   assert.match((await main(["up", "--resume", "sample-2"], gone)).stderr, /there is no instance sample-2\. keelson list shows them, and keelson list --saved the removed ones/);
   assert.deepEqual(await main(["down", "--discard", "sample-1"], gone), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
   assert.deepEqual(await main(["list", "--saved"], gone), { code: 0, stdout: "No saved work.\n", stderr: "" });

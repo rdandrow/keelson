@@ -185,20 +185,32 @@ export function gitHubIdentity(options: {
   }
 
   return {
-    async signIn({ repo: url, clientId }, signal) {
+    async signIn({ repo: url, clientId, repositoryId }, signal) {
       if (clientId === undefined) throw new Failure("this project's keelson.yaml names no GitHub App to sign in through. Add github.app_client_id (docs/manifest.md)");
       const repo = parseRepo(url);
       if (repo === undefined) throw new Failure(`${escapeText(url)} isn't a repository on GitHub`);
       const name = `${repo.owner}/${repo.name}`;
-      // The limit is set by the repository's number, which is asked for before there is a
-      // token to ask with.
-      const found = await github.repository(repo);
-      if (found === undefined) throw new Failure(`GitHub shows no repository ${name} to someone who hasn't signed in. Signing in for a private repository isn't built yet`);
+      // The limit is set by the repository's number. GitHub gives a private repository's
+      // only to someone signed in, so the manifest gives that one.
+      let id = repositoryId;
+      if (id === undefined) {
+        const found = await github.repository(repo);
+        if (found === undefined) {
+          throw new Failure(`GitHub shows no repository ${name} to someone who hasn't signed in. If it is private, add its number to keelson.yaml as github.repository_id: gh api repos/${name} --jq .id prints it`);
+        }
+        id = found.id;
+      }
       const code = await github.requestCode(clientId);
       log(`To sign in to GitHub for ${name}, open ${code.verificationUri} and enter the code ${code.userCode}`);
-      const token = await github.waitForToken(clientId, code, found.id, signal);
+      const token = await github.waitForToken(clientId, code, id, signal);
       const owner = await github.user(token.access.value);
-      const kept = { version: 1 as const, repo: url, repository_id: found.id, client_id: clientId, refresh: token.refresh };
+      if (repositoryId !== undefined) {
+        // The manifest's number may be another repository's, which the token is then limited to.
+        const found = await github.repository(repo, token.access.value);
+        if (found === undefined) throw new Failure(`GitHub shows your account no repository ${name}`);
+        if (found.id !== repositoryId) throw new Failure(`github.repository_id in keelson.yaml is ${repositoryId}, and ${name} is number ${found.id} on GitHub`);
+      }
+      const kept = { version: 1 as const, repo: url, repository_id: id, client_id: clientId, refresh: token.refresh };
       const why = tooWide(await github.reach(token.access.value), kept);
       if (why !== undefined) throw new Failure(why);
       const signed: SignIn = { owner, credentials: { github: token.access, model: (await options.modelKey()) ?? null } };

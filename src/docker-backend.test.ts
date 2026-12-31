@@ -8,7 +8,7 @@ import { Failure, type ExecOptions, type ExecResult, type Tools } from "./tools.
 
 const LABELS: Labels = {
   instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", commit: "c0", created: "2026-01-01T00:00:00Z", version: "0.1.0",
-  runMaxTurns: "100", runMaxTime: "1h", githubApp: "",
+  runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "",
 };
 const SPEC = { labels: LABELS, image: "i:t@sha256:1", keeper: "k:t@sha256:2", cpu: 1.5, memory: "512m", command: ["/first", "a b", "c"], env: { A: "1", B: "x y" }, keeperEnv: { KEELSON_REPO: "https://github.com/example/sample" }, mount: { source: '/s,t"e/x', target: "/in", user: "501:20" } };
 
@@ -100,7 +100,7 @@ test("list builds groups from labels and states, leftovers of a broken up includ
   assert.deepEqual(groups.map((g) => [g.labels.instance, g.parts.agent, g.parts.keeper]), [
     ["a", "paused", "restarting"], ["b", "stopped", "running"], ["only-a-network", "missing", "missing"], ["only-an-image", "missing", "missing"],
   ]);
-  assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v", runMaxTurns: "3", runMaxTime: "1h", githubApp: "" });
+  assert.deepEqual(groups[0]?.labels, { instance: "a", owner: "o", ownerId: "7", project: "p", repo: "r", commit: "c", created: "2026-01", version: "v", runMaxTurns: "3", runMaxTime: "1h", githubApp: "", githubRepository: "" });
   assert.deepEqual(await docker().backend.list(), []);
   // With nothing printed because Docker went away, there isn't "no instance".
   const noSocket = "failed to connect to the docker API at unix:///x.sock; check if the path is correct and if the daemon is running: dial unix /x.sock: connect: no such file or directory";

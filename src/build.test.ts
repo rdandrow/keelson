@@ -9,7 +9,7 @@ import { build, digestTag, imageName, keeperName, platformTag, type BuildOptions
 import { serializeLock, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { CLAUDE_CODE_VERSION, SIGNING_KEY } from "./runtime.ts";
-import type { ExecOptions, ExecResult, Tools } from "./tools.ts";
+import { Failure, type ExecOptions, type ExecResult, type Tools } from "./tools.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const hex = (c: string, n = 64) => c.repeat(n);
@@ -401,6 +401,45 @@ test("a build needs Docker running with the containerd image store, and says so 
   assert.ok(!r.ok && /^Docker isn't using the containerd image store, which Keelson needs\./.test(r.error), JSON.stringify(r));
   assert.deepEqual(older.calls.map((c) => c.args[0]), ["info"]);
   assert.deepEqual(older.fetched, []);
+});
+
+test("a repository that can't be read is signed in for, and the token is the clone's secret and nothing else's", async () => {
+  const TOKEN = "ghu_0123456789abcdefghij";
+  let asked = 0;
+  const signIn = async () => (asked++, TOKEN);
+  const hidden = (c: Call) => (c.args.at(-1) === "refs/heads/main" && c.options.env?.["GIT_CONFIG_COUNT"] === undefined ? { code: 128, stderr: "fatal: could not read Username\n" } : undefined);
+  const f = fake(hidden);
+  const built = await build(options({ signIn }), f.tools);
+  assert.ok(built.ok);
+  assert.equal(asked, 1);
+  const reads = f.calls.filter((c) => c.command === "git" && c.args.at(-1) === "refs/heads/main");
+  assert.deepEqual(reads.map((c) => Object.keys(c.options.env ?? {}).some((k) => k.startsWith("GIT_CONFIG_KEY"))), [false, true]);
+  assert.equal(reads[1]?.options.env?.["GIT_CONFIG_KEY_0"], "http.https://github.com/example/sample.extraheader");
+  // The project's build has the secret, by a variable's name. The keeper's clones nothing.
+  const [project, keeper] = f.calls.filter(isBuild) as [Call, Call];
+  assert.equal(project.args[project.args.indexOf("--secret") + 1], "id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN");
+  assert.deepEqual(project.options.env, { KEELSON_GIT_TOKEN: TOKEN });
+  assert.ok(!keeper.args.includes("--secret"));
+  assert.equal(keeper.options.env, undefined);
+  // No argument of any command, and nothing the build returns, holds the token.
+  assert.ok(!JSON.stringify([f.calls.map((c) => c.args), built]).includes(TOKEN));
+  // The marketplaces are public, and are read without it.
+  assert.equal(f.calls.find((c) => c.args.at(-1) === "HEAD")?.options.env?.["GIT_CONFIG_COUNT"], undefined);
+
+  // One that can be read asks for no sign-in, and neither does a checkout.
+  asked = 0;
+  const open = fake();
+  assert.ok((await build(options({ signIn }), open.tools)).ok);
+  assert.ok(!open.calls.some((c) => c.args.includes("--secret") || c.options.env?.["KEELSON_GIT_TOKEN"] !== undefined));
+  assert.equal(asked, 0);
+  // Without a way to sign in, or when the sign-in fails, the build says why.
+  const none = await build(options(), fake(hidden).tools);
+  assert.deepEqual(none, { ok: false, error: "can't read https://github.com/example/sample.git: fatal: could not read Username" });
+  const refused = await build(options({ signIn: async () => Promise.reject(new Failure("this project's keelson.yaml names no GitHub App to sign in through")) }), fake(hidden).tools);
+  assert.deepEqual(refused, { ok: false, error: "this project's keelson.yaml names no GitHub App to sign in through" });
+  // Only a repository that can't be read: a branch that isn't there is no reason to sign in.
+  const missing = await build(options({ signIn }), fake((c) => (c.args.at(-1) === "refs/heads/main" ? { stdout: "" } : undefined)).tools);
+  assert.deepEqual([missing.ok, asked], [false, 0]);
 });
 
 test("a tool that fails or answers with something else ends the build with the reason", async () => {

@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitAuth } from "./git-auth.ts";
 import { LOCK_FILE, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
@@ -29,10 +30,13 @@ export function sameRepo(a: string, b: string): boolean {
 
 // `repo` is the project's repository as a manifest names it, and `url` where it is
 // fetched from: the same, unless something stands in for GitHub.
-export async function readRules(repo: string, keelsonVersion: string, tools: Tools, url = repo): Promise<Rules> {
+// `token` is the owner's sign-in, which a private repository is read with.
+export async function readRules(repo: string, keelsonVersion: string, tools: Tools, url = repo, token?: string): Promise<Rules> {
   const dir = mkdtempSync(join(tmpdir(), "keelson-rules-"));
   try {
-    const exec = execIn(tools, dir);
+    const plain = execIn(tools, dir);
+    const auth = token === undefined ? {} : gitAuth(url, token);
+    const exec: Exec = (command, args, options = {}) => plain(command, args, { ...options, env: { ...options.env, ...auth } });
     await git(exec, "make a temporary repository", ["init", "--quiet", "--bare", "."]);
     // The base branch is named in the manifest, and the manifest is read from the base
     // branch. So the default branch is read first, and if its manifest names another

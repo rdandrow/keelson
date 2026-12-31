@@ -16,7 +16,7 @@ import { lastOwnerFile, type Identity, type LastOwner } from "./identity.ts";
 import { readModelKey } from "./model-key.ts";
 import { secretStore } from "./secret-store.ts";
 import type { CredentialName } from "./keeper.ts";
-import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
+import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, signInFor, up, workBranch, type Context, type Instance, type RulesAfterSignIn } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
@@ -359,13 +359,25 @@ async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Pr
   // No default: ./keelson.yaml may be on a branch an agent wrote, and the manifest sets
   // what the next instance is allowed.
   if (target === undefined) return usageError("up needs a repository's URL, or a manifest's path");
-  let rules: Rules;
+  let rules: Rules | RulesAfterSignIn;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)) {
     if (source !== undefined) return usageError("--source goes with a manifest's path, not a repository's URL");
     // As the manifest's project.repo is: one repository on GitHub, with no sign-in in it.
     const repo = parseRepo(target);
     if (repo === undefined) return usageError("a repository's URL is https://github.com/<owner>/<name>, with no sign-in in it");
-    rules = await readRules(target, pkg.version, ctx.tools, ctx.github === undefined ? target : `${ctx.github.web}/${repo.owner}/${repo.name}`);
+    const from = ctx.github === undefined ? target : `${ctx.github.web}/${repo.owner}/${repo.name}`;
+    const read = (token?: string) => readRules(target, pkg.version, ctx.tools, from, token);
+    const again = work === undefined ? undefined : signInFor(work.labels);
+    if (again?.clientId !== undefined) {
+      // A removed instance's labels say what to sign in through, so a private repository's
+      // rules can be read: with the sign-in, which comes first.
+      rules = { request: again, read };
+    } else {
+      rules = await read().catch((e: unknown) => {
+        if (!(e instanceof Failure) || !e.message.startsWith("can't read ")) throw e;
+        throw new Failure(`${e.message}. If the repository is private, run keelson up with the path of its checkout's keelson.yaml, which names the GitHub App to sign in through`);
+      });
+    }
   } else {
     const read = readManifest(target, io);
     if ("failed" in read) return read.failed;
@@ -508,7 +520,7 @@ function readLock(manifestPath: string, io: BuildIo, hint: string): { lock: Lock
   return { lock: r.lock, path, shown };
 }
 
-async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunResult> {
+async function buildCommand(args: readonly string[], io: BuildIo & Partial<InstanceIo>): Promise<RunResult> {
   let path: string | undefined;
   let sourceDir: string | undefined;
   let update = false;
@@ -554,6 +566,16 @@ async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunRe
       ...(sourceDir === undefined ? {} : { sourceDir }),
       keelsonRoot: KEELSON_ROOT,
       keelsonVersion: pkg.version,
+      signIn: async () => {
+        const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
+        const identity = io.identity ?? signInToGitHub(tools, dockerBackend(tools), io.github ?? { web: GITHUB, api: GITHUB_API }, io.now ?? (() => new Date()), io.sleep ?? sleep);
+        const { github } = read.manifest;
+        const request = { repo: read.manifest.project.repo, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
+        // Used for this build's clone, and kept nowhere.
+        const token = (await identity.signIn(request, io.signal)).credentials.github?.value;
+        if (token === undefined) throw new Failure("the sign-in gave no GitHub token");
+        return token;
+      },
     },
     io.tools,
   );

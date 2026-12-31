@@ -8,7 +8,7 @@ import { parseContext, readOutcome, restoreSessions, runLimits, runTask, savedCo
 import { Failure } from "./tools.ts";
 
 const LABELS: Labels = {
-  instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "r", commit: "c", created: "", version: "", runMaxTurns: "100", runMaxTime: "1h", githubApp: "",
+  instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "r", commit: "c", created: "", version: "", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "",
 };
 const LIMITS = { maxTurns: 100, maxSeconds: 3600 };
 const reply = (code: number, stdout = "", stderr = "") => ({ code, stdout, stderr });
@@ -35,13 +35,13 @@ test("a run's end is read from Claude Code's report, or from how it ended withou
 
 test("run limits come whole from the labels, or nothing runs", () => {
   assert.deepEqual(runLimits(LABELS), LIMITS);
-  assert.deepEqual(runLimits({ ...LABELS, runMaxTurns: "3", runMaxTime: "90s", githubApp: "" }), { maxTurns: 3, maxSeconds: 90 });
-  assert.equal(runLimits({ ...LABELS, runMaxTime: "5m", githubApp: "" }).maxSeconds, 300);
-  for (const bad of [{ runMaxTurns: "" }, { runMaxTurns: "0" }, { runMaxTurns: "-1" }, { runMaxTurns: "1 --x" }, { runMaxTime: "", githubApp: "" }, { runMaxTime: "0s", githubApp: "" }, { runMaxTime: "1d", githubApp: "" }, { runMaxTime: "1h;x", githubApp: "" }]) {
+  assert.deepEqual(runLimits({ ...LABELS, runMaxTurns: "3", runMaxTime: "90s", githubApp: "", githubRepository: "" }), { maxTurns: 3, maxSeconds: 90 });
+  assert.equal(runLimits({ ...LABELS, runMaxTime: "5m", githubApp: "", githubRepository: "" }).maxSeconds, 300);
+  for (const bad of [{ runMaxTurns: "" }, { runMaxTurns: "0" }, { runMaxTurns: "-1" }, { runMaxTurns: "1 --x" }, { runMaxTime: "", githubApp: "", githubRepository: "" }, { runMaxTime: "0s", githubApp: "", githubRepository: "" }, { runMaxTime: "1d", githubApp: "", githubRepository: "" }, { runMaxTime: "1h;x", githubApp: "", githubRepository: "" }]) {
     assert.throws(() => runLimits({ ...LABELS, ...bad }), Failure, JSON.stringify(bad));
   }
   // The longest a manifest can ask for is more than the timer's number holds.
-  assert.equal(runTask(runLimits({ ...LABELS, runMaxTime: "999999h", githubApp: "" }), false)[5], String(2 ** 31 - 1));
+  assert.equal(runTask(runLimits({ ...LABELS, runMaxTime: "999999h", githubApp: "", githubRepository: "" }), false)[5], String(2 ** 31 - 1));
 });
 
 test("the starting context is read in every unit Claude Code prints, and nothing else is guessed at", () => {

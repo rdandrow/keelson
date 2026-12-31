@@ -22,6 +22,7 @@ const LABELS: Record<keyof Labels, string> = {
   runMaxTurns: "keelson.run_max_turns",
   runMaxTime: "keelson.run_max_time",
   githubApp: "keelson.github_app",
+  githubRepository: "keelson.github_repository",
 };
 
 // `--label` arguments for every object of a group, the instance's own image included.

@@ -10,7 +10,7 @@ import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
 import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
-import { sameRepo, type Rules } from "./rules.ts";
+import { MANIFEST_FILE, sameRepo, type Rules } from "./rules.ts";
 import { findWork, holdsWork, keepWork, readWork, restoreWork, savedWork, workPrefix, type LeftOut, type SavedWork } from "./saved-work.ts";
 import { escapeText } from "./schema.ts";
 import { endSessions, hasSessions, measureContext, openSession, readOutcome, restoreSessions, runLimits, runTask, savedContext, saveContext, saveSessions, sessionDirectory, sessionPrefix, SHELL, skipFirstStart, type Outcome } from "./session.ts";
@@ -156,17 +156,29 @@ function interrupted(signal: AbortSignal | undefined): void {
 
 // Makes an instance and returns its labels, with a removed one's saved work in it if that
 // is given. Whatever a failure or an interrupt leaves half made is removed.
-export async function up(rules: Rules, options: { sourceDir?: string; work?: SavedWork }, ctx: Context): Promise<Labels> {
+//
+// `given` is the rules, or what reads them once the owner has signed in: a private
+// repository's can't be read before. The sign-in is then for what `request` says, and
+// the rules must say the same.
+export async function up(given: Rules | RulesAfterSignIn, options: { sourceDir?: string; work?: SavedWork }, ctx: Context): Promise<Labels> {
   const { backend, identity, signal } = ctx;
-  const { manifest, lock } = rules;
-  const platform = await backend.platform();
-  checkLock(manifest, lock, platform);
   const { sourceDir, work } = options;
+  const platform = await backend.platform();
+  const early = "read" in given ? await signIn(given.request, work?.labels, ctx) : undefined;
+  const rules = "read" in given ? await given.read(early?.credentials.github?.value) : given;
+  const { manifest, lock } = rules;
+  checkLock(manifest, lock, platform);
   if (work !== undefined && !sameRepo(manifest.project.repo, work.labels.repo)) {
     throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
   }
   const githubApp = manifest.github?.app_client_id;
-  const signed = await signIn({ repo: manifest.project.repo, ...(githubApp === undefined ? {} : { clientId: githubApp }) }, work?.labels, ctx);
+  const githubRepository = manifest.github?.repository_id;
+  const request = { repo: manifest.project.repo, ...(githubApp === undefined ? {} : { clientId: githubApp }), ...(githubRepository === undefined ? {} : { repositoryId: githubRepository }) };
+  if ("read" in given && !(sameRepo(request.repo, given.request.repo) && request.clientId === given.request.clientId && request.repositoryId === given.request.repositoryId)) {
+    // The sign-in was limited by what the instance's labels said, which isn't the base branch's word.
+    throw new Failure(`${MANIFEST_FILE} on the base branch names another repository or GitHub App than you signed in for. Run keelson up with the path of the checkout's ${MANIFEST_FILE}`);
+  }
+  const signed = early ?? (await signIn(request, work?.labels, ctx));
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -184,11 +196,13 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
       runMaxTurns: String(manifest.limits.run.max_turns),
       runMaxTime: manifest.limits.run.max_time,
       githubApp: githubApp ?? "",
+      githubRepository: githubRepository === undefined ? "" : String(githubRepository),
     };
     // The rules are the base branch's as it is now, and the code is what the work was
     // done on: a later base is the agent's to merge, not something to find changed.
     const from = work === undefined ? rules : { ...rules, commit: work.labels.commit };
-    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools).catch((e: unknown) => {
+    const token = signed.credentials.github?.value;
+    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot, ...(token === undefined ? {} : { token }) }, ctx.tools).catch((e: unknown) => {
       // One with submodules can't be moved to another commit, and a new build doesn't help.
       if (!(e instanceof Failure) || work === undefined || lock.source.commit === work.labels.commit) throw e;
       throw new Failure(`${e.message}. The saved work of ${work.labels.instance} started from ${work.labels.commit}, and keelson.lock is for ${lock.source.commit}. If that is why, check out a keelson.yaml and keelson.lock that were for that commit, and name them: keelson up --resume ${work.labels.instance} <manifest>`);
@@ -406,17 +420,33 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
 async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
-  const { instance: id, repo, githubApp } = group.labels;
+  const { instance: id, repo } = group.labels;
   const stored = await ctx.identity.stored(id);
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
     remember(ownerOf(group.labels), ctx);
     return { credentials: stored, renewed: ctx.identity.renewed?.(id) ?? false };
   }
-  // The label is anyone's to write who can reach Docker, so only an ID's own shape is taken.
-  const signed = await signIn({ repo, ...(/^Iv[0-9A-Za-z.]{10,40}$/.test(githubApp) ? { clientId: githubApp } : {}) }, group.labels, ctx);
+  const signed = await signIn(signInFor(group.labels), group.labels, ctx);
   await ctx.identity.keep(id, signed);
   return { credentials: signed.credentials, renewed: true };
+}
+
+export interface RulesAfterSignIn {
+  request: SignInRequest;
+  // `token` is the sign-in's, when it gave one.
+  read(token: string | undefined): Promise<Rules>;
+}
+
+// What signing in again for an instance takes, from its labels. They are anyone's to
+// write who can reach Docker, so only the manifest's own shapes are taken.
+export function signInFor({ repo, githubApp, githubRepository }: Labels): SignInRequest {
+  const repositoryId = /^[1-9][0-9]{0,15}$/.test(githubRepository) ? Number(githubRepository) : undefined;
+  return {
+    repo,
+    ...(/^Iv[0-9A-Za-z.]{10,40}$/.test(githubApp) ? { clientId: githubApp } : {}),
+    ...(repositoryId !== undefined && Number.isSafeInteger(repositoryId) ? { repositoryId } : {}),
+  };
 }
 
 function checkOwner({ instance, owner, ownerId }: Labels, { owner: signed }: SignIn): void {

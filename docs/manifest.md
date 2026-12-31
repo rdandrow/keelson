@@ -29,6 +29,7 @@ project:
 
 github:
   app_client_id: Iv23liAbCdEfGhIjKlMnOp   # your team's GitHub App (public, not a secret)
+  repository_id: 1296269        # needed for a private repository only
 
 runtime: claude-code            # the only runtime until stretch goal S2
 
@@ -257,8 +258,11 @@ refused there (`docs/credentials.md`). Your model key is read each time from
 `KEELSON_MODEL_KEY_COMMAND`, a command that prints it, or else from `ANTHROPIC_API_KEY`,
 and is never stored.
 
-Until the second part of plan step 1.5 builds the sign-in, `up` refuses to run in the
-released command.
+`up` signs you in to GitHub by a code it prints, through the app `github.app_client_id`
+names, and refuses without one. A private repository also needs `github.repository_id`,
+and `up` is then given the path of the checkout's `keelson.yaml`, not the repository's
+URL: the manifest names the app, and can't be read from GitHub before signing in.
+`keelson build` asks for the same sign-in when it can't read the repository without it.
 
 ## Fields
 
@@ -297,6 +301,7 @@ with no default and "no" under Required is simply absent when left out.
 | `limits.budget.warn_usd` | no | | 6.2 | Warn the owner when the instance has spent this much. Must be less than `pause_usd` |
 | `limits.budget.pause_usd` | no | | 3.7, 6.2 | The broker refuses model requests once the instance has spent this much. There is no default, and prompt-free mode is refused without it |
 | `github.app_client_id` | with `github` | | 1.5 | The client ID of the GitHub App owners sign in through at `up`, which starts with `Iv`. Each team registers its own app (plan D31, `docs/credentials.md`). It is public. The app's client secret and private key are never needed, and never go here. `up` refuses without it |
+| `github.repository_id` | for a private repository | | 1.5 | The number GitHub gives `project.repo`: `gh api repos/<owner>/<name> --jq .id` prints it. A sign-in is limited to one repository by this number, and GitHub gives a private repository's only to someone signed in, so `up` can't look it up first. Once signed in, `up` checks that the number is `project.repo`'s and that the sign-in reaches nothing else, and stops if not. Without the field, the number is looked up, which works for a public repository only |
 | `tracker.kind` | with `tracker` | | Phase 5 | After V1. `github-issues` is the only value |
 
 Phase 2 (step 2.1) may still change `test_env`.

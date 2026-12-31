@@ -10,7 +10,7 @@ import { managedSettings, setupScript } from "./image.ts";
 import type { Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { checkLock, instanceImages, type ImageOptions } from "./refresh.ts";
-import { Failure, type ExecResult, type Tools } from "./tools.ts";
+import { Failure, type ExecOptions, type ExecResult, type Tools } from "./tools.ts";
 
 const hex = (c: string, n = 64) => c.repeat(n);
 const LOCKED = hex("1", 40);
@@ -43,6 +43,7 @@ const lock = (more: Partial<Lock> = {}): Lock => ({
 // reply. The image holds `given`'s rules, and a build's image holds `commit`.
 function fake(given: Manifest, commit = MOVED, answer: (args: readonly string[]) => Partial<ExecResult> | undefined = () => undefined) {
   const calls: (readonly string[])[] = [];
+  const options: ExecOptions[] = [];
   let inputs: string | undefined;
   const reply = (args: readonly string[]): Partial<ExecResult> => {
     if (args[0] === "ls-remote") return { stdout: `${MOVED}\t${args.at(-1)}\n` };
@@ -57,21 +58,22 @@ function fake(given: Manifest, commit = MOVED, answer: (args: readonly string[])
     return {};
   };
   const tools: Tools = {
-    async exec(_command, args) {
+    async exec(_command, args, given = {}) {
       calls.push(args);
+      options.push(given);
       return { code: 0, stdout: "", stderr: "", ...reply(args), ...answer(args) };
     },
     fetchText: async () => "",
     log() {},
   };
-  return { tools, calls, inputs: () => inputs, build: () => calls.find((c) => c[0] === "buildx") };
+  return { tools, calls, options, inputs: () => inputs, build: () => calls.find((c) => c[0] === "buildx") };
 }
 
 const options = (more: Partial<ImageOptions> = {}): ImageOptions => ({
   manifest: manifest(),
   lock: lock(),
   platform: "linux/arm64",
-  labels: { instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", created: "2026-01-01T00:00:00Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h", githubApp: "" },
+  labels: { instance: "sample-1", owner: "someone", ownerId: "7", project: "sample", repo: "https://github.com/example/sample", created: "2026-01-01T00:00:00Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "" },
   keelsonRoot: fileURLToPath(new URL("..", import.meta.url)),
   ...more,
 });
@@ -99,6 +101,24 @@ test("a base branch that moved gets an image of the instance's own, on the locke
     "keelson.instance=sample-1", "keelson.owner_id=7", `keelson.commit=${MOVED}`,
   ]) assert.ok(build.includes(arg), arg);
   assert.equal(f.inputs(), "package.json\na b.txt\n");
+});
+
+test("with the owner's sign-in, the base branch is read and cloned with it, as a secret of the build", async () => {
+  const TOKEN = "ghu_0123456789abcdefghij";
+  const f = fake(manifest());
+  await instanceImages(options({ token: TOKEN }), f.tools);
+  const read = f.options[f.calls.findIndex((c) => c[0] === "ls-remote")];
+  assert.equal(read?.env?.["GIT_CONFIG_KEY_0"], "http.https://github.com/example/sample.extraheader");
+  const at = f.calls.findIndex((c) => c[0] === "buildx");
+  const build = f.calls[at] as readonly string[];
+  assert.equal(build[build.indexOf("--secret") + 1], "id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN");
+  assert.deepEqual(f.options[at]?.env, { KEELSON_GIT_TOKEN: TOKEN });
+  assert.ok(!JSON.stringify(f.calls).includes(TOKEN));
+  // Without one, nothing is added.
+  const plain = fake(manifest());
+  await instanceImages(options(), plain.tools);
+  assert.ok(!plain.build()?.includes("--secret"));
+  assert.ok(plain.options.every((o) => o.env?.["KEELSON_GIT_TOKEN"] === undefined && o.env?.["GIT_CONFIG_COUNT"] === undefined));
 });
 
 test("--source builds from the checkout even at the locked commit, which only the image can say", async (t: TestContext) => {

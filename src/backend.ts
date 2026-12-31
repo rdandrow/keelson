@@ -39,6 +39,8 @@ export interface Labels {
   // The manifest's github.app_client_id, or "" when it names none: what signing in
   // again for the instance takes. It is public.
   githubApp: string;
+  // Its github.repository_id, or "" when it gives none.
+  githubRepository: string;
 }
 
 export interface Spec {

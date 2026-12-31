@@ -58,6 +58,7 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
     },
     async repository(repo, access) {
       w.calls.push(`repository ${repo.owner}/${repo.name}${access === undefined ? "" : " with a token"}`);
+      if (repo.name === "hidden") return access === undefined ? undefined : { id: 42, private: true };
       return repo.name === "sample" ? { id: 1296269, private: false } : undefined;
     },
     ...more,
@@ -104,6 +105,25 @@ test("a token that reaches anything but the project's repository is never handed
   }
   const unclear = world(t, { reach: async () => { throw new Failure("GitHub didn't say clearly what the sign-in reaches"); } });
   await assert.rejects(unclear.identity.signIn(REQUEST), failure(/didn't say clearly/));
+});
+
+test("a private repository is signed in for by the number its manifest gives, which is then checked to be its own", async (t) => {
+  const hidden = { repo: "https://github.com/example/hidden", clientId: CLIENT };
+  const { w, identity } = world(t);
+  w.reach = [42];
+  const signed = await identity.signIn({ ...hidden, repositoryId: 42 });
+  assert.equal(signed.credentials.github?.value, "ghu_access1");
+  // Nothing is asked before there is a token: GitHub wouldn't say.
+  assert.deepEqual(w.calls, [`code ${CLIENT}`, `token ${CLIENT} 42`, "user ghu_access1", "repository example/hidden with a token", "reach ghu_access1"]);
+  await identity.keep("hidden-1a2b3c4d", signed);
+  assert.equal((JSON.parse(w.held.get("hidden-1a2b3c4d") ?? "") as { repository_id: number }).repository_id, 42);
+  // The number of another repository the owner can reach: the token is limited to that one, and isn't used.
+  w.reach = [1296269];
+  await assert.rejects(identity.signIn({ ...hidden, repositoryId: 1296269 }), failure(/^github\.repository_id in keelson\.yaml is 1296269, and example\/hidden is number 42 on GitHub$/));
+  // A repository the account can't see even signed in.
+  await assert.rejects(identity.signIn({ repo: "https://github.com/example/nowhere", clientId: CLIENT, repositoryId: 7 }), failure(/^GitHub shows your account no repository example\/nowhere$/));
+  // Without the number, the message says how to get it.
+  await assert.rejects(identity.signIn(hidden), failure(/^GitHub shows no repository example\/hidden to someone who hasn't signed in\. If it is private, add its number to keelson\.yaml as github\.repository_id: gh api repos\/example\/hidden --jq \.id prints it$/));
 });
 
 test("what a sign-in needs is asked for before GitHub is", async (t) => {

@@ -20,10 +20,11 @@ export interface SignIn {
 }
 
 // What a sign-in is asked for: the manifest's project.repo, and its
-// github.app_client_id when it names one.
+// github.app_client_id and github.repository_id when it gives them.
 export interface SignInRequest {
   repo: string;
   clientId?: string;
+  repositoryId?: number;
 }
 
 export interface Identity {

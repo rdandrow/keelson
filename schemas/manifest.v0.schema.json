@@ -265,6 +265,11 @@
           "type": "string",
           "pattern": "^Iv[0-9A-Za-z.]{10,40}$",
           "description": "a GitHub App's client ID, which starts with Iv (it is public: never the app's client secret or private key)"
+        },
+        "repository_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
         }
       }
     },
