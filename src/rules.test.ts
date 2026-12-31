@@ -59,9 +59,10 @@ test("with the owner's sign-in, every request to the repository carries it, and 
   const watching = (given: string | undefined): Tools => ({
     ...tools,
     exec: (command, args, options = {}) => {
-      seen.push({ args, key: options.env?.["GIT_CONFIG_KEY_0"] });
+      seen.push({ args, key: options.env?.["GIT_CONFIG_KEY_1"] });
       assert.equal(options.env?.["GIT_TERMINAL_PROMPT"], "0");
-      assert.equal(options.env?.["GIT_CONFIG_COUNT"], given === undefined ? undefined : "2");
+      assert.equal(options.env?.["GIT_CONFIG_KEY_0"], "credential.helper");
+      assert.equal(options.env?.["GIT_CONFIG_COUNT"], given === undefined ? "1" : "3");
       return tools.exec(command, args, options);
     },
   });

@@ -25,6 +25,18 @@ export interface SignInRequest {
   repo: string;
   clientId?: string;
   repositoryId?: number;
+  // The sign-in is for GitHub alone (a build's clone, or proof of who removes an
+  // instance): the model key isn't read, so a command that prints it can't fail this.
+  githubOnly?: boolean;
+}
+
+// What a command needs of a kept sign-in.
+export interface Need {
+  // Only who the owner is: nothing is renewed, and the model key isn't read.
+  proof?: boolean;
+  // How long the GitHub token must still be good for, in milliseconds: one with less
+  // left is renewed first, since nothing renews it while a session runs.
+  lasting?: number;
 }
 
 export interface Identity {
@@ -35,7 +47,7 @@ export interface Identity {
   keep(instance: string, signIn: SignIn): Promise<void>;
   // The instance's sign-in, if this machine holds it. Holding it is the proof of
   // being the instance's owner.
-  stored(instance: string): Promise<Credentials | undefined>;
+  stored(instance: string, need?: Need): Promise<Credentials | undefined>;
   forget(instance: string): Promise<void>;
   // Whether `stored` got the instance a new token in this command: its keeper still holds
   // the old one.

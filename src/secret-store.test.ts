@@ -191,6 +191,45 @@ test("a keychain that fails says so without the secret, and a missing one isn't 
   const broken = fake(({ args }) => (args[0] === "find-generic-password" ? { code: 36, stderr: "security: SecKeychainSearchCopyNext: User interaction is not allowed. SECRET" } : { code: 1, stderr: "SECRET in an error" }));
   const store = await secretStore({ platform: "darwin", tools: broken.tools, directory: directory(t) });
   await assert.rejects(store.get("sample-1a2b3c4d"), failure(/^can't read the sign-in of sample-1a2b3c4d from the keychain \(security exited with 36\)$/));
-  await assert.rejects(store.set("sample-1a2b3c4d", SECRET), failure(/^can't keep the sign-in of sample-1a2b3c4d in the keychain \(security exited with 1\)$/));
   await assert.rejects(store.delete("sample-1a2b3c4d"), failure(/^can't delete the sign-in of sample-1a2b3c4d from the keychain \(security exited with 1\)$/));
+});
+
+test("a keychain that doesn't take a sign-in leaves it to a file, and a sign-in is found and deleted wherever it is", async (t) => {
+  // A Mac reached over SSH: the keychain is there, and locked for the session.
+  let locked = true;
+  const k = keychain("security");
+  const plain = k.tools.exec;
+  k.tools.exec = async (command, args, options) => (locked ? { code: 36, stdout: "", stderr: "User interaction is not allowed. SECRET" } : plain(command, args, options));
+  const dir = directory(t);
+  const store = await secretStore({ platform: "darwin", tools: k.tools, directory: dir });
+  await store.set("sample-1a2b3c4d", SECRET);
+  assert.deepEqual(k.logs, [`the keychain didn't take the sign-in of sample-1a2b3c4d (security exited with 36), so it is kept in a file only you can read, in ${dir}`]);
+  assert.equal(readFileSync(join(dir, "sample-1a2b3c4d"), "utf8"), SECRET);
+  // It is read back while the keychain still refuses, and at the desk, where it answers.
+  assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
+  locked = false;
+  assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
+  // Kept again where the keychain answers, it is in the keychain alone.
+  await store.set("sample-1a2b3c4d", "renewed");
+  assert.deepEqual([k.held.size, readdirSync(dir)], [1, []]);
+  assert.equal(await store.get("sample-1a2b3c4d"), "renewed");
+  // Deleting takes it from both: a file left behind would hold a token good for months.
+  locked = true;
+  await store.set("sample-1a2b3c4d", SECRET);
+  locked = false;
+  await store.delete("sample-1a2b3c4d");
+  assert.deepEqual([k.held.size, readdirSync(dir)], [0, []]);
+  assert.equal(await store.get("sample-1a2b3c4d"), undefined);
+});
+
+test("on Linux a file left by a session with no keyring is found and deleted from one that has it", async (t) => {
+  const dir = directory(t);
+  const none = await secretStore({ platform: "linux", tools: fake(() => ({ code: 127 })).tools, directory: dir });
+  await none.set("sample-1a2b3c4d", SECRET);
+  const k = keychain("secret-tool");
+  const store = await secretStore({ platform: "linux", tools: k.tools, directory: dir });
+  assert.equal(store.kind, "keyring");
+  assert.equal(await store.get("sample-1a2b3c4d"), SECRET);
+  await store.delete("sample-1a2b3c4d");
+  assert.deepEqual(readdirSync(dir), []);
 });

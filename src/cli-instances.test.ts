@@ -161,7 +161,7 @@ test("up --resume signs in through the app the removed instance named, then read
   const identity = fakeIdentity({
     signIn: async (request) => (steps.push(`sign in ${JSON.stringify(request)}`), { owner: { login: "someone", id: 1 }, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }),
   });
-  const tools = { ...f.tools, exec: async (command: string, args: readonly string[], options: { env?: Record<string, string> } = {}) => (steps.push(`${command} ${args[0]} ${options.env?.["GIT_CONFIG_KEY_0"] ?? "unsigned"}`), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
+  const tools = { ...f.tools, exec: async (command: string, args: readonly string[], options: { env?: Record<string, string> } = {}) => (steps.push(`${command} ${args[0]} ${options.env?.["GIT_CONFIG_KEY_1"] ?? "unsigned"}`), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
   const r = await main(["up", "--resume", "sample-1"], { ...f, identity, tools, backend: { ...(f.backend as Backend), list: async () => [] } });
   // No hint about a manifest: the sign-in was there, and the failure is the network's.
   assert.equal(r.stderr, "keelson: can't read https://github.com/example/sample: no network\n");

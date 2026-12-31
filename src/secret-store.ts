@@ -67,7 +67,7 @@ const NOT_FOUND = 44;
 
 function keychain(tools: Tools): SecretStore {
   const run = runner(tools, "security");
-  const failed = (what: string, name: string, r: ExecResult) => new Failure(`can't ${what} the sign-in of ${name} ${what === "keep" ? "in" : "from"} the keychain (security exited with ${r.code})`);
+  const failed = (what: string, name: string, r: ExecResult) => new Refused(`can't ${what} the sign-in of ${name} ${what === "keep" ? "in" : "from"} the keychain (security exited with ${r.code})`, `security exited with ${r.code}`);
   return {
     kind: "keychain",
     async get(name) {
@@ -91,7 +91,7 @@ function keychain(tools: Tools): SecretStore {
 
 function keyring(run: Run): SecretStore {
   const of = (name: string) => ["service", SERVICE, "account", check(name)];
-  const failed = (what: string, name: string, r: ExecResult) => new Failure(`can't ${what} the sign-in of ${name} ${what === "keep" ? "in" : "from"} the keyring (secret-tool exited with ${r.code})`);
+  const failed = (what: string, name: string, r: ExecResult) => new Refused(`can't ${what} the sign-in of ${name} ${what === "keep" ? "in" : "from"} the keyring (secret-tool exited with ${r.code})`, `secret-tool exited with ${r.code}`);
   return {
     kind: "keyring",
     async get(name) {
@@ -164,15 +164,65 @@ function files(directory: string): SecretStore {
   };
 }
 
+// A keychain with the files behind it. A sign-in the keychain doesn't take is kept in a
+// file, and the owner is told. One is looked for in both, and deleted from both: a
+// file a session without the keychain left would otherwise outlive its instance, with
+// a token good for months in it.
+function behind(first: SecretStore, second: SecretStore, directory: string, tools: Tools): SecretStore {
+  return {
+    kind: first.kind,
+    async get(name) {
+      let failed: unknown;
+      try {
+        const value = await first.get(name);
+        if (value !== undefined) return value;
+      } catch (e) {
+        failed = e;
+      }
+      const value = await second.get(name);
+      if (value === undefined && failed !== undefined) throw failed;
+      return value;
+    },
+    async set(name, value) {
+      try {
+        await first.set(name, value);
+      } catch (e) {
+        if (!(e instanceof Refused)) throw e;
+        await second.set(name, value);
+        tools.log(`the ${first.kind} didn't take the sign-in of ${name} (${e.why}), so it is kept in a file only you can read, in ${escapeText(directory)}`);
+        return;
+      }
+      await second.delete(name);
+    },
+    async delete(name) {
+      // The file first: it is the one that can always be reached.
+      await second.delete(name);
+      await first.delete(name);
+    },
+  };
+}
+
+// A keychain's own refusal, as against a value Keelson won't give it.
+class Refused extends Failure {
+  why: string;
+  constructor(text: string, why: string) {
+    super(text);
+    this.why = why;
+  }
+}
+
 // The store for this machine. On Linux the keyring is asked for a name it can't hold:
 // a keyring that answers "no" is one that works, and anything else (the program isn't
 // installed, no service runs, the keyring is locked) means files.
+//
+// A keychain can answer in one session and not in the next (a desk, then SSH), so the
+// files stand behind it: see `behind`.
 export async function secretStore({ platform, tools, directory }: SecretStoreOptions): Promise<SecretStore> {
-  if (platform === "darwin") return keychain(tools);
+  if (platform === "darwin") return behind(keychain(tools), files(directory), directory, tools);
   if (platform === "linux") {
     const run = runner(tools, "secret-tool");
     const probe = await run(["lookup", "service", SERVICE, "account", "keelson-probe"]);
-    if ((probe.code === 0 || probe.code === 1) && probe.stderr.trim() === "") return keyring(run);
+    if ((probe.code === 0 || probe.code === 1) && probe.stderr.trim() === "") return behind(keyring(run), files(directory), directory, tools);
     tools.log(`no keyring answers on this machine, so sign-ins are kept in files only you can read, in ${escapeText(directory)}`);
   }
   return files(directory);

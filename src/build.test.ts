@@ -163,8 +163,12 @@ test("the project image is built from the pinned base, runtime and source, one p
   assert.ok(!existsSync(context));
   const git = f.calls.find((c) => c.command === "git") as Call;
   assert.equal(git.options.cwd, context);
-  assert.deepEqual(git.options.env, { GIT_TERMINAL_PROMPT: "0" });
+  // It asks nothing, and uses none of the sign-ins this machine's Git holds.
+  assert.deepEqual(git.options.env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
   assert.deepEqual(git.args.slice(0, 2), ["ls-remote", "--"]);
+  // The project's own repository is read the same way as a marketplace.
+  assert.deepEqual(f.calls.filter((c) => c.command === "git").map((c) => c.options.env?.["GIT_CONFIG_KEY_0"]), ["credential.helper", "credential.helper"]);
+  assert.ok(f.calls.some((c) => c.command === "git" && c.args.at(-1) === "refs/heads/main"));
 });
 
 test("a later build keeps the lock file's base digest, marketplace commits and checksums", async () => {
@@ -407,14 +411,14 @@ test("a repository that can't be read is signed in for, and the token is the clo
   const TOKEN = "ghu_0123456789abcdefghij";
   let asked = 0;
   const signIn = async () => (asked++, TOKEN);
-  const hidden = (c: Call) => (c.args.at(-1) === "refs/heads/main" && c.options.env?.["GIT_CONFIG_COUNT"] === undefined ? { code: 128, stderr: "fatal: could not read Username\n" } : undefined);
+  const hidden = (c: Call) => (c.args.at(-1) === "refs/heads/main" && c.options.env?.["GIT_CONFIG_KEY_1"] === undefined ? { code: 128, stderr: "fatal: could not read Username\n" } : undefined);
   const f = fake(hidden);
   const built = await build(options({ signIn }), f.tools);
   assert.ok(built.ok);
   assert.equal(asked, 1);
   const reads = f.calls.filter((c) => c.command === "git" && c.args.at(-1) === "refs/heads/main");
-  assert.deepEqual(reads.map((c) => Object.keys(c.options.env ?? {}).some((k) => k.startsWith("GIT_CONFIG_KEY"))), [false, true]);
-  assert.equal(reads[1]?.options.env?.["GIT_CONFIG_KEY_0"], "http.https://github.com/example/sample.extraheader");
+  assert.deepEqual(reads.map((c) => c.options.env?.["GIT_CONFIG_KEY_1"] !== undefined), [false, true]);
+  assert.equal(reads[1]?.options.env?.["GIT_CONFIG_KEY_1"], "http.https://github.com/example/sample.extraheader");
   // The project's build has the secret, by a variable's name. The keeper's clones nothing.
   const [project, keeper] = f.calls.filter(isBuild) as [Call, Call];
   assert.equal(project.args[project.args.indexOf("--secret") + 1], "id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN");
@@ -424,7 +428,7 @@ test("a repository that can't be read is signed in for, and the token is the clo
   // No argument of any command, and nothing the build returns, holds the token.
   assert.ok(!JSON.stringify([f.calls.map((c) => c.args), built]).includes(TOKEN));
   // The marketplaces are public, and are read without it.
-  assert.equal(f.calls.find((c) => c.args.at(-1) === "HEAD")?.options.env?.["GIT_CONFIG_COUNT"], undefined);
+  assert.deepEqual(f.calls.find((c) => c.args.at(-1) === "HEAD")?.options.env, { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
 
   // One that can be read asks for no sign-in, and neither does a checkout.
   asked = 0;

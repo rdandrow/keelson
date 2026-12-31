@@ -29,6 +29,7 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
     now: START,
     engine: "engine-a",
     model: { value: "sk-ant-model-key" } as { value: string } | undefined,
+    modelKey: undefined as (() => Promise<{ value: string } | undefined>) | undefined,
     logs: [] as string[],
     calls: [] as string[],
     held: new Map<string, string>(),
@@ -73,7 +74,7 @@ function world(t: TestContext, more: Partial<GitHub> = {}) {
     github, store, directory,
     now: () => w.now,
     log: (line) => void w.logs.push(line),
-    modelKey: async () => w.model,
+    modelKey: async () => (w.modelKey === undefined ? w.model : w.modelKey()),
     engine: async () => w.engine,
   });
   return { ...w, w, identity, directory, store };
@@ -192,7 +193,9 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
     w.reach = reach;
     w.logs.length = 0;
     const stored = await identity.stored("sample-1a2b3c4d");
-    assert.equal(stored?.github?.value.startsWith("ghu_"), true, what);
+    // The old token, run out: one that reaches too much is kept nowhere and goes nowhere.
+    assert.equal(stored?.github?.value, "ghu_access1", what);
+    assert.ok(!(w.held.get("sample-1a2b3c4d") ?? "").includes("ghu_access2"), what);
     assert.ok(Date.parse(stored?.github?.expires_at ?? "") <= w.now, what);
     assert.deepEqual(stored?.model, { value: "sk-ant-model-key" }, what);
     assert.equal(w.logs.length, said === undefined ? 0 : 1, what);
@@ -208,6 +211,47 @@ test("a renewal that fails leaves GitHub expired for the instance, and the owner
   assert.deepEqual(w.calls, []);
 });
 
+test("a command is given only what it needs: proof asks nothing of GitHub or the model key, and a long session renews first", async (t) => {
+  const { w, identity } = world(t);
+  const signed = await identity.signIn(REQUEST);
+  await identity.keep("sample-1a2b3c4d", signed);
+  // The command that prints the model key fails: removing an instance doesn't need it.
+  let asked = 0;
+  w.modelKey = async () => (asked++, Promise.reject(new Failure("KEELSON_MODEL_KEY_COMMAND failed (exit 1), so there is no model key")));
+  w.now += 9 * HOUR;
+  w.calls.length = 0;
+  assert.deepEqual(await identity.stored("sample-1a2b3c4d", { proof: true }), { github: signed.credentials.github, model: null });
+  assert.equal((await identity.signIn({ ...REQUEST, githubOnly: true })).credentials.model, null);
+  assert.deepEqual([asked, w.calls.filter((c) => c.startsWith("refresh"))], [0, []]);
+  await assert.rejects(identity.stored("sample-1a2b3c4d"), failure(/there is no model key/));
+
+  // A token with ten minutes left is good for a command, and not for an hour's run.
+  const later = world(t);
+  await later.identity.keep("sample-1a2b3c4d", await later.identity.signIn(REQUEST));
+  later.w.now += 8 * HOUR - 600_000;
+  later.w.calls.length = 0;
+  assert.equal((await later.identity.stored("sample-1a2b3c4d"))?.github?.value, "ghu_access1");
+  assert.equal((await later.identity.stored("sample-1a2b3c4d", { lasting: 300_000 }))?.github?.value, "ghu_access1");
+  assert.deepEqual(later.w.calls, []);
+  assert.equal((await later.identity.stored("sample-1a2b3c4d", { lasting: HOUR }))?.github?.value, "ghu_access2");
+  assert.equal(later.identity.renewed("sample-1a2b3c4d"), true);
+  // A run longer than a token lasts doesn't renew one that was just renewed, at every command.
+  later.w.calls.length = 0;
+  assert.equal((await later.identity.stored("sample-1a2b3c4d", { lasting: 24 * HOUR }))?.github?.value, "ghu_access2");
+  assert.deepEqual(later.w.calls, []);
+  // GitHub's own refusal of a renewal ends the old token with it, good or not.
+  const ended = world(t, { refresh: async () => { throw new SignInAgain("GitHub no longer takes this sign-in (bad_refresh_token)"); } });
+  await ended.identity.keep("sample-1a2b3c4d", await ended.identity.signIn(REQUEST));
+  ended.w.now += 8 * HOUR - 600_000;
+  assert.equal((await ended.identity.stored("sample-1a2b3c4d", { lasting: HOUR }))?.github?.expires_at, new Date(ended.w.now).toISOString());
+  // One that can't be renewed for now is used for as long as it is good.
+  const offline = world(t, { refresh: async () => { throw new Failure("GitHub couldn't be reached for the renewal"); } });
+  await offline.identity.keep("sample-1a2b3c4d", await offline.identity.signIn(REQUEST));
+  offline.w.now += 8 * HOUR - 600_000;
+  const asIs = await offline.identity.stored("sample-1a2b3c4d", { lasting: HOUR });
+  assert.deepEqual(asIs?.github, { value: "ghu_access1", expires_at: "2026-01-01T08:00:00.000Z" });
+});
+
 test("what is kept under a name but isn't a sign-in is as good as none", async (t) => {
   const { w, identity } = world(t);
   await identity.keep("sample-1a2b3c4d", await identity.signIn(REQUEST));
@@ -221,7 +265,7 @@ test("what is kept under a name but isn't a sign-in is as good as none", async (
 });
 
 test("sign-ins of instances that are gone from this engine are deleted, and no other's", async (t) => {
-  const { w, identity, directory } = world(t);
+  const { w, identity, directory, store } = world(t);
   for (const id of ["here-00000001", "gone-00000002"]) await identity.keep(id, await identity.signIn(REQUEST));
   w.engine = "engine-b";
   await identity.keep("other-00000003", await identity.signIn(REQUEST));
@@ -236,9 +280,21 @@ test("sign-ins of instances that are gone from this engine are deleted, and no o
   assert.deepEqual([...w.held.keys()].sort(), ["here-00000001", "new-00000004"]);
   assert.deepEqual(JSON.parse(readFileSync(join(directory, "index.json"), "utf8")), { "here-00000001": { engine: "engine-a", at: START }, "new-00000004": { engine: "engine-a", at: START + 1000 } });
   await identity.forget("new-00000004");
-  // A list that can't be read, or a store that fails, stops no command.
-  writeFileSync(join(directory, "index.json"), "not json");
+  // A list that can't be read as one (a write a power cut ended) is started again, and
+  // stops no command: not a sweep, and not the next sign-in kept.
+  for (const text of ["", "not json", "[]"]) {
+    writeFileSync(join(directory, "index.json"), text);
+    await identity.sweep([], w.now);
+    assert.deepEqual([...w.held.keys()], ["here-00000001"]);
+    assert.match(w.logs.at(-1) ?? "", /^the list of sign-ins, .*index\.json, couldn't be read as one, and is started again$/);
+    await identity.keep("kept-00000005", await identity.signIn(REQUEST));
+    assert.deepEqual(JSON.parse(readFileSync(join(directory, "index.json"), "utf8")), { "kept-00000005": { engine: "engine-a", at: w.now } });
+    await identity.forget("kept-00000005");
+  }
+  // A store that fails stops no command either.
+  await identity.keep("gone-00000006", await identity.signIn(REQUEST));
+  w.now += 1000;
+  store.delete = async () => Promise.reject(new Failure("can't delete the sign-in from the keychain"));
   await identity.sweep([], w.now);
-  assert.deepEqual([...w.held.keys()], ["here-00000001"]);
-  assert.match(w.logs.at(-1) ?? "", /^sign-ins of removed instances weren't looked for: /);
+  assert.equal(w.logs.at(-1), "sign-ins of removed instances weren't looked for: can't delete the sign-in from the keychain");
 });

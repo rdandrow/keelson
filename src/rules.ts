@@ -7,7 +7,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gitAuth } from "./git-auth.ts";
+import { GIT_ALONE, gitAuth } from "./git-auth.ts";
 import { LOCK_FILE, validateLock, type Lock } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
@@ -35,7 +35,7 @@ export async function readRules(repo: string, keelsonVersion: string, tools: Too
   const dir = mkdtempSync(join(tmpdir(), "keelson-rules-"));
   try {
     const plain = execIn(tools, dir);
-    const auth = token === undefined ? {} : gitAuth(url, token);
+    const auth = token === undefined ? GIT_ALONE : gitAuth(url, token);
     const exec: Exec = (command, args, options = {}) => plain(command, args, { ...options, env: { ...options.env, ...auth } });
     await git(exec, "make a temporary repository", ["init", "--quiet", "--bare", "."]);
     // The base branch is named in the manifest, and the manifest is read from the base
@@ -63,10 +63,8 @@ export async function readRules(repo: string, keelsonVersion: string, tools: Too
   }
 }
 
-const QUIET = { env: { GIT_TERMINAL_PROMPT: "0" } };
-
 async function git(exec: Exec, what: string, args: readonly string[]): Promise<string> {
-  const r = await exec("git", args, QUIET);
+  const r = await exec("git", args);
   if (r.code !== 0) throw new Failure(`can't ${what}: ${escapeText(firstLine(r.stderr))}`);
   return r.stdout;
 }

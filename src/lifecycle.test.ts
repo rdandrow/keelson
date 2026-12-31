@@ -132,7 +132,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   const reads: (string | undefined)[] = [];
   const tools: Tools = {
     async exec(_command, args, given = {}) {
-      if (args[0] === "ls-remote") return ok({ stdout: `${COMMIT}\t${args.at(-1)}\n`, ...(void reads.push(given.env?.["GIT_CONFIG_KEY_0"]), {}) });
+      if (args[0] === "ls-remote") return ok({ stdout: `${COMMIT}\t${args.at(-1)}\n`, ...(void reads.push(given.env?.["GIT_CONFIG_KEY_1"]), {}) });
       if (args[0] === "info") return ok({ stdout: "io.containerd.snapshotter" });
       if (args[0] === "run") return ok({ stdout: setupScript([]) + managedSettings(manifest) });
       if (args[0] === "image") images++;
@@ -249,7 +249,8 @@ test("a sign-in is asked for with the project's repository and its GitHub App, a
   w.kept.clear();
   await down(labels.instance, { discard: true }, w.ctx);
   const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
-  assert.deepEqual(asked, [request, request]);
+  // Removing needs to know who asks, and no model key.
+  assert.deepEqual(asked, [request, { ...request, githubOnly: true }]);
   // A manifest that names none says so to the sign-in, and a label that isn't an ID's shape isn't passed on.
   asked.length = 0;
   const none = await up(RULES, {}, w.ctx);
@@ -259,7 +260,7 @@ test("a sign-in is asked for with the project's repository and its GitHub App, a
   odd.labels = { ...odd.labels, githubApp: "https://example.com/another-app", githubRepository: "1e3" };
   w.kept.clear();
   await down(none.instance, { discard: true }, w.ctx);
-  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample" }]);
+  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample", githubOnly: true }]);
 });
 
 test("the base branch is read with the owner's sign-in, and without one when the sign-in gave none", async () => {
@@ -453,6 +454,31 @@ test("one instance that can't be unlocked doesn't stop the others being listed",
   w.ctx.identity.stored = async (id) => (id === w.id ? { github: { value: "x", expires_at: "2020-01-01T00:00:00Z" }, model: null } : stored(id));
   assert.deepEqual(await statuses(w.ctx), [["locked", "github", "model"], ["running"]]);
   assert.match(w.logs.at(-1) ?? "", /is still locked/);
+});
+
+test("a sign-in that can't be read keeps one instance locked, and the others are still listed", async () => {
+  const w = await running();
+  await up(RULES, {}, w.ctx);
+  await w.ctx.backend.start(w.id, "keeper");
+  const { stored } = w.ctx.identity;
+  w.ctx.identity.stored = async (id) => (id === w.id ? Promise.reject(new Failure("can't read the sign-in of it from the keychain (security exited with 36)")) : stored(id));
+  assert.deepEqual(await statuses(w.ctx), [["locked", "github", "model"], ["running"]]);
+  assert.match(w.logs.at(-1) ?? "", /^can't read the sign-in of it from the keychain/);
+});
+
+test("each command asks of a kept sign-in only what it needs", async () => {
+  const w = await running();
+  const needs: unknown[] = [];
+  const { stored } = w.ctx.identity;
+  w.ctx.identity.stored = async (id, need) => (needs.push(need), stored(id, need));
+  // A terminal has no limit, so an hour; a run has its own; removing needs proof alone.
+  const group = w.groups.get(w.id);
+  assert.ok(group);
+  group.labels = { ...group.labels, runMaxTime: "2h" };
+  await attach(w.id, CLAUDE, w.ctx);
+  await run(w.id, "a task", { resume: false }, w.ctx).catch(() => undefined);
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual(needs, [{ lasting: 3_600_000 }, { lasting: 7_200_000 }, { proof: true }]);
 });
 
 test("attach refuses a stopped instance and says how to start it", async () => {

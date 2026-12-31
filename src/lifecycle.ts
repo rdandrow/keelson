@@ -325,6 +325,9 @@ async function unlock(id: string, credentials: Credentials, ctx: Context): Promi
   if (status.unlogged !== undefined) throw new Failure(cantLog(id, status.unlogged));
 }
 
+// A terminal session has no limit: the token is renewed when under an hour of it is left.
+const ATTACH_LASTING_MS = 3_600_000;
+
 const cantLog = (id: string, why: string) => `the event log of ${id} can't be written, so nothing new runs in it: ${escapeText(why)}`;
 
 const ended = (agent: PartState) => agent === "stopped" || agent === "created" || agent === "missing";
@@ -392,9 +395,10 @@ export async function list(ctx: Context): Promise<Instance[]> {
     }
     if (instance.status !== "locked") continue;
     const { instance: id } = instance.group.labels;
-    const credentials = await ctx.identity.stored(id);
-    if (credentials === undefined) continue;
     try {
+      // A store that can't be read is one instance's trouble too.
+      const credentials = await ctx.identity.stored(id);
+      if (credentials === undefined) continue;
       await unlock(id, credentials, ctx);
       instance.status = "running";
       instance.locked = [];
@@ -419,15 +423,16 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // signing in again as the account that made it. Ones that expired still prove who the
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
-async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
-  const { instance: id, repo } = group.labels;
-  const stored = await ctx.identity.stored(id);
+// `lasting` is how long the GitHub token must still be good for.
+async function authorize({ group }: Instance, ctx: Context, use = true, lasting = 0): Promise<{ credentials: Credentials; renewed: boolean }> {
+  const { instance: id } = group.labels;
+  const stored = await ctx.identity.stored(id, use ? { lasting } : { proof: true });
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
     remember(ownerOf(group.labels), ctx);
     return { credentials: stored, renewed: ctx.identity.renewed?.(id) ?? false };
   }
-  const signed = await signIn(signInFor(group.labels), group.labels, ctx);
+  const signed = await signIn({ ...signInFor(group.labels), ...(use ? {} : { githubOnly: true }) }, group.labels, ctx);
   await ctx.identity.keep(id, signed);
   return { credentials: signed.credentials, renewed: true };
 }
@@ -481,14 +486,14 @@ export async function resume(id: string, ctx: Context): Promise<void> {
 }
 
 // An instance its owner can use now, unlocked if it has to be.
-async function usable(id: string, ctx: Context): Promise<Instance> {
+async function usable(id: string, ctx: Context, lasting: (labels: Labels) => number): Promise<Instance> {
   const instance = await find(id, ctx);
   const again = `Start it with keelson up --resume ${id}`;
   if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (instance.status === "unguarded") throw new Failure(`${id} had no running keeper, so it was stopped. ${again}`);
   if (instance.status === "stopped" || instance.status === "paused") throw new Failure(`${id} is ${instance.status}. ${again}`);
   if (instance.unlogged !== undefined) throw new Failure(cantLog(id, instance.unlogged));
-  const { credentials, renewed } = await authorize(instance, ctx);
+  const { credentials, renewed } = await authorize(instance, ctx, true, lasting(instance.group.labels));
   // A keeper that isn't locked keeps what it has, which can be newer than this
   // machine's copy: the owner may have signed in from another one.
   if (instance.status === "locked" || renewed) await unlock(id, credentials, ctx);
@@ -498,7 +503,7 @@ async function usable(id: string, ctx: Context): Promise<Instance> {
 // Opens the owner's terminal in the instance, on its latest conversation, a new one or a
 // shell. Returns the exit code of what ran.
 export async function attach(id: string, options: { shell: boolean; fresh: boolean }, ctx: Context): Promise<number> {
-  const { group } = await usable(id, ctx);
+  const { group } = await usable(id, ctx, () => ATTACH_LASTING_MS);
   const code = await ctx.backend.attach(id, "agent", options.shell ? SHELL : openSession(options.fresh));
   await saveSessions(group.labels, ctx.backend, ctx.store).catch(logged(ctx));
   return code;
@@ -506,7 +511,8 @@ export async function attach(id: string, options: { shell: boolean; fresh: boole
 
 // Runs one task with nobody watching, and returns when it has ended.
 export async function run(id: string, task: string, options: { resume: boolean }, ctx: Context): Promise<Outcome> {
-  const { group } = await usable(id, ctx);
+  // The GitHub token should outlast the run, which nothing renews it during.
+  const { group } = await usable(id, ctx, (labels) => runLimits(labels).maxSeconds * 1000);
   const limits = runLimits(group.labels);
   // Docker's command ends at an interrupt, and what it started in the instance doesn't.
   let ending: Promise<unknown> | undefined;

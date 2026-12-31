@@ -172,6 +172,29 @@ test("who a token is, and which repository a name is, are read from the API with
   await assert.rejects(refused.client.repository({ owner: "example", name: "sample" }, ACCESS), failure(/^GitHub answered the question of which repository example\/sample is with 401$/));
 });
 
+test("a request that gets no answer, or a server in trouble, doesn't end a sign-in the owner is in the middle of", async (t) => {
+  const g = await standIn(t, (s, count) => {
+    if (s.url === "/login/device/code") return { json: CODE };
+    if (count === 2) return { status: 503, text: "<html>Unicorn" };
+    if (count === 3) return { status: 502, json: { message: "SECRET" } };
+    return { json: TOKEN };
+  });
+  const token = await g.client.waitForToken(CLIENT, await g.client.requestCode(CLIENT), 1296269);
+  assert.equal(token.access.value, ACCESS);
+  assert.equal(g.seen.length, 4);
+  // If that is all there is until the code runs out, the reason given is the last one.
+  const down = await standIn(t, (s) => (s.url === "/login/device/code" ? { json: { ...CODE, expires_in: 12 } } : { status: 503, text: "" }));
+  await assert.rejects(down.client.waitForToken(CLIENT, await down.client.requestCode(CLIENT), 1), failure(/^GitHub answered the sign-in with 503$/));
+  // An answer that isn't the server's trouble still ends it, and isn't blamed on the app's settings.
+  const odd = await standIn(t, (s) => (s.url === "/login/device/code" ? { json: CODE } : { status: 404, json: {} }));
+  await assert.rejects(odd.client.waitForToken(CLIENT, await odd.client.requestCode(CLIENT), 1), failure(/^GitHub answered the sign-in with 404$/));
+  const settings = await standIn(t, (s) => (s.url === "/login/device/code" ? { json: CODE } : { json: { access_token: ACCESS, token_type: "bearer" } }));
+  await assert.rejects(settings.client.waitForToken(CLIENT, await settings.client.requestCode(CLIENT), 1), failure(/"Expire user authorization tokens" turned on$/));
+  // A managed user's login has an underscore.
+  const managed = await standIn(t, () => ({ json: { login: "mona_acme", id: 7 } }));
+  assert.deepEqual(await managed.client.user(ACCESS), { login: "mona_acme", id: 7 });
+});
+
 test("the repositories a token reaches are every one of every installation it can see", async (t) => {
   const page = (ids: number[], total: number) => ({ json: { total_count: total, repositories: ids.map((id) => ({ id, full_name: "SECRET" })) } });
   const many = Array.from({ length: 100 }, (_, i) => 1000 + i);

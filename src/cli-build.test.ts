@@ -65,7 +65,7 @@ test("build signs in for a repository it can't read, with what the manifest says
     keep: async (instance) => void kept.push(instance),
   });
   f.io.tools.exec = async (command, args, options = {}) =>
-    command === "git" && args.at(-1) === "refs/heads/main" && options.env?.["GIT_CONFIG_COUNT"] === undefined ? { code: 128, stdout: "", stderr: "fatal: could not read Username" } : plain(command, args, options);
+    command === "git" && args.at(-1) === "refs/heads/main" && options.env?.["GIT_CONFIG_KEY_1"] === undefined ? { code: 128, stdout: "", stderr: "fatal: could not read Username" } : plain(command, args, options);
   const r = await main(["build", "keelson.yaml", "--platform", "linux/arm64"], { ...f.io, identity });
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(asked, [{ repo: "https://github.com/example/sample", clientId: "Iv23liAbCdEfGhIjKlMnOp", repositoryId: 42 }]);

@@ -36,7 +36,7 @@
         },
         "repo": {
           "type": "string",
-          "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}(\\.git)?/?$)(?!\\.git/?$)[A-Za-z0-9._-]{1,100}?(\\.git)?/?$",
+          "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\\.{1,2}(\\.git)?/?$)(?!\\.git/?$)[A-Za-z0-9._-]{1,100}?(\\.git)?/?$",
           "description": "a repository on GitHub, as https://github.com/<owner>/<name>, with no user name, password or token in it"
         },
         "base_branch": {

@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { gitAuth, SECRET_VARIABLE, secretFor } from "./git-auth.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GIT_ALONE, gitAuth, SECRET_VARIABLE, secretFor } from "./git-auth.ts";
 import { Failure } from "./tools.ts";
 
 const TOKEN = "ghu_0123456789abcdefghij";
@@ -38,6 +41,32 @@ test("Git sends the token to the repository it is for, and to no other", async (
     "/example/sample-two/info/refs?service=git-upload-pack none",
     "/example/other/info/refs?service=git-upload-pack none",
   ]);
+});
+
+test("Git reads with none of the sign-ins the machine's own Git holds", async (t) => {
+  // A repository that asks for a sign-in, and a helper in the user's settings that has one.
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    seen.push(request.headers.authorization ?? "none");
+    response.writeHead(401, { "www-authenticate": 'Basic realm="x"' }).end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const dir = mkdtempSync(join(tmpdir(), "keelson-git-auth-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "config"), '[credential]\n\thelper = "!f() { echo username=someone; echo password=their-own-token; }; f"\n');
+  const ask = (env: Record<string, string>) =>
+    new Promise<void>((done) => {
+      spawn("git", ["ls-remote", "--", `http://127.0.0.1:${(server.address() as AddressInfo).port}/example/sample`, "HEAD"], { env: { PATH: process.env["PATH"], GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(dir, "config"), ...env }, stdio: "ignore" }).on("close", () => done());
+    });
+  // The test's own check: without Keelson's variables, the helper's sign-in is sent.
+  await ask({ GIT_TERMINAL_PROMPT: "0" });
+  assert.ok(seen.includes(`Basic ${Buffer.from("someone:their-own-token").toString("base64")}`));
+  seen.length = 0;
+  await ask(GIT_ALONE);
+  assert.deepEqual(seen, ["none"]);
+  await ask(gitAuth("https://github.com/example/another", TOKEN));
+  assert.deepEqual(seen, ["none", "none"]);
 });
 
 test("a token that could end its header, and a build's secret for another host, are refused", () => {

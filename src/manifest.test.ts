@@ -309,6 +309,8 @@ test("project.repo is one repository on GitHub, written one way", () => {
   for (const url of [
     "https://github.com/example/sample", "https://github.com/example/sample.git", "https://github.com/example/sample/", "https://github.com/Example-1/a.b_c-d",
     `https://github.com/${"a".repeat(39)}/${"b".repeat(100)}`,
+    // A managed user's account: GitHub joins the name and the enterprise's with "_".
+    "https://github.com/mona_acme/sample",
   ]) assert.deepEqual(repo(url), [], url);
   for (const url of [
     // Another host, another way there, or a name the broker would read as another host.
@@ -317,7 +319,7 @@ test("project.repo is one repository on GitHub, written one way", () => {
     // Not one repository.
     "https://github.com/example", "https://github.com/example/", "https://github.com/example/sample/tree/main", "https://github.com//sample", "https://github.com/example/sample//",
     // Not names GitHub gives.
-    "https://github.com/-example/sample", "https://github.com/exa_mple/sample", "https://github.com/example/..", "https://github.com/example/.", "https://github.com/example/.git",
+    "https://github.com/-example/sample", "https://github.com/_example/sample", "https://github.com/example/..", "https://github.com/example/.", "https://github.com/example/.git",
     "https://github.com/example/sam%70le", "https://github.com/example/s\u0430mple", `https://github.com/${"a".repeat(40)}/sample`, `https://github.com/example/${"b".repeat(101)}`,
   ]) {
     const errors = repo(url);

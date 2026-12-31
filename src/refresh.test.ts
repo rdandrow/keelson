@@ -108,7 +108,7 @@ test("with the owner's sign-in, the base branch is read and cloned with it, as a
   const f = fake(manifest());
   await instanceImages(options({ token: TOKEN }), f.tools);
   const read = f.options[f.calls.findIndex((c) => c[0] === "ls-remote")];
-  assert.equal(read?.env?.["GIT_CONFIG_KEY_0"], "http.https://github.com/example/sample.extraheader");
+  assert.equal(read?.env?.["GIT_CONFIG_KEY_1"], "http.https://github.com/example/sample.extraheader");
   const at = f.calls.findIndex((c) => c[0] === "buildx");
   const build = f.calls[at] as readonly string[];
   assert.equal(build[build.indexOf("--secret") + 1], "id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN");
@@ -118,7 +118,7 @@ test("with the owner's sign-in, the base branch is read and cloned with it, as a
   const plain = fake(manifest());
   await instanceImages(options(), plain.tools);
   assert.ok(!plain.build()?.includes("--secret"));
-  assert.ok(plain.options.every((o) => o.env?.["KEELSON_GIT_TOKEN"] === undefined && o.env?.["GIT_CONFIG_COUNT"] === undefined));
+  assert.ok(plain.options.every((o) => o.env?.["KEELSON_GIT_TOKEN"] === undefined && o.env?.["GIT_CONFIG_KEY_1"] === undefined));
 });
 
 test("--source builds from the checkout even at the locked commit, which only the image can say", async (t: TestContext) => {

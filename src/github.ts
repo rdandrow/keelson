@@ -151,6 +151,8 @@ export function gitHub(options: { addresses: GitHubAddresses; now: () => number;
 
     async waitForToken(clientId, code, repositoryId, signal) {
       let interval = code.interval;
+      // Why the last request got no answer, if the code runs out that way.
+      let trouble: string | undefined;
       const stopped = () => {
         if (signal?.aborted === true) throw new Failure("the sign-in was given up");
       };
@@ -159,9 +161,18 @@ export function gitHub(options: { addresses: GitHubAddresses; now: () => number;
         const left = code.expiresAt - now();
         if (left > 0) await sleep(Math.min(interval * 1000, left), signal);
         stopped();
-        if (now() >= code.expiresAt) throw refusal(clientId, "expired_token");
+        if (now() >= code.expiresAt) throw trouble === undefined ? refusal(clientId, "expired_token") : new Failure(trouble);
         const at = now();
-        const r = await form("the sign-in", "/login/oauth/access_token", { client_id: clientId, device_code: code.deviceCode, grant_type: DEVICE_GRANT, repository_id: String(repositoryId) });
+        // One request that fails, or one answer from a server in trouble, doesn't end a
+        // sign-in the owner is in the middle of: the code is good until its time is up.
+        const r = await form("the sign-in", "/login/oauth/access_token", { client_id: clientId, device_code: code.deviceCode, grant_type: DEVICE_GRANT, repository_id: String(repositoryId) }).catch((e: unknown) => {
+          if (e instanceof Failure) return undefined;
+          throw e;
+        });
+        if (r === undefined || r.status >= 500) {
+          trouble = r === undefined ? "GitHub couldn't be reached for the sign-in" : `GitHub answered the sign-in with ${r.status}`;
+          continue;
+        }
         const error = errorCode(r.json);
         if (error === "authorization_pending") continue;
         if (error === "slow_down") {
@@ -171,7 +182,8 @@ export function gitHub(options: { addresses: GitHubAddresses; now: () => number;
           continue;
         }
         if (error !== undefined) throw refusal(clientId, error);
-        const token = r.status === 200 ? readToken(r.json, at) : undefined;
+        if (r.status !== 200) throw new Failure(`GitHub answered the sign-in with ${r.status}`);
+        const token = readToken(r.json, at);
         if (token === undefined) throw new Failure(`GitHub's answer to the sign-in isn't one Keelson knows. The GitHub App must have "Expire user authorization tokens" turned on`);
         return token;
       }
@@ -193,7 +205,7 @@ export function gitHub(options: { addresses: GitHubAddresses; now: () => number;
       const r = await api(what, "/user", token);
       if (r.status !== 200) throw new Failure(`GitHub answered ${what} with ${r.status}`);
       const { login, id } = record(r.json);
-      if (typeof login !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(login) || seconds(id) === undefined) throw new Failure("GitHub's answer about who signed in isn't one Keelson knows");
+      if (typeof login !== "string" || !/^[A-Za-z0-9_-]{1,39}$/.test(login) || seconds(id) === undefined) throw new Failure("GitHub's answer about who signed in isn't one Keelson knows");
       return { login, id: id as number };
     },
 

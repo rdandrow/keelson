@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gitAuth, secretFor } from "./git-auth.ts";
+import { GIT_ALONE, gitAuth, secretFor } from "./git-auth.ts";
 import { ghConfig, managedSettings, seedScript, setupScript, WORKSPACE } from "./image.ts";
 import { PLATFORMS, serializeLock, validateLock, type Digests, type Lock, type Platform } from "./lock.ts";
 import type { Manifest } from "./manifest.ts";
@@ -320,7 +320,7 @@ export async function resolveSource(
   }
   const url = repo.endsWith(".git") ? repo : `${repo}.git`;
   const { token } = options;
-  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`, token === undefined ? {} : gitAuth(url, token)));
+  const commit = options.commit ?? (await lsRemote(exec, url, `refs/heads/${base_branch}`, token === undefined ? GIT_ALONE : gitAuth(url, token)));
   tools.log(`source: ${repo} at ${commit} (${base_branch})`);
   const secret = token === undefined ? undefined : secretFor(url, token);
   return { args: ["--build-arg", "SOURCE_KIND=git", "--build-arg", `SOURCE=${url}#${commit}`, ...(secret?.args ?? [])], commit, ...(secret === undefined ? {} : { env: secret.env }) };
@@ -330,8 +330,8 @@ class CantRead extends Failure {}
 
 // The commit a ref of a remote repository points at. This reads the remote and runs
 // nothing from it.
-async function lsRemote(exec: Exec, url: string, ref: string, auth: Record<string, string> = {}): Promise<string> {
-  const r = await exec("git", ["ls-remote", "--", url, ref], { env: { GIT_TERMINAL_PROMPT: "0", ...auth } });
+async function lsRemote(exec: Exec, url: string, ref: string, env: Record<string, string> = GIT_ALONE): Promise<string> {
+  const r = await exec("git", ["ls-remote", "--", url, ref], { env });
   if (r.code !== 0) throw new CantRead(`can't read ${escapeText(url)}: ${escapeText(firstLine(r.stderr))}`);
   const line = r.stdout.split("\n").find((l) => l.split("\t")[1] === ref);
   const commit = line?.split("\t")[0] ?? "";

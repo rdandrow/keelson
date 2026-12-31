@@ -11,7 +11,14 @@ function check(token: string): void {
   if (!/^[A-Za-z0-9_]{1,255}$/.test(token)) throw new Failure("the GitHub token isn't one a Git request can carry");
 }
 
-// Variables for a Git command, which make it send the token to the repository at `url`:
+// Variables for every Git command that reads a repository for Keelson: it asks no
+// question, and uses none of the sign-ins this machine's Git holds (an empty value
+// clears the list of helpers). What Git can read is then what a build's clone can,
+// which has no such helper, and a private repository is read with Keelson's own
+// sign-in or not at all.
+export const GIT_ALONE: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" };
+
+// The same, and they make it send the token to the repository at `url`:
 // not to another repository on the same host, or to where a redirect leads on another.
 // GitHub takes a sign-in's token as the password of the user x-access-token.
 export function gitAuth(url: string, token: string): Record<string, string> {
@@ -20,11 +27,12 @@ export function gitAuth(url: string, token: string): Record<string, string> {
   const repository = url.replace(/\/+$/, "").replace(/\.git$/, "");
   // Both spellings: Git matches a URL by whole parts of its path.
   return {
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: `http.${repository}.extraheader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-    GIT_CONFIG_KEY_1: `http.${repository}.git.extraheader`,
+    ...GIT_ALONE,
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_1: `http.${repository}.extraheader`,
     GIT_CONFIG_VALUE_1: `Authorization: Basic ${basic}`,
+    GIT_CONFIG_KEY_2: `http.${repository}.git.extraheader`,
+    GIT_CONFIG_VALUE_2: `Authorization: Basic ${basic}`,
   };
 }
 

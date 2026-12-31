@@ -124,8 +124,10 @@ owner approves a code in a browser at every `up`.
 2. **While the instance runs**: an owner command that finds the token close to
    expiring refreshes it, stores the new refresh token in place of the old one,
    runs the same check on the new access token, and hands it to the keeper only if
-   it passes. A renewed token that reaches more than the project's repository is
-   never used: the instance stays `locked` (GitHub) until the owner signs in again
+   it passes. "Close" is what the command needs: a minute for most, an hour for a
+   terminal session, and a run's own `limits.run.max_time` (seven hours at most),
+   since nothing renews a token while a session runs. A renewed token that reaches
+   more than the project's repository is never used, and its value is kept nowhere: the instance stays `locked` (GitHub) until the owner signs in again
    for it, with a new device code. Two commands must not refresh one instance
    at once, since the loser's refresh token is already dead; the CLI takes a lock per
    instance. A headless run longer than eight hours with nobody running a command
@@ -395,7 +397,10 @@ repository can't be read without one, `keelson build` signs the builder in by de
 clone as a build secret (`GIT_AUTH_TOKEN.github.com`), which no layer, argument or
 label of the image holds. The token is kept nowhere. `up` gives the instance's own
 sign-in to the fetch of the base branch the same way, and to Git when it reads the
-rules, in variables of the command and in no argument (`src/git-auth.ts`).
+rules, in variables of the command and in no argument (`src/git-auth.ts`). Git runs
+for Keelson with none of the sign-ins the machine's own Git holds (its credential
+helpers are cleared), so a repository Git can read is one the build's clone can, and a
+private one is read with Keelson's sign-in or not at all.
 **Unverified** until the trial against a private repository: that the builder's clone
 takes a user access token this way. `keelson build --source` still builds from a
 checkout with no sign-in.
@@ -501,7 +506,11 @@ time until the design changes, and 1.5 stops and asks.
   plan D41). Proposed by this step and open to the owner's word: see the plan.
 
 - **A sign-in is kept in the operating system's keychain, or in a file only the owner
-  can read where no keychain answers** (2026-12-30, plan D36). **Tested by hand** on
+  can read where no keychain answers** (2026-12-30, plan D36). A keychain can answer
+  at a desk and refuse over SSH, so a sign-in it doesn't take goes to a file, with a
+  line that says so, and a sign-in is looked for in both and deleted from both. What
+  stays possible: a session with no keyring at all can't delete what an earlier one
+  put in the keyring, and that entry stays until its refresh token runs out. **Tested by hand** on
   macOS 26: `security` took a sign-in on its input (its interactive mode, so the value
   is in no argument), gave it back, replaced it and deleted it. It failed on a line a
   little over 4,000 characters, and had kept something all the same, so nothing longer

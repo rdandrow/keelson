@@ -32,6 +32,7 @@ interface Kept {
 // A token this close to its end is renewed: a request in flight would outlive it.
 const MARGIN_MS = 60_000;
 const INDEX = "index.json";
+const MOST_LASTING_MS = 7 * 3_600_000;
 
 function readKept(text: string): Kept | undefined {
   try {
@@ -118,17 +119,26 @@ export function gitHubIdentity(options: {
   // Which instance each kept sign-in is for, where that instance is, and when it was kept.
   type Index = Record<string, { engine: string; at: number }>;
 
+  // A list that can't be read as one (a write a power cut ended) is an empty one: all it
+  // loses is the deleting of sign-ins whose instance is gone, and the next change
+  // writes it whole again.
   function readIndex(): Index {
+    const path = join(directory, INDEX);
     let text: string;
     try {
-      text = readFileSync(join(directory, INDEX), "utf8");
+      text = readFileSync(path, "utf8");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw e;
+      throw new Failure(`can't read the list of sign-ins, ${escapeText(path)}: ${escapeText(message(e))}`);
     }
-    const index = JSON.parse(text) as unknown;
-    if (typeof index !== "object" || index === null || Array.isArray(index)) throw new Error("it isn't a list of sign-ins");
-    return index as Index;
+    try {
+      const index = JSON.parse(text) as unknown;
+      if (typeof index === "object" && index !== null && !Array.isArray(index)) return index as Index;
+    } catch {
+      // As below.
+    }
+    log(`the list of sign-ins, ${escapeText(path)}, couldn't be read as one, and is started again`);
+    return {};
   }
 
   const changeIndex = (change: (index: Index) => void) =>
@@ -136,8 +146,12 @@ export function gitHubIdentity(options: {
       const index = readIndex();
       change(index);
       const path = join(directory, INDEX);
-      writeFileSync(`${path}.next`, `${JSON.stringify(index)}\n`, { mode: 0o600 });
-      renameSync(`${path}.next`, path);
+      try {
+        writeFileSync(`${path}.next`, `${JSON.stringify(index)}\n`, { mode: 0o600 });
+        renameSync(`${path}.next`, path);
+      } catch (e) {
+        throw new Failure(`can't write the list of sign-ins, ${escapeText(path)}: ${escapeText(message(e))}`);
+      }
     });
 
   // Why a token isn't one for this repository alone, or undefined when it is.
@@ -156,19 +170,22 @@ export function gitHubIdentity(options: {
   // asked to sign in again.
   const spent = (access: Required<Credential>): Required<Credential> => ({ value: access.value, expires_at: new Date(Math.min(Date.parse(access.expires_at), now())).toISOString() });
 
-  async function renew(instance: string): Promise<Required<Credential> | undefined> {
+  async function renew(instance: string, margin: number): Promise<Required<Credential> | undefined> {
     const text = await store.get(instance);
     const kept = text === undefined ? undefined : readKept(text);
     if (kept === undefined) return undefined;
     // Another command renewed it while this one waited.
-    if (expiredAt(kept.access, now()) > MARGIN_MS) return kept.access;
-    if (expiredAt(kept.refresh, now()) <= 0) return spent(kept.access);
+    if (expiredAt(kept.access, now()) > margin) return kept.access;
+    // One that is still good is used as it is when it can't be renewed.
+    const asIs = () => (expiredAt(kept.access, now()) > MARGIN_MS ? kept.access : spent(kept.access));
+    if (expiredAt(kept.refresh, now()) <= 0) return asIs();
     let token: Token;
     try {
       token = await github.refresh(kept.client_id, kept.refresh.value);
     } catch (e) {
       if (!(e instanceof SignInAgain)) log(`the GitHub sign-in of ${instance} wasn't renewed: ${message(e)}`);
-      return spent(kept.access);
+      // GitHub's refusal ends the old token too. Anything else may have left it alone.
+      return e instanceof SignInAgain ? spent(kept.access) : asIs();
     }
     // The old refresh token is dead from here on, so the new one is kept whatever follows.
     let why: string | undefined;
@@ -177,7 +194,9 @@ export function gitHubIdentity(options: {
     } catch (e) {
       why = message(e);
     }
-    const access = why === undefined ? token.access : spent(token.access);
+    // A token that reaches too much goes nowhere: not to the keeper, and not into the
+    // store. Only its refresh token is kept, since the old one is dead.
+    const access = why === undefined ? token.access : spent(kept.access);
     await store.set(instance, JSON.stringify({ ...kept, access, refresh: token.refresh } satisfies Kept));
     if (why !== undefined) log(`the renewed GitHub sign-in of ${instance} isn't used: ${why}`);
     else renewedHere.add(instance);
@@ -185,7 +204,7 @@ export function gitHubIdentity(options: {
   }
 
   return {
-    async signIn({ repo: url, clientId, repositoryId }, signal) {
+    async signIn({ repo: url, clientId, repositoryId, githubOnly }, signal) {
       if (clientId === undefined) throw new Failure("this project's keelson.yaml names no GitHub App to sign in through. Add github.app_client_id (docs/manifest.md)");
       const repo = parseRepo(url);
       if (repo === undefined) throw new Failure(`${escapeText(url)} isn't a repository on GitHub`);
@@ -213,7 +232,7 @@ export function gitHubIdentity(options: {
       const kept = { version: 1 as const, repo: url, repository_id: id, client_id: clientId, refresh: token.refresh };
       const why = tooWide(await github.reach(token.access.value), kept);
       if (why !== undefined) throw new Failure(why);
-      const signed: SignIn = { owner, credentials: { github: token.access, model: (await options.modelKey()) ?? null } };
+      const signed: SignIn = { owner, credentials: { github: token.access, model: githubOnly === true ? null : ((await options.modelKey()) ?? null) } };
       made.set(signed, kept);
       return signed;
     },
@@ -227,11 +246,14 @@ export function gitHubIdentity(options: {
       await changeIndex((index) => void (index[instance] = { engine, at: now() }));
     },
 
-    async stored(instance): Promise<Credentials | undefined> {
+    async stored(instance, need = {}): Promise<Credentials | undefined> {
       const text = await store.get(instance);
       const kept = text === undefined ? undefined : readKept(text);
       if (kept === undefined) return undefined;
-      const github = expiredAt(kept.access, now()) > MARGIN_MS ? kept.access : await locked(instance, () => renew(instance));
+      if (need.proof === true) return { github: kept.access, model: null };
+      // No more than a token's life allows: one just renewed has under eight hours.
+      const margin = Math.min(Math.max(need.lasting ?? 0, MARGIN_MS), MOST_LASTING_MS);
+      const github = expiredAt(kept.access, now()) > margin ? kept.access : await locked(instance, () => renew(instance, margin));
       if (github === undefined) return undefined;
       return { github, model: (await options.modelKey()) ?? null };
     },
