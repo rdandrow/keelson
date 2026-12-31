@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { COPIES, type Backend, type Group, type Labels, type PartState } from "./backend.ts";
 import { GH_SOCKET, instanceEnv, keeperEnv } from "./broker.ts";
 import { RELAY_COMMAND, TOOLBOX, WORKSPACE } from "./image.ts";
-import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
+import type { Owner, Identity, LastOwner, SignIn, SignInRequest } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
 import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
@@ -132,8 +132,8 @@ async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<v
 // Signs the owner in: of the instance or the saved work that `of` is about, if it is given.
 // Only then is it remembered who that was, for the commands on saved work: the wrong
 // account would hide the owner's.
-async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promise<SignIn> {
-  const signed = await ctx.identity.signIn(repo, ctx.signal);
+async function signIn(request: SignInRequest, of: Labels | undefined, ctx: Context): Promise<SignIn> {
+  const signed = await ctx.identity.signIn(request, ctx.signal);
   if (of !== undefined) checkOwner(of, signed);
   remember(signed.owner, ctx);
   return signed;
@@ -165,7 +165,8 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
   if (work !== undefined && !sameRepo(manifest.project.repo, work.labels.repo)) {
     throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
   }
-  const signed = await signIn(manifest.project.repo, work?.labels, ctx);
+  const githubApp = manifest.github?.app_client_id;
+  const signed = await signIn({ repo: manifest.project.repo, ...(githubApp === undefined ? {} : { clientId: githubApp }) }, work?.labels, ctx);
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -182,6 +183,7 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
       version: ctx.keelsonVersion,
       runMaxTurns: String(manifest.limits.run.max_turns),
       runMaxTime: manifest.limits.run.max_time,
+      githubApp: githubApp ?? "",
     };
     // The rules are the base branch's as it is now, and the code is what the work was
     // done on: a later base is the agent's to merge, not something to find changed.
@@ -317,7 +319,9 @@ const ended = (agent: PartState) => agent === "stopped" || agent === "created" |
 // found without a running keeper is stopped here, so every command that looks at
 // instances does it (docs/architecture.md, "What notices a dead keeper").
 async function inspect(ctx: Context): Promise<Instance[]> {
+  const asOf = ctx.now().getTime();
   let groups = await ctx.backend.list();
+  await ctx.identity.sweep?.(groups.map((g) => g.labels.instance), asOf);
   // A keeper that crashed is back within a moment.
   const restarting = () => groups.some((g) => g.parts.keeper === "restarting");
   for (let tries = 0; restarting() && tries < 10; tries++) {
@@ -402,14 +406,15 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
 async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
-  const { instance: id, repo } = group.labels;
+  const { instance: id, repo, githubApp } = group.labels;
   const stored = await ctx.identity.stored(id);
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
     remember(ownerOf(group.labels), ctx);
-    return { credentials: stored, renewed: false };
+    return { credentials: stored, renewed: ctx.identity.renewed?.(id) ?? false };
   }
-  const signed = await signIn(repo, group.labels, ctx);
+  // The label is anyone's to write who can reach Docker, so only an ID's own shape is taken.
+  const signed = await signIn({ repo, ...(/^Iv[0-9A-Za-z.]{10,40}$/.test(githubApp) ? { clientId: githubApp } : {}) }, group.labels, ctx);
   await ctx.identity.keep(id, signed);
   return { credentials: signed.credentials, renewed: true };
 }
@@ -521,8 +526,17 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     await downSaved(id, options.discard, e, ctx);
     return undefined;
   }
-  await authorize(instance, ctx, false);
   const { labels } = instance.group;
+  // A group with no owner (something else's object with Keelson's label, or one whose
+  // other labels were lost) is no one's to sign in for, and no one's work to save: who
+  // can reach Docker can remove it anyway.
+  if (labels.ownerId === "") {
+    if (!options.discard) throw new Failure(`${id} has no owner, so there is no one to save its work for. keelson down --discard ${id} removes it, and what is in it`);
+    await destroy(labels, ctx);
+    await ctx.identity.forget(id);
+    return undefined;
+  }
+  await authorize(instance, ctx, false);
   let saved: SavedWork | undefined;
   if (options.discard) {
     // What was saved goes with it (plan D30), and first, so that a failure can be tried

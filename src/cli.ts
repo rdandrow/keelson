@@ -10,13 +10,17 @@ import { fileURLToPath } from "node:url";
 import type { Backend } from "./backend.ts";
 import { build, parsePlatform } from "./build.ts";
 import { dockerBackend } from "./docker-backend.ts";
-import { lastOwnerFile, noSignInYet, type Identity, type LastOwner } from "./identity.ts";
+import { gitHub } from "./github.ts";
+import { gitHubIdentity } from "./github-identity.ts";
+import { lastOwnerFile, type Identity, type LastOwner } from "./identity.ts";
+import { readModelKey } from "./model-key.ts";
+import { secretStore } from "./secret-store.ts";
 import type { CredentialName } from "./keeper.ts";
 import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
-import { parseRepo } from "./broker.ts";
+import { GITHUB, GITHUB_API, parseRepo } from "./broker.ts";
 import { readRules, type Rules } from "./rules.ts";
 import { holdsWork, type SavedWork } from "./saved-work.ts";
 import type { Outcome } from "./session.ts";
@@ -69,8 +73,9 @@ Usage:
   keelson --version               Print the version
   keelson --help                  Show this help
 
-\`up\` needs an owner to sign in, which arrives with plan step 1.5. See
-docs/plans/keelson-v1.md.
+\`up\` signs you in to GitHub through the project's GitHub App (github.app_client_id in
+keelson.yaml): it prints a code to enter on GitHub's page. Your model key is read from
+KEELSON_MODEL_KEY_COMMAND, a command that prints it, or from ANTHROPIC_API_KEY.
 `;
 
 // What a command may touch outside its arguments. Tests pass their own.
@@ -253,15 +258,17 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
   if (command === undefined) return run(argv, io);
   // Progress names branches and addresses from a manifest or a repository.
   const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
+  const backend = io.backend ?? dockerBackend(tools);
+  const now = io.now ?? (() => new Date());
   const ctx: Context = {
     tools,
-    backend: io.backend ?? dockerBackend(tools),
-    identity: io.identity ?? noSignInYet,
+    backend,
+    identity: io.identity ?? signInToGitHub(tools, backend, io.github ?? { web: GITHUB, api: GITHUB_API }, now, io.sleep ?? sleep),
     store: io.store ?? localStore(localStorePath()),
     lastOwner: io.lastOwner ?? lastOwnerFile(join(localStorePath(), "owner.json")),
     keelsonRoot: KEELSON_ROOT,
     keelsonVersion: pkg.version,
-    now: io.now ?? (() => new Date()),
+    now,
     sleep: io.sleep ?? sleep,
     ...(io.signal === undefined ? {} : { signal: io.signal }),
     ...(io.github === undefined ? {} : { github: io.github }),
@@ -272,6 +279,35 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     if (!(e instanceof Failure)) throw e;
     return { code: 1, stdout: "", stderr: `keelson: ${e.message.split("\n").map(escapeControls).join("\n")}\n` };
   }
+}
+
+// The owner's sign-in to GitHub (src/github-identity.ts). Which store keeps it is asked
+// of the machine once, when a command first needs a sign-in.
+function signInToGitHub(tools: Tools, backend: Backend, addresses: { web: string; api: string }, now: () => Date, pause: (ms: number) => Promise<void>): Identity {
+  let made: Promise<Required<Identity>> | undefined;
+  let renewedBy: Required<Identity> | undefined;
+  const real = () =>
+    (made ??= (async () => {
+      const directory = join(localStorePath(), "sign-ins");
+      return (renewedBy = gitHubIdentity({
+        github: gitHub({ addresses, now: () => now().getTime(), sleep: (ms) => pause(ms) }),
+        store: await secretStore({ platform: process.platform, tools, directory }),
+        directory,
+        now: () => now().getTime(),
+        log: tools.log,
+        modelKey: () => readModelKey(process.env, tools),
+        engine: () => backend.engine(),
+      }));
+    })());
+  return {
+    signIn: async (request, signal) => (await real()).signIn(request, signal),
+    keep: async (instance, signIn) => (await real()).keep(instance, signIn),
+    stored: async (instance) => (await real()).stored(instance),
+    forget: async (instance) => (await real()).forget(instance),
+    // Nothing is renewed before the store is asked.
+    renewed: (instance) => renewedBy?.renewed(instance) ?? false,
+    sweep: async (present, asOf) => (await real()).sweep(present, asOf),
+  };
 }
 
 const INSTANCE_COMMANDS = new Map([["up", upCommand], ["list", listCommand], ["attach", attachCommand], ["run", runCommand], ["down", downCommand]]);

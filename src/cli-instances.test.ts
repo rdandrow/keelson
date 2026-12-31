@@ -2,6 +2,9 @@
 // lifecycle.test.ts, and against a real Docker in lifecycle.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Backend, Group, PartState } from "./backend.ts";
 import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
 import { FAKE_OWNER, fakeIdentity, memoryLastOwner } from "./fake-identity.test-helper.ts";
@@ -17,6 +20,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   const calls: string[] = [];
   const backend: Backend = {
     platform: async () => "linux/arm64",
+    engine: async () => "docker:test",
     async create() {},
     async start() {},
     async stop() {},
@@ -50,7 +54,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   };
 }
 const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
-  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h" },
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h", githubApp: "" },
   parts: { agent, keeper: "running" },
 });
 
@@ -121,15 +125,31 @@ test("up from a path needs a valid manifest and the lock file next to it", async
   assert.match((await main(["up", "p/keelson.yaml"], io([], { "p/keelson.yaml": MANIFEST, "p/keelson.lock": "{}" }))).stderr, /p\/keelson\.lock is not a valid lock file\n$/);
 });
 
-test("the released command can't sign anyone in yet, and says so before making anything", async () => {
+test("the released command signs in through the project's GitHub App, and says what it lacks before making anything", async (t) => {
   const lock = JSON.stringify({
     version: 0, keelson: "0.1.0", source: { repo: "https://github.com/example/sample", commit: "1".repeat(40) }, base: { image: "node:24-bookworm", digest: `sha256:${"b".repeat(64)}` },
     runtime: { name: "claude-code", version: "2.1.332", sha256: { "linux/amd64": "a".repeat(64), "linux/arm64": "c".repeat(64) } }, marketplaces: [],
     image: { "linux/arm64": `sha256:${"d".repeat(64)}` }, keeper: { "linux/arm64": `sha256:${"e".repeat(64)}` },
   });
+  // The real sign-in keeps its list under the state directory: not this machine's own.
+  const state = mkdtempSync(join(tmpdir(), "keelson-cli-test-"));
+  const before = process.env["XDG_STATE_HOME"];
+  process.env["XDG_STATE_HOME"] = state;
+  t.after(() => {
+    if (before === undefined) delete process.env["XDG_STATE_HOME"];
+    else process.env["XDG_STATE_HOME"] = before;
+    rmSync(state, { recursive: true, force: true });
+  });
   const { identity: _, ...f } = io([], { "keelson.yaml": MANIFEST, "keelson.lock": lock });
   const r = await main(["up", "keelson.yaml"], f);
-  assert.deepEqual([r.code, r.stderr], [1, "keelson: Keelson can't sign an owner in yet (plan step 1.5), and every instance has one\n"]);
+  assert.deepEqual([r.code, r.stderr], [1, "keelson: this project's keelson.yaml names no GitHub App to sign in through. Add github.app_client_id (docs/manifest.md)\n"]);
+  // With one named, GitHub is asked about the repository first: here a stand-in nothing listens at.
+  const named = { ...f, files: undefined, github: { web: "http://127.0.0.1:1", api: "http://127.0.0.1:1" } };
+  const withApp = io([], { "keelson.yaml": `${MANIFEST}github:\n  app_client_id: Iv23liAbCdEfGhIjKlMnOp\n`, "keelson.lock": lock });
+  const { identity: __, ...g } = withApp;
+  const asked = await main(["up", "keelson.yaml"], { ...g, github: named.github });
+  assert.deepEqual([asked.code, asked.stderr], [1, "keelson: GitHub couldn't be reached for the question of which repository example/sample is\n"]);
+  assert.deepEqual(withApp.calls, []);
 });
 
 test("attach passes on the exit code of what it ran, and down says what it removed", async () => {

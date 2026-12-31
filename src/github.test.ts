@@ -172,6 +172,37 @@ test("who a token is, and which repository a name is, are read from the API with
   await assert.rejects(refused.client.repository({ owner: "example", name: "sample" }, ACCESS), failure(/^GitHub answered the question of which repository example\/sample is with 401$/));
 });
 
+test("the repositories a token reaches are every one of every installation it can see", async (t) => {
+  const page = (ids: number[], total: number) => ({ json: { total_count: total, repositories: ids.map((id) => ({ id, full_name: "SECRET" })) } });
+  const many = Array.from({ length: 100 }, (_, i) => 1000 + i);
+  const g = await standIn(t, (s) => {
+    if (s.url === "/user/installations?per_page=100&page=1") return { json: { total_count: 2, installations: [{ id: 11 }, { id: 22 }] } };
+    if (s.url === "/user/installations/11/repositories?per_page=100&page=1") return page(many, 101);
+    if (s.url === "/user/installations/11/repositories?per_page=100&page=2") return page([7], 101);
+    if (s.url === "/user/installations/22/repositories?per_page=100&page=1") return page([8, 7], 2);
+    return { status: 404, json: {} };
+  });
+  assert.deepEqual(await g.client.reach(ACCESS), [7, 8, ...many]);
+  assert.ok(g.seen.every((s) => s.headers.authorization === `Bearer ${ACCESS}`));
+  const none = await standIn(t, () => ({ json: { total_count: 0, installations: [] } }));
+  assert.deepEqual(await none.client.reach(ACCESS), []);
+  // Anything that leaves the list in doubt is a failure, never a shorter list.
+  const doubt = async (answer: (s: Seen) => Answer) => (await standIn(t, answer)).client.reach(ACCESS);
+  const installations = { json: { total_count: 1, installations: [{ id: 11 }] } };
+  for (const [what, answer] of [
+    ["a refusal", () => ({ status: 403, json: { message: "SECRET" } })],
+    ["no list", () => ({ json: { total_count: 1 } })],
+    ["an installation with no ID", () => ({ json: { total_count: 1, installations: [{}] } })],
+    ["fewer installations than counted", () => ({ json: { total_count: 2, installations: [{ id: 11 }] } })],
+    ["a refused page", (s: Seen) => (s.url.startsWith("/user/installations?") ? installations : { status: 500, json: {} })],
+    ["a repository with no ID", (s: Seen) => (s.url.startsWith("/user/installations?") ? installations : { json: { total_count: 1, repositories: [{ id: "7" }, { id: 1 }] } })],
+    ["fewer repositories than counted", (s: Seen) => (s.url.startsWith("/user/installations?") ? installations : s.url.endsWith("page=1") ? page([1], 3) : page([], 3))],
+    ["more than can be read", (s: Seen) => (s.url.startsWith("/user/installations?") ? installations : page(many, 10 ** 6))],
+  ] as [string, (s: Seen) => Answer][]) {
+    await assert.rejects(doubt(answer), failure(/^GitHub (answered the question of what the sign-in reaches with \d+|didn't say clearly what the sign-in reaches)$/), what);
+  }
+});
+
 test("a request follows no redirect, and one that gets no answer says so without its token", async (t) => {
   const elsewhere = await standIn(t, () => ({ json: { login: "mallory", id: 2 } }));
   const g = await standIn(t, () => ({ status: 302, headers: { location: `${elsewhere.origin}/user` } }));

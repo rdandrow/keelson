@@ -199,6 +199,7 @@ and labels "are static for the lifetime of the object"
 | `keelson.created` | When `up` ran, in UTC |
 | `keelson.version` | The Keelson version that made it |
 | `keelson.run_max_turns`, `keelson.run_max_time` | The manifest's `limits.run`. Later commands have no manifest to read, and the checkout's copy is the agent's to edit |
+| `keelson.github_app` | The manifest's `github.app_client_id`, or empty. Signing in again for the instance needs it, and it is public |
 | `keelson.fingerprint` | See **Identical instances**. Added by 7.4 |
 
 Labels never hold a secret: anyone who can list containers can read them.

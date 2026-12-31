@@ -40,6 +40,10 @@ export interface GitHub {
   waitForToken(clientId: string, code: DeviceCode, repositoryId: number, signal?: AbortSignal): Promise<Token>;
   refresh(clientId: string, refreshToken: string): Promise<Token>;
   user(token: string): Promise<Owner>;
+  // The IDs of every repository the token reaches, in order. GitHub drops a sign-in's
+  // one-repository limit without a word when it can't apply it, so this is how a caller
+  // knows (docs/credentials.md, "Its life"). It rejects when the list is in doubt.
+  reach(token: string): Promise<number[]>;
   // undefined for a repository GitHub doesn't show the asker.
   repository(repo: Repo, token?: string): Promise<{ id: number; private: boolean } | undefined>;
 }
@@ -55,6 +59,8 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 // GitHub's codes last fifteen minutes.
 const LONGEST_CODE_S = 900;
 const REQUEST_MS = 30_000;
+// Of a hundred each. A token meant for one repository has one page of one.
+const MOST_PAGES = 20;
 
 interface Answer {
   status: number;
@@ -189,6 +195,34 @@ export function gitHub(options: { addresses: GitHubAddresses; now: () => number;
       const { login, id } = record(r.json);
       if (typeof login !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(login) || seconds(id) === undefined) throw new Failure("GitHub's answer about who signed in isn't one Keelson knows");
       return { login, id: id as number };
+    },
+
+    async reach(token) {
+      const what = "the question of what the sign-in reaches";
+      const unclear = () => new Failure("GitHub didn't say clearly what the sign-in reaches");
+      // Every page of a list, checked against the count GitHub gives with it.
+      const all = async (path: string, field: string): Promise<number[]> => {
+        const ids: number[] = [];
+        for (let page = 1; ; page++) {
+          if (page > MOST_PAGES) throw unclear();
+          const r = await api(what, `${path}?per_page=100&page=${page}`, token);
+          if (r.status !== 200) throw new Failure(`GitHub answered ${what} with ${r.status}`);
+          const { total_count, [field]: list } = record(r.json);
+          if (typeof total_count !== "number" || !Number.isSafeInteger(total_count) || total_count < 0 || !Array.isArray(list)) throw unclear();
+          for (const item of list) {
+            const id = seconds(record(item)["id"]);
+            if (id === undefined) throw unclear();
+            ids.push(id);
+          }
+          if (ids.length === total_count) return ids;
+          if (ids.length > total_count || list.length === 0) throw unclear();
+        }
+      };
+      const reached = new Set<number>();
+      for (const installation of await all("/user/installations", "installations")) {
+        for (const id of await all(`/user/installations/${installation}/repositories`, "repositories")) reached.add(id);
+      }
+      return [...reached].sort((a, b) => a - b);
     },
 
     async repository(repo, token) {
