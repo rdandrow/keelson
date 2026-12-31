@@ -231,7 +231,7 @@ function answer(res: ServerResponse, status: number, body: object): void {
 const IDLE_MS = 10 * 60_000;
 
 // Handles what the agent's container sends the broker.
-export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: IncomingMessage, res: ServerResponse) => void {
+export function brokerHandler(keeper: Keeper, config: BrokerConfig, idle = IDLE_MS): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     // The body is read to its end whatever the answer: leaving off would drop the
     // connection with no answer.
@@ -273,7 +273,8 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
     // Never the error's own text: it can name the address, and nothing here may repeat a
     // header.
     on.on("error", () => answer(res, 502, { error: `${r.service} couldn't be reached` }));
-    // The instance went away, or the answer is whole.
+    // The instance went away, and what it asked for would go on being billed; or the answer
+    // is whole.
     res.on("close", () => on.destroy());
     if (reads) {
       req.resume();

@@ -4,7 +4,7 @@ import { createServer, request, type IncomingHttpHeaders, type Server } from "no
 import type { AddressInfo } from "node:net";
 import { brokerHandler, instanceEnv, parseRepo, PLACEHOLDER, readConfig, route, type BrokerConfig } from "./broker.ts";
 import { EventWriter } from "./event-writer.ts";
-import { Keeper } from "./keeper.ts";
+import { brokerServer, Keeper } from "./keeper.ts";
 
 const KEY = "sk-ant-REAL-KEY";
 const TOKEN = "ghu_REALTOKEN";
@@ -169,7 +169,7 @@ test("Git is refused another repository, a push, and any other path", async (t) 
     ["GET", "/github/example/sample/info/refs"], ["GET", "/github/example/sample/info/refs?service=git-upload-pack&x=1"],
     ["GET", "/github/example/sample/../other/info/refs?service=git-upload-pack"], ["GET", "/github/example/sample/%2e%2e/other/info/refs?service=git-upload-pack"],
     ["GET", "/github/example/sample%2Fx/info/refs?service=git-upload-pack"], ["GET", "/github/example//sample/info/refs?service=git-upload-pack"],
-    ["GET", "/github/example/sample.git.git/info/refs?service=git-upload-pack"], ["POST", "/github/example/sample/info/refs?service=git-upload-pack"],
+    ["GET", "/github/example/sample.git.git/info/refs?service=git-upload-pack"], ["POST", "/github/example/sample/info/refs?service=git-upload-pack"], ["POST", "/github/example/sample/git-upload-pack?x=1"],
     ["GET", "/github/example/sample/git-upload-pack"], ["GET", "/github/example/sample/HEAD"], ["GET", "/github/example/sample/objects/info/packs"],
     ["GET", "/github/example/sample"], ["GET", "/github/example/sample/archive/main.zip"],
   ] as const) {
@@ -245,6 +245,58 @@ test("a service that can't be reached is said to be, without the credential", as
   }
 });
 
+test("a request whose sender goes away is ended at the service too, which would go on billing for it", async (t) => {
+  let arrived = () => {};
+  const asked = new Promise<void>((resolve) => (arrived = resolve));
+  let ended = () => {};
+  const gone = new Promise<string>((resolve) => (ended = () => resolve("ended")));
+  // A model that thinks and never answers.
+  const origin = await listen(t, createServer((req, res) => {
+    req.resume().on("end", arrived);
+    res.on("close", ended);
+  }));
+  const b = await broker(t, { config: { model: origin } });
+  const req = request(`${b.origin}/model/v1/messages`, { method: "POST" });
+  req.on("error", () => {});
+  req.end("{}");
+  await asked;
+  req.destroy();
+  assert.equal(await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000, "still going").unref())]), "ended");
+});
+
+test("an answer the service cuts off is cut off for the instance, and not left open or taken for whole", async (t) => {
+  const origin = await listen(t, createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("part", () => res.destroy());
+  }));
+  const b = await broker(t, { config: { model: origin } });
+  const how = await new Promise<string>((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error("the answer was left open")), 5000);
+    const done = (what: string) => (clearTimeout(late), resolve(what));
+    const req = request(`${b.origin}/model/v1/messages`, { method: "POST" }, (res) => {
+      res.resume().on("end", () => done("whole")).on("error", () => done("cut off"));
+    });
+    req.on("error", reject);
+    req.end("{}");
+  });
+  assert.equal(how, "cut off");
+});
+
+test("a service that says nothing for too long is given up", { timeout: 10_000 }, async (t) => {
+  const origin = await listen(t, createServer(() => {}));
+  const { keeper } = newKeeper(BOTH);
+  const b = await listen(t, createServer(brokerHandler(keeper, { repo: undefined, model: origin, github: undefined, githubApi: undefined }, 100)));
+  const r = await fetch(`${b}/model/v1/messages`, { method: "POST", body: "{}" });
+  assert.deepEqual([r.status, await r.text()], [502, '{"error":"the model couldn\'t be reached"}\n']);
+});
+
+test("a model request may be far larger than a fetch, and has two minutes to arrive", async (t) => {
+  const b = await broker(t);
+  assert.equal((await b.ask("POST", "/model/v1/messages", {}, "x".repeat(33 * 1024 * 1024))).status, 200);
+  assert.equal(b.seen[0]?.body.length, 33 * 1024 * 1024);
+  assert.equal(brokerServer(b.keeper, readConfig({})).requestTimeout, 120_000);
+});
+
 test("a request larger than the broker passes on is refused", async (t) => {
   const b = await broker(t);
   const r = await b.ask("POST", "/github/example/sample/git-upload-pack", {}, "x".repeat(9 * 1024 * 1024));
@@ -310,6 +362,9 @@ test("the keeper reads what it brokers from its environment, and a part it can't
     "https://api.anthropi\u0441.com", "https://api.anthropic.com%2eevil.example", "https://model.example\u0001", "https://model.example/a\\b", "https://model.example/\u00e9"]) {
     assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
   }
+  // Nor one that has no host, a port there isn't, or a number a machine reads as another address.
+  for (const bad of ["https:///model.example", "https://:443", "https://a:b:c", "https://model.example:99999", "https://2130706433", "https://127.1", "https://0x7f.0.0.1", "http://127.0.0.1:99999"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
+  for (const good of ["https://Model.example:443/v1", "https://10.0.0.5:8443"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: good }).model, good);
   // A credential crosses no network in the clear: plain HTTP is for the keeper's own address.
   for (const own of ["http://127.0.0.1:9100", "http://localhost/v", "http://[::1]:9100"]) assert.equal(readConfig({ ...env, KEELSON_GITHUB: own }).github, own, own);
   assert.equal(readConfig({ ...env, KEELSON_GITHUB_API: "http://api.github.com" }).githubApi, undefined);
@@ -340,6 +395,3 @@ test("what an instance is given to reach the broker holds a placeholder and no c
   });
   assert.equal(instanceEnv("https://gitlab.com/example/sample")["GH_REPO"], undefined);
 });
-  // Nor one that has no host, a port there isn't, or a number a machine reads as another address.
-  for (const bad of ["https:///model.example", "https://:443", "https://a:b:c", "https://model.example:99999", "https://2130706433", "https://127.1", "https://0x7f.0.0.1", "http://127.0.0.1:99999"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: bad }).model, undefined, bad);
-  for (const good of ["https://Model.example:443/v1", "https://10.0.0.5:8443"]) assert.equal(readConfig({ ...env, KEELSON_MODEL: good }).model, good);
