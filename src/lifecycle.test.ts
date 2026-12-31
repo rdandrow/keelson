@@ -104,7 +104,10 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       if (given) return ok(given);
       if (part === "keeper") {
         const keeper = keepers.get(id) as Keeper;
-        if (command.at(-1) === "unlock") keeper.unlock(input ?? "");
+        if (command.at(-1) === "unlock") {
+          keeper.unlock(input ?? "");
+          handed.push(JSON.parse(input ?? ""));
+        }
         if (command.at(-1) === "log") await keeper.log.write([JSON.parse(input ?? "")]);
         return ok({ stdout: JSON.stringify(keeper.status()) });
       }
@@ -127,6 +130,10 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   };
   const specs: Spec[] = [];
   const inputs: string[] = [];
+  // What each keeper was unlocked with, in turn.
+  const handed: unknown[] = [];
+  // A keeper that crashed is back at once, with nothing it held.
+  const crash = (id: string) => void keepers.set(id, new Keeper(new EventWriter(group(id).labels, { tail: async () => Buffer.alloc(0), append: async () => {} })));
   const tools: Tools = {
     async exec(_command, args) {
       if (args[0] === "info") return ok({ stdout: "io.containerd.snapshotter" });
@@ -169,7 +176,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       return [e.type === "lifecycle" ? e.action : e.type === "outcome" ? e.kind : e.type, "status" in e ? e.status : "", e.reason ?? ""].filter(Boolean).join(" ");
     });
   };
-  return { ctx, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
+  return { ctx, handed, crash, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
 }
 
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
@@ -217,6 +224,63 @@ test("up carries the manifest's own model endpoint and a stand-in for GitHub to 
   const usual = world();
   await up(RULES, {}, usual.ctx);
   assert.deepEqual(usual.logs.filter((line) => line.includes("model")), []);
+});
+
+test("up says where the model key goes before anything is made", async () => {
+  const w = world();
+  const { log } = w.ctx.tools;
+  const made: number[] = [];
+  const tools = { ...w.ctx.tools, log: (line: string) => (line.includes("with your model key") && made.push(w.calls.length), log(line)) };
+  const at = (endpoint: string) => ({ ...RULES, manifest: { ...RULES.manifest, agent: { ...RULES.manifest.agent, model: { endpoint } } } });
+  await up(at("https://gateway.example/\u001b[31m"), {}, { ...w.ctx, tools });
+  assert.deepEqual(made, [0]);
+  assert.ok(!w.logs.join("").includes("\u001b"));
+});
+
+test("the model key is read when a keeper is handed it, and is no part of the sign-in that is kept", async () => {
+  const w = world();
+  let reads = 0;
+  const ctx = { ...w.ctx, modelKey: async () => (reads++, { value: "sk-the-key" }) };
+  const { instance: id } = await up(RULES, {}, ctx);
+  assert.equal(reads, 1);
+  assert.deepEqual(w.kept.get(id), { owner: FAKE_OWNER, credentials: NO_CREDENTIALS });
+  assert.deepEqual(w.handed, [{ github: null, model: { value: "sk-the-key" } }]);
+  // An unlocked keeper has it already.
+  await list(ctx);
+  await attach(id, CLAUDE, ctx);
+  assert.equal(reads, 1);
+  w.crash(id);
+  await attach(id, CLAUDE, ctx);
+  w.crash(id);
+  await list(ctx);
+  w.set(id, "agent", "stopped");
+  w.set(id, "keeper", "stopped");
+  await resume(id, ctx);
+  assert.equal(reads, 4);
+  assert.equal(w.handed.length, 4);
+  assert.deepEqual(new Set(w.handed.map((c) => JSON.stringify(c))).size, 1);
+});
+
+test("a model key that can't be read stops what needs it, and neither a removal nor the list", async () => {
+  const w = world();
+  const [one, two] = [(await up(RULES, {}, w.ctx)).instance, (await up(RULES, {}, w.ctx)).instance];
+  const noKey = { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) };
+  w.crash(one);
+  assert.deepEqual((await list(noKey)).map((i) => [i.group.labels.instance, i.status]), [[one, "locked"], [two, "running"]]);
+  assert.ok(w.logs.includes("no model key"));
+  await assert.rejects(attach(one, CLAUDE, noKey), failure(/^no model key$/));
+  // Before anything is made, and before anything of a stopped instance is started.
+  let before = w.calls.length;
+  await assert.rejects(up(RULES, {}, noKey), failure(/^no model key$/));
+  assert.deepEqual(w.calls.slice(before), []);
+  w.set(two, "agent", "stopped");
+  w.set(two, "keeper", "stopped");
+  before = w.calls.length;
+  await assert.rejects(resume(two, noKey), failure(/^no model key$/));
+  assert.deepEqual(w.calls.slice(before).filter((call) => /^(start|stop)/.test(call)), []);
+  await down(one, { discard: true }, noKey);
+  await down(two, { discard: false }, noKey);
+  assert.equal(w.groups.size, 0);
 });
 
 test("an instance whose relay never listens is still made, and up says gh has no route", async () => {

@@ -209,7 +209,11 @@ test("a keeper that crashes comes back locked, and refuses until its owner's nex
   assert.equal(await status(id, nobody), "locked (GitHub, the model)");
   assert.equal(await status(id), "running");
   assert.equal(asksModel(id), "502");
-  await down(id);
+  // The owner's key command fails (a password manager that is locked): the instance is
+  // removed all the same, by the command itself.
+  const r = spawnSync(process.execPath, [DEV, "down", "--discard", id], { cwd: repo, encoding: "utf8", env: { ...ENV, KEELSON_MODEL_KEY_COMMAND: "exit 3" } });
+  assert.deepEqual([r.status, r.stderr], [0, ""]);
+  assert.deepEqual(leftovers(), []);
 });
 
 test("an instance found without a keeper is stopped, and resumes with its work", { skip }, async (t) => {

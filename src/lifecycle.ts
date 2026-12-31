@@ -8,7 +8,7 @@ import { RELAY_COMMAND, TOOLBOX, WORKSPACE } from "./image.ts";
 import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
-import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
+import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type Credential, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
 import { sameRepo, type Rules } from "./rules.ts";
 import { findWork, holdsWork, keepWork, readWork, restoreWork, savedWork, workPrefix, type LeftOut, type SavedWork } from "./saved-work.ts";
@@ -31,6 +31,10 @@ export interface Context {
   signal?: AbortSignal;
   // Where GitHub is, for a test's stand-in. Without it, GitHub's own addresses.
   github?: { web: string; api: string };
+  // Reads the owner's model key where they keep it: for a keeper about to be unlocked, and
+  // for nothing else. It can fail (a password manager that is locked), and looking at an
+  // instance or removing one doesn't need it. Without it, the sign-in's credentials are all.
+  modelKey?: () => Promise<Credential | null>;
 }
 
 export type Status = "running" | "locked" | "unguarded" | "paused" | "stopped";
@@ -166,6 +170,7 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
   }
   const signed = await signIn(manifest.project.repo, work?.labels, ctx);
+  const credentials = await withModelKey(signed.credentials, ctx);
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -209,7 +214,7 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
     await identity.keep(id, signed);
     // The keeper first: the agent's container never runs without one, nor before the log
     // has its first line.
-    await startKeeper(id, signed.credentials, ctx);
+    await startKeeper(id, credentials, ctx);
     const digest = images.image.slice(images.image.lastIndexOf("@") + 1);
     await record(made, { type: "lifecycle", action: "create", status: "ok", project: made.project, backend: "docker", image: digest, keelson: made.version }, "keeper", ctx);
     await backend.start(id, "agent");
@@ -289,6 +294,11 @@ async function keeperStatus(id: string, ctx: Context): Promise<KeeperStatus | un
   } catch {
     return undefined;
   }
+}
+
+// What a keeper is handed: the sign-in, and the model key as it is now.
+async function withModelKey(credentials: Credentials, ctx: Context): Promise<Credentials> {
+  return ctx.modelKey === undefined ? credentials : { ...credentials, model: await ctx.modelKey() };
 }
 
 const TRIES = 50;
@@ -377,7 +387,7 @@ export async function list(ctx: Context): Promise<Instance[]> {
     const credentials = await ctx.identity.stored(id);
     if (credentials === undefined) continue;
     try {
-      await unlock(id, credentials, ctx);
+      await unlock(id, await withModelKey(credentials, ctx), ctx);
       instance.status = "running";
       instance.locked = [];
     } catch (e) {
@@ -426,7 +436,7 @@ export async function resume(id: string, ctx: Context): Promise<void> {
   if (status === "running" || status === "locked") throw new Failure(`${id} is already running`);
   if (group.parts.agent !== "stopped" && status !== "unguarded" && status !== "paused") throw new Failure(`${id} was never finished. Remove it with keelson down ${id}`);
   if (group.parts.keeper === "missing") throw new Failure(`${id} has lost its keeper and can't be started safely. Remove it with keelson down ${id}`);
-  const { credentials } = await authorize(instance, ctx);
+  const credentials = await withModelKey((await authorize(instance, ctx)).credentials, ctx);
   try {
     // Docker won't start a paused container. Stopping one works, and a keeper that is
     // started again is handed its credentials again in any case.
@@ -456,7 +466,7 @@ async function usable(id: string, ctx: Context): Promise<Instance> {
   const { credentials, renewed } = await authorize(instance, ctx);
   // A keeper that isn't locked keeps what it has, which can be newer than this
   // machine's copy: the owner may have signed in from another one.
-  if (instance.status === "locked" || renewed) await unlock(id, credentials, ctx);
+  if (instance.status === "locked" || renewed) await unlock(id, await withModelKey(credentials, ctx), ctx);
   return instance;
 }
 

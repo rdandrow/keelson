@@ -1,5 +1,5 @@
 // The owner's model API key (plan step 1.5, D18; docs/credentials.md, "The model"). Keelson
-// never stores it: it is read where the owner keeps it, each time a keeper needs it, and
+// never stores it: it is read where the owner keeps it, each time a keeper is handed it, and
 // held only in that keeper's memory.
 import type { Credential } from "./keeper.ts";
 import { escapeText } from "./schema.ts";

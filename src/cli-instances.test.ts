@@ -68,6 +68,13 @@ test("list prints a row for each instance, with what a locked one needs", async 
   assert.deepEqual(await main(["list"], io()), { code: 0, stdout: "No instances.\n", stderr: "" });
 });
 
+test("the way the command is given to read the model key is the one that is used", async () => {
+  let reads = 0;
+  const f = { ...io([group("sample-1", "2026-01-02T00:00:00Z")], {}, ["model"]), identity: fakeIdentity(), modelKey: async () => (reads++, null) };
+  await main(["list"], f);
+  assert.equal(reads, 1);
+});
+
 test("an age is in the largest unit that says something", () => {
   const now = new Date("2026-01-10T00:00:00Z");
   const ago = (seconds: number) => age(new Date(now.getTime() - seconds * 1000).toISOString(), now);

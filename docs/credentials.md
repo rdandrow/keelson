@@ -298,7 +298,9 @@ fails.
 
 **Keelson never stores the key.** The owner names a command that prints it, or an
 environment variable that holds it, and the CLI reads it at `up` and whenever it
-unlocks a keeper. It belongs to the owner's own configuration, not the manifest, and
+unlocks a keeper, and at no other time: a command that fails (a locked password manager)
+stops neither `down` nor `list`, which shows an instance it can't unlock as locked. The key
+isn't part of the sign-in that is kept for the instance. It belongs to the owner's own configuration, not the manifest, and
 is read from the environment of the command (plan D34, `src/model-key.ts`):
 
 - `KEELSON_MODEL_KEY_COMMAND`: a command, run by `sh`, that prints the key. A password

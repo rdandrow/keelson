@@ -168,6 +168,7 @@ export interface InstanceIo {
   signal: AbortSignal;
   // Where GitHub is, when it isn't GitHub: a test's stand-in.
   github: { web: string; api: string };
+  modelKey: NonNullable<Context["modelKey"]>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
@@ -264,6 +265,7 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     sleep: io.sleep ?? sleep,
     ...(io.signal === undefined ? {} : { signal: io.signal }),
     ...(io.github === undefined ? {} : { github: io.github }),
+    ...(io.modelKey === undefined ? {} : { modelKey: io.modelKey }),
   };
   try {
     return await command(rest, ctx, io);
