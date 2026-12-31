@@ -197,6 +197,12 @@ of the repository the token can), and narrower in that nothing is written: a pus
 `POST` and `/graphql` are refused. A refusal isn't logged yet, and there is no policy to
 ask. With no GitHub token (the stand-in sign-in gives none) a request for the project's
 repository goes on with no credential, which serves a public one.
+
+**Tested against GitHub (1.5):** the `Link` header of a list names its other pages as
+`https://api.github.com/repositories/<number>/...`, which the broker refuses, since a
+number doesn't say whose repository it is. So the broker rewrites those addresses in the
+answer to the project's own `/repos/<owner>/<repo>/...`, and `gh api --paginate` and a long
+`gh run list` follow them.
 Responses are untrusted content like any other the agent reads: an issue's text can
 carry instructions (`docs/threat-model.md`).
 

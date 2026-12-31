@@ -119,7 +119,7 @@ export function instanceEnv(projectRepo: string): Record<string, string> {
 }
 
 type Refusal = { status: number; error: string };
-export type Route = { to: URL; credential: CredentialName; scheme: "x-api-key" | "basic" | "bearer"; service: string; limit: number } | Refusal;
+export type Route = { to: URL; credential: CredentialName; scheme: "x-api-key" | "basic" | "bearer"; service: string; limit: number; pages?: Repo } | Refusal;
 
 const refuse = (error: string, status = 403): Refusal => ({ status, error });
 
@@ -170,7 +170,7 @@ export function route(method: string, host: string | undefined, url: string, con
     if (method !== "GET" && method !== "HEAD") return refuse("only reading is offered yet");
     if (config.githubApi === undefined) return untold("GitHub");
     const tail = rest.slice(2).map((part) => `/${part}`).join("");
-    return { to: new URL(`${config.githubApi}/repos/${repo.owner}/${repo.name}${tail}${search}`), credential: "github", scheme: "bearer", service: "GitHub", limit: READ_LIMIT };
+    return { to: new URL(`${config.githubApi}/repos/${repo.owner}/${repo.name}${tail}${search}`), credential: "github", scheme: "bearer", service: "GitHub", limit: READ_LIMIT, pages: repo };
   }
 
   if (`/${first}` === MODEL_PATH) {
@@ -203,6 +203,15 @@ const NOT_SENT_BACK = new Set(["connection", "keep-alive", "proxy-authenticate",
 
 function without(headers: IncomingHttpHeaders, names: Set<string>): OutgoingHttpHeaders {
   return Object.fromEntries(Object.entries(headers).filter(([name, value]) => value !== undefined && !names.has(name)));
+}
+
+// GitHub's API gives a list's other pages by the repository's number, which no route can
+// tell from another repository's. The list was the project's own, so its pages are asked
+// for under the project's own name.
+function withPages(headers: OutgoingHttpHeaders, { owner, name }: Repo): OutgoingHttpHeaders {
+  const { link } = headers;
+  if (typeof link !== "string") return headers;
+  return { ...headers, link: link.replace(/<https:\/\/api\.github\.com\/repositories\/[0-9]+(?=[/?>])/g, `<${GITHUB_API}/repos/${owner}/${name}`) };
 }
 
 function credentialHeader(scheme: Exclude<Route, Refusal>["scheme"], value: string): OutgoingHttpHeaders {
@@ -254,8 +263,9 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
 
     const headers = { ...without(req.headers, NOT_SENT_ON), ...(credential === null ? {} : credentialHeader(r.scheme, credential.value)) };
     const send = r.to.protocol === "https:" ? httpsRequest : httpRequest;
-    const on = send(r.to, { method: req.method, headers, timeout: IDLE_MS }, (from) => {
-      res.writeHead(from.statusCode ?? 502, without(from.headers, NOT_SENT_BACK));
+    const on = send(r.to, { method: req.method, headers, timeout: idle }, (from) => {
+      const back = without(from.headers, NOT_SENT_BACK);
+      res.writeHead(from.statusCode ?? 502, r.pages === undefined ? back : withPages(back, r.pages));
       from.pipe(res);
       from.on("error", () => res.destroy());
     });

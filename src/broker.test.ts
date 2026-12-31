@@ -204,6 +204,23 @@ test("gh reads the project's repository through the broker, and nothing else of 
   assert.deepEqual(b.seen, []);
 });
 
+test("a list's next page is asked for under the project's own name, which GitHub gives by the repository's number", async (t) => {
+  const link = '<https://api.github.com/repositories/1296269/pulls?per_page=2&page=2>; rel="next", <https://api.github.com/repositories/1296269/pulls?per_page=2&page=9>; rel="last"';
+  const b = await broker(t, { answer: { headers: { link } } });
+  const first = await b.ask("GET", "/repos/Example/Sample/pulls?per_page=2", API);
+  assert.equal(first.headers.link, link.replaceAll("/repositories/1296269/", "/repos/example/sample/"));
+  // As gh follows it.
+  const next = new URL(/<([^>]+)>; rel="next"/.exec(String(first.headers.link))?.[1] ?? "");
+  assert.equal((await b.ask("GET", `${next.pathname}${next.search}`, { host: next.host })).status, 200);
+  assert.equal(b.seen.at(-1)?.url, "/repos/example/sample/pulls?per_page=2&page=2");
+  // Any other address in one is passed back as it came, and the model's answers aren't read.
+  for (const other of ['<https://api.github.com/repositories/12x/pulls>; rel="next"', '<https://example.com/repositories/1/pulls>; rel="next"', '<https://api.github.com/user/repositories/1/x>; rel="next"']) {
+    const o = await broker(t, { answer: { headers: { link: other } } });
+    assert.equal((await o.ask("GET", "/repos/example/sample/pulls", API)).headers.link, other);
+  }
+  assert.equal((await b.ask("POST", "/model/v1/messages", {}, "{}")).headers.link, link);
+});
+
 test("with no GitHub token, a request for the project's repository goes on with none", async (t) => {
   const b = await broker(t, { credentials: JSON.stringify({ github: null, model: null }) });
   assert.equal((await b.ask("GET", "/github/example/sample/info/refs?service=git-upload-pack", { authorization: "Basic placeholder" })).status, 200);
