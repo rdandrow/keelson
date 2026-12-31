@@ -24,8 +24,12 @@ keelson: ">=0.1"                # the Keelson versions this manifest works with
 
 project:
   name: example-project
-  repo: https://github.com/<owner>/<repo>
+  repo: https://github.com/example/example-project
   base_branch: main             # the default
+
+github:
+  app_client_id: Iv23liAbCdEfGhIjKlMnOp   # your team's GitHub App (public, not a secret)
+  repository_id: 1296269        # needed for a private repository only
 
 runtime: claude-code            # the only runtime until stretch goal S2
 
@@ -256,8 +260,11 @@ an instance, from
 `KEELSON_MODEL_KEY_COMMAND`, a command that prints it, or else from `ANTHROPIC_API_KEY`,
 and is never stored.
 
-Until the second part of plan step 1.5 builds the sign-in, `up` refuses to run in the
-released command.
+`up` signs you in to GitHub by a code it prints, through the app `github.app_client_id`
+names, and refuses without one. A private repository also needs `github.repository_id`,
+and `up` is then given the path of the checkout's `keelson.yaml`, not the repository's
+URL: the manifest names the app, and can't be read from GitHub before signing in.
+`keelson build` asks for the same sign-in when it can't read the repository without it.
 
 ## Fields
 
@@ -269,7 +276,7 @@ with no default and "no" under Required is simply absent when left out.
 | `version` | yes | | all | The manifest schema version: `0`. Keelson refuses versions it doesn't know |
 | `keelson` | yes | | all | The Keelson versions this manifest works with, as a range (see **Value formats**). Keelson refuses to run when its own version is outside it, whether too old or too new |
 | `project.name` | yes | | 1.2, 1.3 | Names the project's images and instances. Lowercase letters, digits and hyphens, at most 63 characters |
-| `project.repo` | yes | | 1.2, 1.3 | Where the app's code is cloned from. A URL with a credential in it (`https://<token>@...`), or with a space, `?` or `#`, is refused: it is copied into the lock file and the image. In V1 the broker supports `https://github.com/<owner>/<repo>` only, and step 1.5 narrows the schema to it (`docs/credentials.md`) |
+| `project.repo` | yes | | 1.2, 1.3, 1.5 | The project's repository on GitHub, as `https://github.com/<owner>/<name>` (`.git` or one `/` may follow): where the app's code is cloned from, and the one repository an instance's GitHub token and its broker reach. Nothing else is taken: another host, `ssh`, a path, or a URL with a credential, `?` or `#` in it. It is copied into the lock file and the image (`docs/credentials.md`) |
 | `project.base_branch` | no | `main` | 1.2, 1.3 | `keelson build` clones its head, unless given `--source`. `up` fetches it and creates a work branch from it. Also the branch the rules are read from (see **Which copy is used**) |
 | `runtime` | yes | | 1.2 | One of the seams (plan §3). `claude-code` is the only value until stretch goal S2 |
 | `image.base` | yes | | 1.2 | The base image, with Git, a shell and glibc. Resolved to a digest in `keelson.lock`, and kept at that digest until `keelson build --update` |
@@ -295,9 +302,11 @@ with no default and "no" under Required is simply absent when left out.
 | `limits.max_lifetime` | no | `24h` | 8.6 | The longest a cloud instance lives |
 | `limits.budget.warn_usd` | no | | 6.2 | Warn the owner when the instance has spent this much. Must be less than `pause_usd` |
 | `limits.budget.pause_usd` | no | | 3.7, 6.2 | The broker refuses model requests once the instance has spent this much. There is no default, and prompt-free mode is refused without it |
+| `github.app_client_id` | with `github` | | 1.5 | The client ID of the GitHub App owners sign in through at `up`, which starts with `Iv`. Each team registers its own app (plan D31, `docs/credentials.md`). It is public. The app's client secret and private key are never needed, and never go here. `up` refuses without it |
+| `github.repository_id` | for a private repository | | 1.5 | The number GitHub gives `project.repo`: `gh api repos/<owner>/<name> --jq .id` prints it. A sign-in is limited to one repository by this number, and GitHub gives a private repository's only to someone signed in, so `up` can't look it up first. Once signed in, `up` checks that the number is `project.repo`'s and that the sign-in reaches nothing else, and stops if not. Without the field, the number is looked up, which works for a public repository only |
 | `tracker.kind` | with `tracker` | | Phase 5 | After V1. `github-issues` is the only value |
 
-Phase 2 (step 2.1) may still change `test_env`, and step 1.5 narrows `project.repo`.
+Phase 2 (step 2.1) may still change `test_env`.
 Any such change follows **Versions** below.
 
 ## Value formats

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import type { Backend, Group, Part, PartState, Spec } from "./backend.ts";
 import { memoryLastOwner, fakeIdentity, FAKE_OWNER, NO_CREDENTIALS } from "./fake-identity.test-helper.ts";
-import type { Identity } from "./identity.ts";
+import type { Identity, SignInRequest } from "./identity.ts";
 import { managedSettings, setupScript, TOOLBOX } from "./image.ts";
 import { parseEventLine } from "./event-log.ts";
 import { EventWriter } from "./event-writer.ts";
@@ -72,6 +72,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   const ok = (r: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: "", stderr: "", ...r });
   const backend: Backend = {
     platform: async () => "linux/arm64",
+    engine: async () => "docker:test",
     async create(spec: Spec) {
       note("create");
       groups.set(spec.labels.instance, { labels: spec.labels, parts: { agent: "created", keeper: "created" } });
@@ -130,12 +131,15 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
   };
   const specs: Spec[] = [];
   const inputs: string[] = [];
+  // What each read of the base branch was signed in with.
+  const reads: (string | undefined)[] = [];
   // What each keeper was unlocked with, in turn.
   const handed: unknown[] = [];
   // A keeper that crashed is back at once, with nothing it held.
   const crash = (id: string) => void keepers.set(id, new Keeper(new EventWriter(group(id).labels, { tail: async () => Buffer.alloc(0), append: async () => {} })));
   const tools: Tools = {
-    async exec(_command, args) {
+    async exec(_command, args, given = {}) {
+      if (args[0] === "ls-remote") return ok({ stdout: `${COMMIT}\t${args.at(-1)}\n`, ...(void reads.push(given.env?.["GIT_CONFIG_KEY_1"]), {}) });
       if (args[0] === "info") return ok({ stdout: "io.containerd.snapshotter" });
       if (args[0] === "run") return ok({ stdout: setupScript([]) + managedSettings(manifest) });
       if (args[0] === "image") images++;
@@ -176,7 +180,7 @@ function world(more: { identity?: Partial<Identity>; answer?: (call: string) => 
       return [e.type === "lifecycle" ? e.action : e.type === "outcome" ? e.kind : e.type, "status" in e ? e.status : "", e.reason ?? ""].filter(Boolean).join(" ");
     });
   };
-  return { ctx, handed, crash, objects, logOf, inputs, calls, logs, groups, kept, specs, set, imagesAsked: () => images };
+  return { ctx, handed, crash, objects, logOf, inputs, calls, logs, groups, kept, specs, set, reads, imagesAsked: () => images };
 }
 
 const failure = (pattern: RegExp) => (e: unknown) => e instanceof Failure && pattern.test(e.message);
@@ -193,7 +197,7 @@ test("up unlocks the keeper before the agent's container starts, then creates th
     {
       labels: {
         instance: labels.instance, owner: FAKE_OWNER.login, ownerId: "1", project: "sample", repo: "https://github.com/example/sample",
-        commit: COMMIT, created: "2026-01-02T03:04:05.000Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h",
+        commit: COMMIT, created: "2026-01-02T03:04:05.000Z", version: "0.1.0", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "",
       },
       image: `keelson-local/sample:linux-arm64-${hex("d", 12)}@sha256:${hex("d")}`,
       keeper: `keelson-keeper:linux-arm64-${hex("e", 12)}@sha256:${hex("e")}`,
@@ -283,6 +287,37 @@ test("a model key that can't be read stops what needs it, and neither a removal 
   assert.equal(w.groups.size, 0);
 });
 
+test("the model key is read before the owner is asked to sign in, so one that can't be read costs no sign-in", async () => {
+  let signIns = 0;
+  const token = () => ({ github: { value: `ghu_${signIns}` }, model: null });
+  const w = world({ identity: { signIn: async () => (signIns++, { owner: FAKE_OWNER, credentials: token() }) } });
+  const { instance: id } = await up(RULES, {}, w.ctx);
+  // GitHub ended the one that was kept, and the keeper, which is running, still has it.
+  w.kept.clear();
+  await assert.rejects(attach(id, CLAUDE, { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) }), failure(/^no model key$/));
+  assert.deepEqual([w.kept.size, signIns], [0, 1]);
+  let reads = 0;
+  await attach(id, CLAUDE, { ...w.ctx, modelKey: async () => (reads++, { value: "sk-the-key" }) });
+  assert.deepEqual(w.handed.at(-1), { github: { value: "ghu_2" }, model: { value: "sk-the-key" } });
+  assert.equal(reads, 1);
+  const noKey = { ...w.ctx, modelKey: async () => Promise.reject(new Failure("no model key")) };
+  const later = { request: { repo: RULES.manifest.project.repo }, read: async () => RULES };
+  for (const rules of [RULES, later]) await assert.rejects(up(rules, {}, noKey), failure(/^no model key$/));
+  assert.equal(signIns, 2);
+  // Removing an instance signs in without the key.
+  w.kept.clear();
+  await down(id, { discard: true }, noKey);
+  assert.equal(w.groups.size, 0);
+});
+
+test("a keeper that is running gets the model key again with a renewed sign-in, which replaces all it held", async () => {
+  const w = world({ identity: { renewed: () => true } });
+  const { instance: id } = await up(RULES, {}, w.ctx);
+  await attach(id, CLAUDE, { ...w.ctx, modelKey: async () => ({ value: "sk-the-key" }) });
+  assert.equal(w.handed.length, 2);
+  assert.deepEqual(w.handed[1], { github: null, model: { value: "sk-the-key" } });
+});
+
 test("an instance whose relay never listens is still made, and up says gh has no route", async () => {
   const w = world({ answer: (call) => (call === "agent: keelson-relay" ? { code: 1 } : undefined) });
   const labels = await up(RULES, {}, w.ctx);
@@ -296,6 +331,69 @@ test("a lock file that can't be used is refused before the owner is asked to sig
   const w = world({ identity: { signIn: async () => (asked++, { owner: FAKE_OWNER, credentials: NO_CREDENTIALS }) } });
   await assert.rejects(up({ ...RULES, lock: { ...lock, image: { "linux/amd64": `sha256:${hex("d")}` } } }, {}, w.ctx), failure(/no image for linux\/arm64/));
   assert.deepEqual([asked, w.calls], [0, []]);
+});
+
+test("a sign-in is asked for with the project's repository and its GitHub App, at up and for the instance later", async () => {
+  const asked: SignInRequest[] = [];
+  const signIn = async (request: SignInRequest) => (asked.push(request), { owner: FAKE_OWNER, credentials: NO_CREDENTIALS });
+  const w = world({ identity: { signIn } });
+  const app = "Iv23liAbCdEfGhIjKlMnOp";
+  const labels = await up({ ...RULES, manifest: { ...RULES.manifest, github: { app_client_id: app, repository_id: 42 } } }, {}, w.ctx);
+  assert.deepEqual([labels.githubApp, labels.githubRepository], [app, "42"]);
+  // A machine that holds no sign-in for it signs in again, through the app the instance names.
+  w.kept.clear();
+  await down(labels.instance, { discard: true }, w.ctx);
+  const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
+  assert.deepEqual(asked, [request, request]);
+  // A manifest that names none says so to the sign-in, and a label that isn't an ID's shape isn't passed on.
+  asked.length = 0;
+  const none = await up(RULES, {}, w.ctx);
+  assert.deepEqual([none.githubApp, none.githubRepository], ["", ""]);
+  const odd = w.groups.get(none.instance);
+  assert.ok(odd);
+  odd.labels = { ...odd.labels, githubApp: "https://example.com/another-app", githubRepository: "1e3" };
+  w.kept.clear();
+  await down(none.instance, { discard: true }, w.ctx);
+  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample" }, { repo: "https://github.com/example/sample" }]);
+});
+
+test("the base branch is read with the owner's sign-in, and without one when the sign-in gave none", async () => {
+  const signed = world({ identity: { signIn: async () => ({ owner: FAKE_OWNER, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }) } });
+  await up({ manifest, lock }, {}, signed.ctx);
+  assert.deepEqual(signed.reads, ["http.https://github.com/example/sample.extraheader"]);
+  const none = world();
+  await up({ manifest, lock }, {}, none.ctx);
+  assert.deepEqual(none.reads, [undefined]);
+});
+
+test("rules that can only be read signed in are read after the sign-in, and must be for what was signed in for", async () => {
+  const app = "Iv23liAbCdEfGhIjKlMnOp";
+  const steps: string[] = [];
+  const w = world({ identity: { signIn: async (request) => (steps.push(`sign in ${JSON.stringify(request)}`), { owner: FAKE_OWNER, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }) } });
+  const request = { repo: "https://github.com/example/sample", clientId: app, repositoryId: 42 };
+  const hidden: Rules = { ...RULES, manifest: { ...manifest, github: { app_client_id: app, repository_id: 42 } } };
+  const read = (rules: Rules) => async (token: string | undefined) => (steps.push(`read with ${token}`), rules);
+  const labels = await up({ request, read: read(hidden) }, {}, w.ctx);
+  assert.deepEqual(steps, [`sign in ${JSON.stringify(request)}`, "read with ghu_0123456789abcdefghij"]);
+  assert.deepEqual([labels.githubApp, labels.githubRepository], [app, "42"]);
+  // A base branch that names another app, another number or none: the token was limited by a label's word.
+  for (const github of [{ app_client_id: "Iv23liZzZzZzZzZzZzZz", repository_id: 42 }, { app_client_id: app, repository_id: 43 }, { app_client_id: app }, undefined]) {
+    const { github: _, ...rest } = manifest;
+    const other: Rules = { ...RULES, manifest: github === undefined ? rest : { ...rest, github } };
+    const before = w.groups.size;
+    await assert.rejects(up({ request, read: read(other) }, {}, w.ctx), failure(/^keelson\.yaml on the base branch names another repository or GitHub App than you signed in for/));
+    assert.equal(w.groups.size, before);
+  }
+});
+
+test("every command that looks at instances has the sign-ins of the ones that are gone deleted", async () => {
+  const swept: [readonly string[], number][] = [];
+  const w = world({ identity: { sweep: async (present, asOf) => void swept.push([present, asOf]) } });
+  const labels = await up(RULES, {}, w.ctx);
+  swept.length = 0;
+  await list(w.ctx);
+  // As of when the instances were listed: one made since isn't gone.
+  assert.deepEqual(swept, [[[labels.instance], Date.parse("2026-01-02T03:04:05Z")]]);
 });
 
 test("a sign-in the owner abandons leaves nothing, and no image is looked at", async () => {
@@ -450,6 +548,31 @@ test("one instance that can't be unlocked doesn't stop the others being listed",
   w.ctx.identity.stored = async (id) => (id === w.id ? { github: { value: "x", expires_at: "2020-01-01T00:00:00Z" }, model: null } : stored(id));
   assert.deepEqual(await statuses(w.ctx), [["locked", "github", "model"], ["running"]]);
   assert.match(w.logs.at(-1) ?? "", /is still locked/);
+});
+
+test("a sign-in that can't be read keeps one instance locked, and the others are still listed", async () => {
+  const w = await running();
+  await up(RULES, {}, w.ctx);
+  await w.ctx.backend.start(w.id, "keeper");
+  const { stored } = w.ctx.identity;
+  w.ctx.identity.stored = async (id) => (id === w.id ? Promise.reject(new Failure("can't read the sign-in of it from the keychain (security exited with 36)")) : stored(id));
+  assert.deepEqual(await statuses(w.ctx), [["locked", "github", "model"], ["running"]]);
+  assert.match(w.logs.at(-1) ?? "", /^can't read the sign-in of it from the keychain/);
+});
+
+test("each command asks of a kept sign-in only what it needs", async () => {
+  const w = await running();
+  const needs: unknown[] = [];
+  const { stored } = w.ctx.identity;
+  w.ctx.identity.stored = async (id, need) => (needs.push(need), stored(id, need));
+  // A terminal has no limit, so an hour; a run has its own; removing needs proof alone.
+  const group = w.groups.get(w.id);
+  assert.ok(group);
+  group.labels = { ...group.labels, runMaxTime: "2h" };
+  await attach(w.id, CLAUDE, w.ctx);
+  await run(w.id, "a task", { resume: false }, w.ctx).catch(() => undefined);
+  await down(w.id, { discard: true }, w.ctx);
+  assert.deepEqual(needs, [{ lasting: 3_600_000 }, { lasting: 7_200_000 }, { proof: true }]);
 });
 
 test("attach refuses a stopped instance and says how to start it", async () => {
@@ -801,6 +924,36 @@ test("attach leaves an unlocked keeper's credentials alone, unless the owner jus
   w.ctx.identity.stored = async () => ({ github: { value: "x", expires_at: "2020-01-01T00:00:00Z" }, model: null });
   await attach(w.id, CLAUDE, w.ctx);
   assert.equal(unlocks(), before + 1);
+  // A sign-in this machine renewed is newer than the keeper's, whose token GitHub may have ended.
+  w.ctx.identity.stored = async () => ({ github: { value: "y", expires_at: "2030-01-01T00:00:00Z" }, model: null });
+  w.ctx.identity.renewed = (id) => id === w.id;
+  const handed: string[] = [];
+  w.ctx.identity.handed = async (id, token) => void handed.push(`${id} given ${token} after ${unlocks() - before} handovers`);
+  await attach(w.id, CLAUDE, w.ctx);
+  assert.equal(unlocks(), before + 2);
+  // The sign-in's store is told once the keeper has it, and not before.
+  assert.deepEqual(handed, [`${w.id} given y after 2 handovers`]);
+});
+
+test("a group with no owner is removed by down --discard, with no sign-in, and never saved", async () => {
+  let asked = 0;
+  const w = await running({ identity: { signIn: async () => (asked++, { owner: FAKE_OWNER, credentials: NO_CREDENTIALS }) } });
+  const group = w.groups.get(w.id);
+  assert.ok(group);
+  // What something else labelled keelson.instance, or what lost its other labels.
+  group.labels = { ...group.labels, owner: "", ownerId: "", repo: "", githubApp: "", githubRepository: "" };
+  w.kept.clear();
+  w.calls.length = 0;
+  asked = 0;
+  await assert.rejects(down(w.id, { discard: false }, w.ctx), failure(new RegExp(`^${w.id} has no owner, so there is no one to save its work for\\. keelson down --discard ${w.id} removes it, and what is in it$`)));
+  assert.deepEqual([asked, w.calls.filter((c) => c === "destroy")], [0, []]);
+  assert.equal(await down(w.id, { discard: true }, w.ctx), undefined);
+  assert.deepEqual([asked, w.calls.filter((c) => c === "destroy"), w.groups.has(w.id)], [0, ["destroy"], false]);
+  // An owner's instance is still its owner's alone.
+  const owned = await running();
+  owned.kept.clear();
+  owned.ctx.identity.signIn = async () => ({ owner: { login: "dev-owner", id: 2 }, credentials: NO_CREDENTIALS });
+  await assert.rejects(down(owned.id, { discard: true }, owned.ctx), failure(/belongs to/));
 });
 
 test("a down that can't remove everything keeps the sign-in, so it can be run again", async () => {

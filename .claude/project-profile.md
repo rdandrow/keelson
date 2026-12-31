@@ -48,7 +48,8 @@ Docker only.
   An instance stays running until then: two containers and three networks, all labelled
   `keelson.instance`
 - **Services:** Docker Desktop must be running for `build`, the instance commands and the
-  two `*.docker.test.ts` files. Builds leave images named `keelson-local/*` and `keelson-keeper`, one tag per
+  two `*.docker.test.ts` files. Only one session may run those files, or instances, at a
+  time: they share image names, and each run removes the other's (`docker events` shows it). Builds leave images named `keelson-local/*` and `keelson-keeper`, one tag per
   digest built, so they add up (remove with `docker image rm`) and build cache (`docker buildx prune`)
 - **Production build:** none: `tsc` only type-checks. Plan step 9.2 adds a release build
 - **Worktree setup:** `npm ci` is enough. `scripts/scan-terms.sh` reads the main clone's

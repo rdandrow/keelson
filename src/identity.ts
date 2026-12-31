@@ -19,16 +19,46 @@ export interface SignIn {
   credentials: Credentials;
 }
 
+// What a sign-in is asked for: the manifest's project.repo, and its
+// github.app_client_id and github.repository_id when it gives them.
+export interface SignInRequest {
+  repo: string;
+  clientId?: string;
+  repositoryId?: number;
+}
+
+// What a command needs of a kept sign-in.
+export interface Need {
+  // Only who the owner is: nothing is renewed.
+  proof?: boolean;
+  // How long the GitHub token must still be good for, in milliseconds: one with less
+  // left is renewed first, since nothing renews it while a session runs.
+  lasting?: number;
+}
+
 export interface Identity {
   // Signs the owner in for one instance of the project whose repository this is.
   // Rejects when the owner gives up.
-  signIn(repo: string, signal?: AbortSignal): Promise<SignIn>;
+  signIn(request: SignInRequest, signal?: AbortSignal): Promise<SignIn>;
   // Keeps an instance's sign-in in the owner's credential store.
   keep(instance: string, signIn: SignIn): Promise<void>;
   // The instance's sign-in, if this machine holds it. Holding it is the proof of
   // being the instance's owner.
-  stored(instance: string): Promise<Credentials | undefined>;
+  stored(instance: string, need?: Need): Promise<Credentials | undefined>;
   forget(instance: string): Promise<void>;
+  // Whether `stored` got the instance a new token in this command: its keeper still holds
+  // the old one.
+  renewed?(instance: string): boolean;
+  // The keeper has been given what `stored` returned. Until this is called, `renewed`
+  // stays true for a renewed sign-in in every later command: a handover that an error
+  // or an interrupt stopped is still owed.
+  // `token` is the GitHub token it was given: if another command has renewed since, the
+  // newer one is still owed.
+  handed?(instance: string, token: string | undefined): Promise<void>;
+  // Deletes the sign-ins of instances that are gone from the backend in use, given the
+  // ones that are there. It never rejects: a store that fails stops no command.
+  // `asOf` is when they were listed: a sign-in kept since isn't one of a removed instance.
+  sweep?(present: readonly string[], asOf: number): Promise<void>;
 }
 
 // Who last signed in on this machine. It is remembered, not proven, and no secret: enough
@@ -76,14 +106,3 @@ export function lastOwnerFile(path: string): LastOwner {
     },
   };
 }
-
-export const noSignInYet: Identity = {
-  async signIn() {
-    throw new Failure("Keelson can't sign an owner in yet (plan step 1.5), and every instance has one");
-  },
-  async keep() {},
-  async stored() {
-    return undefined;
-  },
-  async forget() {},
-};

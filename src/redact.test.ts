@@ -8,6 +8,15 @@ function redact(text: string, ...credentials: string[]) {
 }
 // Written in pieces, so that no scanner of this repository takes them for real ones.
 const made = (prefix: string, length = 24) => prefix + "a1B2c3D4".repeat(8).slice(0, length);
+// Fails when the work takes this process more than so many milliseconds of the processor's
+// time. The clock's would count what else the machine is doing: CI failed on that.
+function within(limit: number, what: string, work: () => void): void {
+  const before = process.cpuUsage();
+  work();
+  const { user, system } = process.cpuUsage(before);
+  const took = (user + system) / 1000;
+  assert.ok(took < limit, `${what} took ${took} ms of processor time`);
+}
 
 test("a credential the broker holds is replaced in every form it is likely to appear in", () => {
   const secret = "p@ss/w0rd+with\"odd?chars";
@@ -373,9 +382,8 @@ test("two keys of an input that come out the same are both kept", () => {
   assert.equal(r.count, 4);
   // As many as one report can hold are numbered without counting through them each time.
   const many = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [made("ghp_", 8) + i.toString(36), 1]));
-  const started = performance.now();
-  const kept = Object.keys(new Redactor().value(many) as object);
-  assert.ok(performance.now() - started < 3000, `took ${performance.now() - started} ms`);
+  let kept: string[] = [];
+  within(3000, "numbering them", () => void (kept = Object.keys(new Redactor().value(many) as object)));
   assert.deepEqual([kept.length, kept[1], kept.at(-1)], [200_000, "[REDACTED:token]#2", "[REDACTED:token]#200000"]);
 });
 
@@ -388,30 +396,24 @@ test("a whole report of strings that are slow to read doesn't take long", () => 
   const slow = ["key=" + "$(".repeat(2040), '"key": ' + "(".repeat(4000), "-u " + "$(".repeat(2040), "key=" + "$(".repeat(740) + '"' + "x".repeat(14_900), "key=" + "$(".repeat(367) + "\\".repeat(15_600), "-u " + "$(".repeat(740) + '"' + "x".repeat(14_900), `http://${"?".repeat(118)}${"key".repeat(44)}%:a@ `.repeat(61), `http://h:${"key".repeat(340)}@`.repeat(15), `http://h:key=${"[(".repeat(500)}@`.repeat(15), `http://h:key=a${"\\".repeat(1010)}@`.repeat(15), `http://h:key='${"\\".repeat(1010)}@`.repeat(15), "a://[REDACTED:token]".repeat(800), `http://h:key[${"a".repeat(64)}`.repeat(200), '"key": "a"' + "{".repeat(4000)];
   for (const text of slow) {
     const input = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, text]));
-    const started = performance.now();
-    new Redactor(["a".repeat(40)]).value(input);
-    assert.ok(performance.now() - started < 3000, `${JSON.stringify(text.slice(0, 16))} took ${performance.now() - started} ms`);
+    within(3000, JSON.stringify(text.slice(0, 16)), () => void new Redactor(["a".repeat(40)]).value(input));
   }
 });
 
 test("no text makes a pattern run for long", () => {
   for (const piece of ["a", "a:", "key", "key=\"", "://a:", "a://b:c", "--key ", "authorization:", "eyJ", "eyJaaaaaaaa.", "sk-", "-----BEGIN PRIVATE KEY-----", "\\\"", " ", "token-", "ghp_-.", "eyJ-", "eyJaaaaaaaa-", String.raw`key\":\"`, "key=\\", String.raw`key=a\"`, "'cookie:", String.raw`\"cookie: "`, '"cookie":"', "cookie", "-u", "-uuuuuuu", '-u "a:', "\\", "'", "-----BEGIN PRIVATE KE", "key: |\n ", "key: ", "\"key\", ", "key=[", "key: [\"", "-u [", "-u{\n", "`-u", "key=`", "a://b:", "key=\n", "-u a:", "cookie=\n"]) {
-    const started = performance.now();
-    redact(piece.repeat(1_000_000 / piece.length), "a".repeat(40));
-    assert.ok(performance.now() - started < 300, `${JSON.stringify(piece)} took ${performance.now() - started} ms`);
+    within(300, JSON.stringify(piece), () => void redact(piece.repeat(1_000_000 / piece.length), "a".repeat(40)));
   }
   // A block whose line doesn't end where a pattern's "." does.
   for (const end of ["\r", "\u2028", "\u2029", ""]) {
-    const started = performance.now();
-    for (let i = 0; i < 250; i++) redact(`key: |\n${" ".repeat(16_000)}${end}`);
-    assert.ok(performance.now() - started < 3000, `${JSON.stringify(end)} took ${performance.now() - started} ms`);
+    within(3000, JSON.stringify(end), () => {
+      for (let i = 0; i < 250; i++) redact(`key: |\n${" ".repeat(16_000)}${end}`);
+    });
   }
   // Behind the start of a value, which is then as long as can be.
   for (const before of ["key=", "key: ", "key=[", "key: {", '"key": ', '"key": [', 'key="', "key=$(", "-u ", "-u [", "-u a:", "--key ", "cookie: "]) {
     for (const piece of ["\\", "\\\"", '"', "'", "[", "]", "(", "$(", "a ", "\n", "|\n ", " ", "\\\n", "key=[", "key: [", '"key": [', "-u [", ":"]) {
-      const started = performance.now();
-      redact(before + piece.repeat(16_384 / piece.length));
-      assert.ok(performance.now() - started < 100, `${JSON.stringify([before, piece])} took ${performance.now() - started} ms`);
+      within(100, JSON.stringify([before, piece]), () => void redact(before + piece.repeat(16_384 / piece.length)));
     }
   }
 });

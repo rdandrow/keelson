@@ -2,8 +2,11 @@
 // lifecycle.test.ts, and against a real Docker in lifecycle.docker.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Backend, Group, PartState } from "./backend.ts";
-import { age, main, type BuildIo, type InstanceIo } from "./cli.ts";
+import { age, lazyIdentity, main, type BuildIo, type InstanceIo } from "./cli.ts";
 import { FAKE_OWNER, fakeIdentity, memoryLastOwner } from "./fake-identity.test-helper.ts";
 import { TOOLBOX } from "./image.ts";
 import { memoryStore } from "./memory-store.test-helper.ts";
@@ -17,6 +20,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   const calls: string[] = [];
   const backend: Backend = {
     platform: async () => "linux/arm64",
+    engine: async () => "docker:test",
     async create() {},
     async start() {},
     async stop() {},
@@ -50,7 +54,7 @@ function io(groups: Group[] = [], files: Record<string, string> = {}, locked: st
   };
 }
 const group = (instance: string, created: string, agent: PartState = "running", owner = "someone"): Group => ({
-  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h" },
+  labels: { instance, owner, ownerId: "1", project: "p", repo: "https://github.com/example/sample", commit: "1".repeat(40), created, version: "v", runMaxTurns: "100", runMaxTime: "1h", githubApp: "", githubRepository: "" },
   parts: { agent, keeper: "running" },
 });
 
@@ -75,6 +79,36 @@ test("the way the command is given to read the model key is the one that is used
   assert.equal(reads, 1);
 });
 
+test("the owner's own sign-in never reads the model key: only a keeper about to be unlocked does", async (t) => {
+  const state = mkdtempSync(join(tmpdir(), "keelson-cli-test-"));
+  const directory = join(state, "keelson", "sign-ins");
+  const before = { XDG_STATE_HOME: process.env["XDG_STATE_HOME"], KEELSON_MODEL_KEY_COMMAND: process.env["KEELSON_MODEL_KEY_COMMAND"] };
+  Object.assign(process.env, { XDG_STATE_HOME: state, KEELSON_MODEL_KEY_COMMAND: "print-the-key" });
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(state, { recursive: true, force: true });
+  });
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const good = (value: string) => ({ value, expires_at: "2099-01-01T00:00:00Z" });
+  writeFileSync(join(directory, "sample-1"), JSON.stringify({ version: 1, owner: { login: "someone", id: 1 }, repo: "https://github.com/example/sample", repository_id: 42, client_id: "Iv23liAbCdEfGhIjKlMnOp", access: good("ghu_a"), refresh: good("ghr_a") }), { mode: 0o600 });
+  // The owner's command fails, as a locked password manager's does.
+  const asked = async (command: string, locked: string[], more: Partial<InstanceIo> = {}) => {
+    let reads = 0;
+    const { identity: _, ...f } = io([group("sample-1", "2026-01-02T00:00:00Z")], {}, locked);
+    f.tools.exec = async (_command, args) => (args[1] === "print-the-key" && reads++, { code: 1, stdout: "", stderr: "" });
+    const r = await main([command, "sample-1"].slice(0, command === "list" ? 1 : 2), { ...f, ...more });
+    return [r.code, reads, /there is no model key/.test(r.stderr)];
+  };
+  assert.deepEqual(await asked("attach", []), [5, 0, false]);
+  assert.deepEqual(await asked("attach", ["model"]), [1, 1, true]);
+  assert.deepEqual((await asked("list", ["model"])).slice(0, 2), [0, 1]);
+  // A stand-in for the sign-in doesn't bring the owner's real key with it.
+  assert.deepEqual((await asked("list", ["model"], { identity: fakeIdentity() })).slice(0, 2), [0, 0]);
+});
+
 test("an age is in the largest unit that says something", () => {
   const now = new Date("2026-01-10T00:00:00Z");
   const ago = (seconds: number) => age(new Date(now.getTime() - seconds * 1000).toISOString(), now);
@@ -92,9 +126,11 @@ test("wrong arguments are usage errors, and nothing is looked at", async () => {
     [["up", "--resume", "a", "b", "c"], /unexpected argument: c/],
     [["list", "--saved", "a"], /unexpected argument: a/],
     [["up", "https://github.com/a/b", "--source", "."], /--source goes with a manifest's path/],
-    [["up", "http://github.com/a/b"], /https:\/\/ with no sign-in/],
-    [["up", "https://token@github.com/a/b"], /https:\/\/ with no sign-in/],
-    [["up", "file:///etc"], /https:\/\/ with no sign-in/],
+    [["up", "http://github.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://token@github.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "file:///etc"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://gitlab.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://github.com/a/b/tree/main"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
     [["up", "ext::sh://x"], /can't read|unexpected/],
     [["list", "a"], /unexpected argument: a/],
     [["list", "--all"], /unknown option: --all/],
@@ -126,15 +162,85 @@ test("up from a path needs a valid manifest and the lock file next to it", async
   assert.match((await main(["up", "p/keelson.yaml"], io([], { "p/keelson.yaml": MANIFEST, "p/keelson.lock": "{}" }))).stderr, /p\/keelson\.lock is not a valid lock file\n$/);
 });
 
-test("the released command can't sign anyone in yet, and says so before making anything", async () => {
+test("the released command signs in through the project's GitHub App, and says what it lacks before making anything", async (t) => {
   const lock = JSON.stringify({
     version: 0, keelson: "0.1.0", source: { repo: "https://github.com/example/sample", commit: "1".repeat(40) }, base: { image: "node:24-bookworm", digest: `sha256:${"b".repeat(64)}` },
     runtime: { name: "claude-code", version: "2.1.332", sha256: { "linux/amd64": "a".repeat(64), "linux/arm64": "c".repeat(64) } }, marketplaces: [],
     image: { "linux/arm64": `sha256:${"d".repeat(64)}` }, keeper: { "linux/arm64": `sha256:${"e".repeat(64)}` },
   });
+  // The real sign-in keeps its list under the state directory: not this machine's own.
+  const state = mkdtempSync(join(tmpdir(), "keelson-cli-test-"));
+  const before = process.env["XDG_STATE_HOME"];
+  process.env["XDG_STATE_HOME"] = state;
+  t.after(() => {
+    if (before === undefined) delete process.env["XDG_STATE_HOME"];
+    else process.env["XDG_STATE_HOME"] = before;
+    rmSync(state, { recursive: true, force: true });
+  });
   const { identity: _, ...f } = io([], { "keelson.yaml": MANIFEST, "keelson.lock": lock });
   const r = await main(["up", "keelson.yaml"], f);
-  assert.deepEqual([r.code, r.stderr], [1, "keelson: Keelson can't sign an owner in yet (plan step 1.5), and every instance has one\n"]);
+  assert.deepEqual([r.code, r.stderr], [1, "keelson: this project's keelson.yaml names no GitHub App to sign in through. Add github.app_client_id (docs/manifest.md)\n"]);
+  // With one named, GitHub is asked about the repository first: here a stand-in nothing listens at.
+  const named = { ...f, files: undefined, github: { web: "http://127.0.0.1:1", api: "http://127.0.0.1:1" } };
+  const withApp = io([], { "keelson.yaml": `${MANIFEST}github:\n  app_client_id: Iv23liAbCdEfGhIjKlMnOp\n`, "keelson.lock": lock });
+  const { identity: __, ...g } = withApp;
+  const asked = await main(["up", "keelson.yaml"], { ...g, github: named.github });
+  assert.deepEqual([asked.code, asked.stderr], [1, "keelson: GitHub couldn't be reached for the question of which repository example/sample is\n"]);
+  assert.deepEqual(withApp.calls, []);
+});
+
+test("up --resume signs in through the app the removed instance named, then reads the rules with the sign-in", async () => {
+  const made = group("sample-1", "");
+  made.labels = { ...made.labels, githubApp: "Iv23liAbCdEfGhIjKlMnOp", githubRepository: "42" };
+  const f = io([made], {}, [], "", NOTHING_DONE.replace("commits 0", "changed\ncommits 1"));
+  assert.equal((await main(["down", "sample-1"], f)).code, 0);
+  const steps: string[] = [];
+  const identity = fakeIdentity({
+    signIn: async (request) => (steps.push(`sign in ${JSON.stringify(request)}`), { owner: { login: "someone", id: 1 }, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }),
+  });
+  const tools = { ...f.tools, exec: async (command: string, args: readonly string[], options: { env?: Record<string, string> } = {}) => (steps.push(`${command} ${args[0]} ${options.env?.["GIT_CONFIG_KEY_1"] ?? "unsigned"}`), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
+  const r = await main(["up", "--resume", "sample-1"], { ...f, identity, tools, backend: { ...(f.backend as Backend), list: async () => [] } });
+  // No hint about a manifest: the sign-in was there, and the failure is the network's.
+  assert.equal(r.stderr, "keelson: can't read https://github.com/example/sample: no network\n");
+  assert.deepEqual(steps, [
+    'sign in {"repo":"https://github.com/example/sample","clientId":"Iv23liAbCdEfGhIjKlMnOp","repositoryId":42}',
+    "git init http.https://github.com/example/sample.extraheader",
+    "git ls-remote http.https://github.com/example/sample.extraheader",
+  ]);
+});
+
+test("the sign-in the released command makes on first use is given every argument of every call", async () => {
+  const calls: unknown[][] = [];
+  let made = 0;
+  const note = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
+  const identity = lazyIdentity(async () => {
+    made++;
+    return {
+      signIn: async (...args) => (calls.push(["signIn", ...args]), { owner: FAKE_OWNER, credentials: { github: null, model: null } }),
+      keep: note("keep"),
+      stored: async (...args) => (calls.push(["stored", ...args]), undefined),
+      forget: note("forget"),
+      renewed: (...args) => (calls.push(["renewed", ...args]), true),
+      handed: note("handed"),
+      sweep: note("sweep"),
+    };
+  });
+  // Nothing was renewed by a store nobody has asked yet, and asking this doesn't make it.
+  assert.deepEqual([identity.renewed("a"), made], [false, 0]);
+  const signal = new AbortController().signal;
+  const signed = await identity.signIn({ repo: "r" }, signal);
+  await identity.keep("a", signed);
+  await identity.stored("a", { proof: true });
+  await identity.stored("a", { lasting: 5 });
+  await identity.forget("a");
+  await identity.handed("a", "t");
+  await identity.sweep(["a"], 7);
+  assert.equal(identity.renewed("a"), true);
+  assert.deepEqual(calls, [
+    ["signIn", { repo: "r" }, signal], ["keep", "a", signed], ["stored", "a", { proof: true }], ["stored", "a", { lasting: 5 }],
+    ["forget", "a"], ["handed", "a", "t"], ["sweep", ["a"], 7], ["renewed", "a"],
+  ]);
+  assert.equal(made, 1);
 });
 
 test("attach passes on the exit code of what it ran, and down says what it removed", async () => {
@@ -185,8 +291,13 @@ test("down says what it saved, list --saved shows it, and up --resume looks for 
   gone.tools = { ...gone.tools, exec: async (command, args) => (ran.push([command, ...args].join(" ")), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
   assert.match((await main(["up", "--resume", "sample-1"], gone)).stderr, /no network/);
   assert.equal(ran.at(-1), "git ls-remote --symref -- https://github.com/example/sample HEAD");
+  // Where something stands in for GitHub, the rules are fetched from it.
+  await main(["up", "--resume", "sample-1"], { ...gone, github: { web: "http://127.0.0.1:9200", api: "http://127.0.0.1:9201" } });
+  assert.equal(ran.at(-1), "git ls-remote --symref -- http://127.0.0.1:9200/example/sample HEAD");
   // Or in a manifest that is named.
   assert.match((await main(["up", "--resume", "sample-1", "p/keelson.yaml"], gone)).stderr, /can't read p\/keelson\.yaml/);
+  // A repository that can't be read may be private, and a URL names no app to sign in through.
+  assert.equal((await main(["up", "https://github.com/example/sample"], gone)).stderr, "keelson: can't read https://github.com/example/sample: no network. If the repository is private, run keelson up with the path of its checkout's keelson.yaml, which names the GitHub App to sign in through\n");
   assert.match((await main(["up", "--resume", "sample-2"], gone)).stderr, /there is no instance sample-2\. keelson list shows them, and keelson list --saved the removed ones/);
   assert.deepEqual(await main(["down", "--discard", "sample-1"], gone), { code: 0, stdout: "sample-1: removed\n", stderr: "" });
   assert.deepEqual(await main(["list", "--saved"], gone), { code: 0, stdout: "No saved work.\n", stderr: "" });

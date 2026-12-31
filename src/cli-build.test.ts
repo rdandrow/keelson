@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createTools, main, type BuildIo } from "./cli.ts";
+import { FAKE_OWNER, fakeIdentity } from "./fake-identity.test-helper.ts";
 import { serializeLock, validateLock } from "./lock.ts";
 
 const MANIFEST = `version: 0
@@ -53,6 +54,28 @@ function io(files: Record<string, string>) {
 }
 
 const platformsOf = (builds: (readonly string[])[]) => [...new Set(builds.map((b) => b[b.indexOf("--platform") + 1]))];
+
+test("build signs in for a repository it can't read, with what the manifest says, and keeps nothing", async () => {
+  const f = io({ "keelson.yaml": `${MANIFEST}github:\n  app_client_id: Iv23liAbCdEfGhIjKlMnOp\n  repository_id: 42\n` });
+  const plain = f.io.tools.exec;
+  const asked: unknown[] = [];
+  const kept: string[] = [];
+  const identity = fakeIdentity({
+    signIn: async (request) => (asked.push(request), { owner: FAKE_OWNER, credentials: { github: { value: "ghu_0123456789abcdefghij" }, model: null } }),
+    keep: async (instance) => void kept.push(instance),
+  });
+  f.io.tools.exec = async (command, args, options = {}) =>
+    command === "git" && args.at(-1) === "refs/heads/main" && options.env?.["GIT_CONFIG_KEY_1"] === undefined ? { code: 128, stdout: "", stderr: "fatal: could not read Username" } : plain(command, args, options);
+  const r = await main(["build", "keelson.yaml", "--platform", "linux/arm64"], { ...f.io, identity });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(asked, [{ repo: "https://github.com/example/sample", clientId: "Iv23liAbCdEfGhIjKlMnOp", repositoryId: 42 }]);
+  assert.deepEqual(kept, []);
+  assert.ok(!JSON.stringify([r, f.files, f.builds]).includes("ghu_"));
+  assert.ok(f.builds[0]?.includes("id=GIT_AUTH_TOKEN.github.com,env=KEELSON_GIT_TOKEN"));
+  // A sign-in that gives no token for GitHub can't clone.
+  const none = await main(["build", "keelson.yaml", "--platform", "linux/arm64"], { ...f.io, identity: fakeIdentity() });
+  assert.deepEqual([none.code, none.stderr], [1, "keelson: build failed: the sign-in gave no GitHub token\n"]);
+});
 
 test("build writes keelson.lock next to the manifest and prints each platform's digests", async () => {
   const f = io({ "proj/keelson.yaml": MANIFEST });
@@ -125,10 +148,10 @@ test("build refuses an invalid or missing manifest before building", async () =>
 });
 
 test("a failed build exits 1 with the reason and writes no lock file", async () => {
-  const f = io({ "keelson.yaml": MANIFEST.replace("https://github.com/example/sample", "git@github.com:example/sample.git") });
+  const f = io({ "keelson.yaml": `${MANIFEST}agent:\n  mcp:\n    - github\n` });
   const r = await main(["build"], f.io);
   assert.equal(r.code, 1);
-  assert.match(r.stderr, /^keelson: build failed: project\.repo must be an https:\/\/ URL/);
+  assert.match(r.stderr, /^keelson: build failed: agent\.mcp lists github/);
   assert.equal(f.files["keelson.lock"], undefined);
   const unwritable = io({ "keelson.yaml": MANIFEST });
   unwritable.io.writeFile = () => { throw new Error("EACCES: permission denied"); };

@@ -270,3 +270,28 @@ format (no ID) are still read; they get IDs when a harvest's report is applied.
   address from configuration, the path read once and odd spellings refused, every
   credential header from the client dropped, a list of near-miss requests in the test.
   It lives here as .claude/skills/broker-action/. Evidence: plan step 1.5, part 1.
+- KC-72 [open] 2026-12-30 (kit-dev:work-step, step 6): A review fix that adds an argument
+  to an interface isn't done until every wrapper of that interface passes it on, and its
+  test goes through the wiring the released program uses, not the function alone. Evidence:
+  a fix here added "what this command needs" to a store's read, tested the store and its
+  caller, and the released command's wrapper dropped the argument: the fix did nothing
+  where it shipped, and the next review round found it.
+- KC-73 [open] 2026-12-30 (kit-testing:review-tests, flakiness; kit-dev:work-step, step 2):
+  Tests that build and remove Docker images under a fixed name fail when two sessions run
+  them at once, each time in other tests. Before reading such failures as the change's,
+  look at `docker events` for objects of the test's names being made or removed outside
+  the run, and re-run when Docker is quiet. Evidence: three runs here failed in 1, 6 and
+  12 tests, none the same, while another session ran the same file.
+- KC-74 [open] 2026-12-30 (kit-dev:work-step, checking-tools.md): A Git command a tool
+  runs on a user's machine reads that user's settings: credential helpers, GIT_ASKPASS,
+  rewritten addresses (url.<base>.insteadOf), ~/.netrc. When the answer must hold for
+  another environment (a container's clone), run it with GIT_CONFIG_GLOBAL=/dev/null,
+  GIT_CONFIG_NOSYSTEM=1, GIT_ASKPASS set empty and credential.helper cleared, and test
+  that with a real Git and a listener. Evidence: "can Git read it without a token?" was
+  answered yes by a keychain's token, and the build that followed had none.
+- KC-75 [open] 2026-12-30 (kit-dev:work-step, server-boundaries.md or a new note on
+  tokens): A token that is replaced when used (a rotating refresh token) is written to
+  the store straight after the request that replaced it, before any other request, and a
+  slow holder of the lock checks the store again before writing over it. Evidence: two
+  review rounds here found the new token lost to an interrupt, and to a second command
+  that stopped waiting for the first.

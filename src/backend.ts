@@ -36,6 +36,11 @@ export interface Labels {
   // The manifest's limits.run, as written there: later commands have no manifest.
   runMaxTurns: string;
   runMaxTime: string;
+  // The manifest's github.app_client_id, or "" when it names none: what signing in
+  // again for the instance takes. It is public.
+  githubApp: string;
+  // Its github.repository_id, or "" when it gives none.
+  githubRepository: string;
 }
 
 export interface Spec {
@@ -66,6 +71,9 @@ export interface Group {
 export interface Backend {
   // The platform images run on here.
   platform(): Promise<Platform>;
+  // A name for this backend and the engine behind it, which no other one has: a sign-in
+  // kept for an instance says which it is on.
+  engine(): Promise<string>;
   // Makes the whole group, stopped. On any failure it removes what it made.
   create(spec: Spec): Promise<void>;
   start(id: string, part: Part): Promise<void>;

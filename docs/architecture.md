@@ -156,7 +156,11 @@ only `up` signs in. So:
 - A command on an instance (`attach`, `run`, `down`, unlocking a keeper) needs that
   instance's refresh token from the owner's credential store. Having it is the proof
   of being the owner. On a machine without it, or to use an instance once it has
-  expired, the owner signs in again for that instance.
+  expired, the owner signs in again for that instance, through the app and for the
+  repository number its labels name.
+- A group with no `owner_id` (something else's object under Keelson's label, or one
+  whose other labels were lost) is no one's: `down --discard` removes it with no
+  sign-in, and nothing else is done with it (plan D41).
 - A command on local data with no instance (`list --saved`, reviewing memory) uses
   the owner the CLI recorded at the last sign-in: a login and an ID in `owner.json`,
   beside the local store, which is no secret. That is remembered, not proven. It is enough because
@@ -199,6 +203,7 @@ and labels "are static for the lifetime of the object"
 | `keelson.created` | When `up` ran, in UTC |
 | `keelson.version` | The Keelson version that made it |
 | `keelson.run_max_turns`, `keelson.run_max_time` | The manifest's `limits.run`. Later commands have no manifest to read, and the checkout's copy is the agent's to edit |
+| `keelson.github_app`, `keelson.github_repository` | The manifest's `github.app_client_id` and `github.repository_id`, or empty. Signing in again for the instance needs them, and both are public |
 | `keelson.fingerprint` | See **Identical instances**. Added by 7.4 |
 
 Labels never hold a secret: anyone who can list containers can read them.
@@ -386,7 +391,10 @@ front of it.
 1. `up` runs the GitHub sign-in, checks that the token reaches the project's
    repository and no other (`docs/credentials.md`), and learns the owner. If the
    check fails or can't be made, `up` stops here, before `create`. Then it settles
-   the image (**The image an instance starts from**).
+   the image (**The image an instance starts from**), fetching the base branch with
+   the sign-in. (`up --resume` of a removed instance signs in first, from what the
+   instance's labels say, and reads the rules with the sign-in: a private
+   repository's can't be read before. The rules must then name the same app.)
 2. `create` makes the group. `start` starts the keeper.
 3. The CLI sends the keeper its credentials over `exec`'s input stream. They are
    never in an environment variable, a label, an image or a file: `docker inspect`
@@ -514,7 +522,8 @@ The plan's steps now say these.
   `unguarded` instance.
 - **1.5 Broker.** It runs in the keeper. Credentials arrive over `exec`'s input.
   A relay in the agent's container carries `gh`'s socket to it. Built in its first
-  part (`src/broker.ts`); the sign-in that supplies a GitHub token is its second.
+  part (`src/broker.ts`); the sign-in that supplies a GitHub token is its second
+  (`src/github-identity.ts`).
 - **1.6 Event log writer.** It runs in the keeper and reaches the store as above, with
   its own directory only.
 - **2.1 Test environment**, **2.2 Preview URL.** Services are parts of the group on

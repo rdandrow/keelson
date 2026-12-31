@@ -52,7 +52,7 @@ export interface BrokerConfig {
 
 // A GitHub repository's address as the manifest's project.repo gives it.
 export function parseRepo(url: string): Repo | undefined {
-  const m = /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url);
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9_-]{0,38}))\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i.exec(url);
   if (m === null || /^\.+$/.test(m[2] as string)) return undefined;
   return { owner: m[1] as string, name: m[2] as string };
 }

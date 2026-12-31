@@ -5,12 +5,12 @@ import { randomBytes } from "node:crypto";
 import { COPIES, type Backend, type Group, type Labels, type PartState } from "./backend.ts";
 import { GH_SOCKET, instanceEnv, keeperEnv } from "./broker.ts";
 import { RELAY_COMMAND, TOOLBOX, WORKSPACE } from "./image.ts";
-import type { Owner, Identity, LastOwner, SignIn } from "./identity.ts";
+import type { Owner, Identity, LastOwner, SignIn, SignInRequest } from "./identity.ts";
 import type { LifecycleAction } from "./event-log.ts";
 import { EventWriter, missingMark, TAIL_BYTES, type NewEvent } from "./event-writer.ts";
 import { EVENT_LOG, EVENTS_DIRECTORY, expired, KEEPER_COMMAND, NOT_REACHED, type Credential, type CredentialName, type Credentials, type KeeperStatus } from "./keeper.ts";
 import { checkLock, instanceImages } from "./refresh.ts";
-import { sameRepo, type Rules } from "./rules.ts";
+import { MANIFEST_FILE, sameRepo, type Rules } from "./rules.ts";
 import { findWork, holdsWork, keepWork, readWork, restoreWork, savedWork, workPrefix, type LeftOut, type SavedWork } from "./saved-work.ts";
 import { escapeText } from "./schema.ts";
 import { endSessions, hasSessions, measureContext, openSession, readOutcome, restoreSessions, runLimits, runTask, savedContext, saveContext, saveSessions, sessionDirectory, sessionPrefix, SHELL, skipFirstStart, type Outcome } from "./session.ts";
@@ -136,8 +136,8 @@ async function destroy(labels: Labels, ctx: Context, reason?: string): Promise<v
 // Signs the owner in: of the instance or the saved work that `of` is about, if it is given.
 // Only then is it remembered who that was, for the commands on saved work: the wrong
 // account would hide the owner's.
-async function signIn(repo: string, of: Labels | undefined, ctx: Context): Promise<SignIn> {
-  const signed = await ctx.identity.signIn(repo, ctx.signal);
+async function signIn(request: SignInRequest, of: Labels | undefined, ctx: Context): Promise<SignIn> {
+  const signed = await ctx.identity.signIn(request, ctx.signal);
   if (of !== undefined) checkOwner(of, signed);
   remember(signed.owner, ctx);
   return signed;
@@ -154,23 +154,44 @@ function remember(owner: Owner, ctx: Context): void {
   }
 }
 
+// Signs the owner in for a keeper about to be unlocked, and returns what it is handed. The
+// model key is read first: one that can't be read then costs the owner no sign-in, and
+// none is kept that the keeper was never given.
+async function signInToUse(request: SignInRequest, of: Labels | undefined, ctx: Context): Promise<{ signed: SignIn; credentials: Credentials }> {
+  const model = await ctx.modelKey?.();
+  const signed = await signIn(request, of, ctx);
+  return { signed, credentials: model === undefined ? signed.credentials : { ...signed.credentials, model } };
+}
+
 function interrupted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new Failure("interrupted");
 }
 
 // Makes an instance and returns its labels, with a removed one's saved work in it if that
 // is given. Whatever a failure or an interrupt leaves half made is removed.
-export async function up(rules: Rules, options: { sourceDir?: string; work?: SavedWork }, ctx: Context): Promise<Labels> {
+//
+// `given` is the rules, or what reads them once the owner has signed in: a private
+// repository's can't be read before. The sign-in is then for what `request` says, and
+// the rules must say the same.
+export async function up(given: Rules | RulesAfterSignIn, options: { sourceDir?: string; work?: SavedWork }, ctx: Context): Promise<Labels> {
   const { backend, identity, signal } = ctx;
-  const { manifest, lock } = rules;
-  const platform = await backend.platform();
-  checkLock(manifest, lock, platform);
   const { sourceDir, work } = options;
+  const platform = await backend.platform();
+  const early = "read" in given ? await signInToUse(given.request, work?.labels, ctx) : undefined;
+  const rules = "read" in given ? await given.read(early?.credentials.github?.value) : given;
+  const { manifest, lock } = rules;
+  checkLock(manifest, lock, platform);
   if (work !== undefined && !sameRepo(manifest.project.repo, work.labels.repo)) {
     throw new Failure(`the saved work of ${work.labels.instance} is for ${escapeText(work.labels.repo)}, and this manifest for ${escapeText(manifest.project.repo)}`);
   }
-  const signed = await signIn(manifest.project.repo, work?.labels, ctx);
-  const credentials = await withModelKey(signed.credentials, ctx);
+  const githubApp = manifest.github?.app_client_id;
+  const githubRepository = manifest.github?.repository_id;
+  const request = { repo: manifest.project.repo, ...(githubApp === undefined ? {} : { clientId: githubApp }), ...(githubRepository === undefined ? {} : { repositoryId: githubRepository }) };
+  if ("read" in given && !(sameRepo(request.repo, given.request.repo) && request.clientId === given.request.clientId && request.repositoryId === given.request.repositoryId)) {
+    // The sign-in was limited by what the instance's labels said, which isn't the base branch's word.
+    throw new Failure(`${MANIFEST_FILE} on the base branch names another repository or GitHub App than you signed in for. Run keelson up with the path of the checkout's ${MANIFEST_FILE}`);
+  }
+  const { signed, credentials } = early ?? (await signInToUse(request, work?.labels, ctx));
   interrupted(signal);
 
   const id = `${manifest.project.name}-${randomBytes(4).toString("hex")}`;
@@ -187,11 +208,14 @@ export async function up(rules: Rules, options: { sourceDir?: string; work?: Sav
       version: ctx.keelsonVersion,
       runMaxTurns: String(manifest.limits.run.max_turns),
       runMaxTime: manifest.limits.run.max_time,
+      githubApp: githubApp ?? "",
+      githubRepository: githubRepository === undefined ? "" : String(githubRepository),
     };
     // The rules are the base branch's as it is now, and the code is what the work was
     // done on: a later base is the agent's to merge, not something to find changed.
     const from = work === undefined ? rules : { ...rules, commit: work.labels.commit };
-    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot }, ctx.tools).catch((e: unknown) => {
+    const token = signed.credentials.github?.value;
+    const images = await instanceImages({ ...from, ...(sourceDir === undefined ? {} : { sourceDir }), platform, labels, keelsonRoot: ctx.keelsonRoot, ...(token === undefined ? {} : { token }) }, ctx.tools).catch((e: unknown) => {
       // One with submodules can't be moved to another commit, and a new build doesn't help.
       if (!(e instanceof Failure) || work === undefined || lock.source.commit === work.labels.commit) throw e;
       throw new Failure(`${e.message}. The saved work of ${work.labels.instance} started from ${work.labels.commit}, and keelson.lock is for ${lock.source.commit}. If that is why, check out a keelson.yaml and keelson.lock that were for that commit, and name them: keelson up --resume ${work.labels.instance} <manifest>`);
@@ -317,7 +341,11 @@ async function unlock(id: string, credentials: Credentials, ctx: Context): Promi
     throw new Failure(`the keeper of ${id} is still locked after it was handed its credentials. Sign in again`);
   }
   if (status.unlogged !== undefined) throw new Failure(cantLog(id, status.unlogged));
+  await ctx.identity.handed?.(id, credentials.github?.value);
 }
+
+// A terminal session has no limit: the token is renewed when under an hour of it is left.
+const ATTACH_LASTING_MS = 3_600_000;
 
 const cantLog = (id: string, why: string) => `the event log of ${id} can't be written, so nothing new runs in it: ${escapeText(why)}`;
 
@@ -327,7 +355,9 @@ const ended = (agent: PartState) => agent === "stopped" || agent === "created" |
 // found without a running keeper is stopped here, so every command that looks at
 // instances does it (docs/architecture.md, "What notices a dead keeper").
 async function inspect(ctx: Context): Promise<Instance[]> {
+  const asOf = ctx.now().getTime();
   let groups = await ctx.backend.list();
+  await ctx.identity.sweep?.(groups.map((g) => g.labels.instance), asOf);
   // A keeper that crashed is back within a moment.
   const restarting = () => groups.some((g) => g.parts.keeper === "restarting");
   for (let tries = 0; restarting() && tries < 10; tries++) {
@@ -384,9 +414,10 @@ export async function list(ctx: Context): Promise<Instance[]> {
     }
     if (instance.status !== "locked") continue;
     const { instance: id } = instance.group.labels;
-    const credentials = await ctx.identity.stored(id);
-    if (credentials === undefined) continue;
     try {
+      // A store that can't be read is one instance's trouble too.
+      const credentials = await ctx.identity.stored(id);
+      if (credentials === undefined) continue;
       await unlock(id, await withModelKey(credentials, ctx), ctx);
       instance.status = "running";
       instance.locked = [];
@@ -411,17 +442,38 @@ async function find(id: string, ctx: Context): Promise<Instance> {
 // signing in again as the account that made it. Ones that expired still prove who the
 // owner is, which is all `down` needs; to use the instance, the owner signs in again.
 // `renewed` says they did.
-async function authorize({ group }: Instance, ctx: Context, use = true): Promise<{ credentials: Credentials; renewed: boolean }> {
-  const { instance: id, repo } = group.labels;
-  const stored = await ctx.identity.stored(id);
+// `lasting` is how long the GitHub token must still be good for.
+// The model key is with them when the keeper is about to be handed them, and only then.
+async function authorize({ group, status }: Instance, ctx: Context, use = true, lasting = 0): Promise<{ credentials: Credentials; renewed: boolean }> {
+  const { instance: id } = group.labels;
+  const stored = await ctx.identity.stored(id, use ? { lasting } : { proof: true });
   if (stored !== undefined && !(use && expired(stored, ctx.now().getTime()).length > 0)) {
     // What `down` saves is looked for under who used Keelson last.
     remember(ownerOf(group.labels), ctx);
-    return { credentials: stored, renewed: false };
+    const renewed = ctx.identity.renewed?.(id) ?? false;
+    return { credentials: use && (renewed || status !== "running") ? await withModelKey(stored, ctx) : stored, renewed };
   }
-  const signed = await signIn(repo, group.labels, ctx);
+  const request = signInFor(group.labels);
+  const { signed, credentials } = use ? await signInToUse(request, group.labels, ctx) : await signIn(request, group.labels, ctx).then((s) => ({ signed: s, credentials: s.credentials }));
   await ctx.identity.keep(id, signed);
-  return { credentials: signed.credentials, renewed: true };
+  return { credentials, renewed: true };
+}
+
+export interface RulesAfterSignIn {
+  request: SignInRequest;
+  // `token` is the sign-in's, when it gave one.
+  read(token: string | undefined): Promise<Rules>;
+}
+
+// What signing in again for an instance takes, from its labels. They are anyone's to
+// write who can reach Docker, so only the manifest's own shapes are taken.
+export function signInFor({ repo, githubApp, githubRepository }: Labels): SignInRequest {
+  const repositoryId = /^[1-9][0-9]{0,15}$/.test(githubRepository) ? Number(githubRepository) : undefined;
+  return {
+    repo,
+    ...(/^Iv[0-9A-Za-z.]{10,40}$/.test(githubApp) ? { clientId: githubApp } : {}),
+    ...(repositoryId !== undefined && Number.isSafeInteger(repositoryId) ? { repositoryId } : {}),
+  };
 }
 
 function checkOwner({ instance, owner, ownerId }: Labels, { owner: signed }: SignIn): void {
@@ -436,7 +488,7 @@ export async function resume(id: string, ctx: Context): Promise<void> {
   if (status === "running" || status === "locked") throw new Failure(`${id} is already running`);
   if (group.parts.agent !== "stopped" && status !== "unguarded" && status !== "paused") throw new Failure(`${id} was never finished. Remove it with keelson down ${id}`);
   if (group.parts.keeper === "missing") throw new Failure(`${id} has lost its keeper and can't be started safely. Remove it with keelson down ${id}`);
-  const credentials = await withModelKey((await authorize(instance, ctx)).credentials, ctx);
+  const { credentials } = await authorize(instance, ctx);
   try {
     // Docker won't start a paused container. Stopping one works, and a keeper that is
     // started again is handed its credentials again in any case.
@@ -456,24 +508,24 @@ export async function resume(id: string, ctx: Context): Promise<void> {
 }
 
 // An instance its owner can use now, unlocked if it has to be.
-async function usable(id: string, ctx: Context): Promise<Instance> {
+async function usable(id: string, ctx: Context, lasting: (labels: Labels) => number): Promise<Instance> {
   const instance = await find(id, ctx);
   const again = `Start it with keelson up --resume ${id}`;
   if (instance.problem !== undefined) throw new Failure(instance.problem);
   if (instance.status === "unguarded") throw new Failure(`${id} had no running keeper, so it was stopped. ${again}`);
   if (instance.status === "stopped" || instance.status === "paused") throw new Failure(`${id} is ${instance.status}. ${again}`);
   if (instance.unlogged !== undefined) throw new Failure(cantLog(id, instance.unlogged));
-  const { credentials, renewed } = await authorize(instance, ctx);
+  const { credentials, renewed } = await authorize(instance, ctx, true, lasting(instance.group.labels));
   // A keeper that isn't locked keeps what it has, which can be newer than this
   // machine's copy: the owner may have signed in from another one.
-  if (instance.status === "locked" || renewed) await unlock(id, await withModelKey(credentials, ctx), ctx);
+  if (instance.status === "locked" || renewed) await unlock(id, credentials, ctx);
   return instance;
 }
 
 // Opens the owner's terminal in the instance, on its latest conversation, a new one or a
 // shell. Returns the exit code of what ran.
 export async function attach(id: string, options: { shell: boolean; fresh: boolean }, ctx: Context): Promise<number> {
-  const { group } = await usable(id, ctx);
+  const { group } = await usable(id, ctx, () => ATTACH_LASTING_MS);
   const code = await ctx.backend.attach(id, "agent", options.shell ? SHELL : openSession(options.fresh));
   await saveSessions(group.labels, ctx.backend, ctx.store).catch(logged(ctx));
   return code;
@@ -481,7 +533,8 @@ export async function attach(id: string, options: { shell: boolean; fresh: boole
 
 // Runs one task with nobody watching, and returns when it has ended.
 export async function run(id: string, task: string, options: { resume: boolean }, ctx: Context): Promise<Outcome> {
-  const { group } = await usable(id, ctx);
+  // The GitHub token should outlast the run, which nothing renews it during.
+  const { group } = await usable(id, ctx, (labels) => runLimits(labels).maxSeconds * 1000);
   const limits = runLimits(group.labels);
   // Docker's command ends at an interrupt, and what it started in the instance doesn't.
   let ending: Promise<unknown> | undefined;
@@ -531,8 +584,17 @@ export async function down(id: string, options: { discard: boolean }, ctx: Conte
     await downSaved(id, options.discard, e, ctx);
     return undefined;
   }
-  await authorize(instance, ctx, false);
   const { labels } = instance.group;
+  // A group with no owner (something else's object with Keelson's label, or one whose
+  // other labels were lost) is no one's to sign in for, and no one's work to save: who
+  // can reach Docker can remove it anyway.
+  if (labels.ownerId === "") {
+    if (!options.discard) throw new Failure(`${id} has no owner, so there is no one to save its work for. keelson down --discard ${id} removes it, and what is in it`);
+    await destroy(labels, ctx);
+    await ctx.identity.forget(id);
+    return undefined;
+  }
+  await authorize(instance, ctx, false);
   let saved: SavedWork | undefined;
   if (options.discard) {
     // What was saved goes with it (plan D30), and first, so that a failure can be tried

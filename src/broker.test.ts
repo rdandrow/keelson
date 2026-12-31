@@ -352,6 +352,9 @@ test("which requests are whose is decided on the path as it was sent", () => {
 test("the keeper reads what it brokers from its environment, and a part it can't read is left out", () => {
   assert.deepEqual(parseRepo("https://github.com/Example/sample.git"), { owner: "Example", name: "sample" });
   assert.deepEqual(parseRepo("https://GitHub.com/example/sample/"), { owner: "example", name: "sample" });
+  // A managed user's account, and a name GitHub gives no one.
+  assert.deepEqual(parseRepo("https://github.com/mona_acme/sample"), { owner: "mona_acme", name: "sample" });
+  assert.equal(parseRepo("https://github.com/_mona/sample"), undefined);
   for (const other of ["https://gitlab.com/example/sample", "https://github.com/example", "https://github.com/example/sample/x", "http://github.com/example/sample", "https://github.com.example/a/b", "https://github.com/example/..", "https://github.com/-x/sample", ""]) {
     assert.equal(parseRepo(other), undefined, other);
   }

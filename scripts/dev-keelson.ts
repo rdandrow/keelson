@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The keelson command with a stand-in for the owner's GitHub sign-in, for trying
-// instances before the second part of plan step 1.5 adds the real one:
+// instances without a GitHub App to sign in through:
 //   node scripts/dev-keelson.ts up <manifest> --source <checkout>
 // The owner is a fixed name, and the instance gets no GitHub token: its broker fetches a
 // public repository with none. The model key is the real one, read as the released

@@ -21,6 +21,8 @@ const LABELS: Record<keyof Labels, string> = {
   version: "keelson.version",
   runMaxTurns: "keelson.run_max_turns",
   runMaxTime: "keelson.run_max_time",
+  githubApp: "keelson.github_app",
+  githubRepository: "keelson.github_repository",
 };
 
 // `--label` arguments for every object of a group, the instance's own image included.
@@ -138,6 +140,11 @@ export function dockerBackend(tools: Tools): Backend {
       const platform = parsePlatform(out);
       if (platform === undefined) throw new Failure(`Docker here runs ${escapeText(out)}, and Keelson's images are for linux/amd64 and linux/arm64`);
       return platform;
+    },
+    async engine() {
+      const id = (await docker("reach Docker", ["info", "--format", "{{.ID}}"])).trim();
+      if (!/^[A-Za-z0-9:._-]{1,128}$/.test(id)) throw new Failure("Docker didn't say which engine this is");
+      return `docker:${id}`;
     },
     async create(spec) {
       try {

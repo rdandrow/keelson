@@ -10,12 +10,17 @@ import { fileURLToPath } from "node:url";
 import type { Backend } from "./backend.ts";
 import { build, parsePlatform } from "./build.ts";
 import { dockerBackend } from "./docker-backend.ts";
-import { lastOwnerFile, noSignInYet, type Identity, type LastOwner } from "./identity.ts";
+import { gitHub } from "./github.ts";
+import { gitHubIdentity } from "./github-identity.ts";
+import { lastOwnerFile, type Identity, type LastOwner } from "./identity.ts";
+import { readModelKey } from "./model-key.ts";
+import { secretStore } from "./secret-store.ts";
 import type { CredentialName } from "./keeper.ts";
-import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, up, workBranch, type Context, type Instance } from "./lifecycle.ts";
+import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, savedInstance, signInFor, up, workBranch, type Context, type Instance, type RulesAfterSignIn } from "./lifecycle.ts";
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
+import { GITHUB, GITHUB_API, parseRepo } from "./broker.ts";
 import { readRules, type Rules } from "./rules.ts";
 import { holdsWork, type SavedWork } from "./saved-work.ts";
 import type { Outcome } from "./session.ts";
@@ -68,8 +73,9 @@ Usage:
   keelson --version               Print the version
   keelson --help                  Show this help
 
-\`up\` needs an owner to sign in, which arrives with plan step 1.5. See
-docs/plans/keelson-v1.md.
+\`up\` signs you in to GitHub through the project's GitHub App (github.app_client_id in
+keelson.yaml): it prints a code to enter on GitHub's page. Your model key is read from
+KEELSON_MODEL_KEY_COMMAND, a command that prints it, or from ANTHROPIC_API_KEY.
 `;
 
 // What a command may touch outside its arguments. Tests pass their own.
@@ -253,19 +259,23 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
   if (command === undefined) return run(argv, io);
   // Progress names branches and addresses from a manifest or a repository.
   const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
+  const backend = io.backend ?? dockerBackend(tools);
+  const now = io.now ?? (() => new Date());
+  // The owner's own key goes with their own sign-in: a stand-in's instances get none by default.
+  const modelKey = io.modelKey ?? (io.identity === undefined ? async () => (await readModelKey(process.env, tools)) ?? null : undefined);
   const ctx: Context = {
     tools,
-    backend: io.backend ?? dockerBackend(tools),
-    identity: io.identity ?? noSignInYet,
+    backend,
+    identity: io.identity ?? signInToGitHub(tools, backend, io.github ?? { web: GITHUB, api: GITHUB_API }, now, io.sleep ?? sleep),
     store: io.store ?? localStore(localStorePath()),
     lastOwner: io.lastOwner ?? lastOwnerFile(join(localStorePath(), "owner.json")),
     keelsonRoot: KEELSON_ROOT,
     keelsonVersion: pkg.version,
-    now: io.now ?? (() => new Date()),
+    now,
     sleep: io.sleep ?? sleep,
     ...(io.signal === undefined ? {} : { signal: io.signal }),
     ...(io.github === undefined ? {} : { github: io.github }),
-    ...(io.modelKey === undefined ? {} : { modelKey: io.modelKey }),
+    ...(modelKey === undefined ? {} : { modelKey }),
   };
   try {
     return await command(rest, ctx, io);
@@ -273,6 +283,40 @@ export async function main(argv: readonly string[], io: BuildIo & Partial<Instan
     if (!(e instanceof Failure)) throw e;
     return { code: 1, stdout: "", stderr: `keelson: ${e.message.split("\n").map(escapeControls).join("\n")}\n` };
   }
+}
+
+// The owner's sign-in to GitHub (src/github-identity.ts). Which store keeps it is asked
+// of the machine once, when a command first needs a sign-in.
+function signInToGitHub(tools: Tools, backend: Backend, addresses: { web: string; api: string }, now: () => Date, pause: (ms: number) => Promise<void>): Identity {
+  return lazyIdentity(async () => {
+      const directory = join(localStorePath(), "sign-ins");
+      return (gitHubIdentity({
+        github: gitHub({ addresses, now: () => now().getTime(), sleep: (ms) => pause(ms) }),
+        store: await secretStore({ platform: process.platform, tools, directory }),
+        directory,
+        now: () => now().getTime(),
+        log: tools.log,
+        engine: () => backend.engine(),
+      }));
+  });
+}
+
+// An identity that is made when something is first asked of it, and then given every
+// argument of every call as it came.
+export function lazyIdentity(make: () => Promise<Required<Identity>>): Required<Identity> {
+  let made: Promise<Required<Identity>> | undefined;
+  let there: Required<Identity> | undefined;
+  const real = () => (made ??= make().then((identity) => (there = identity)));
+  return {
+    signIn: async (...args) => (await real()).signIn(...args),
+    keep: async (...args) => (await real()).keep(...args),
+    stored: async (...args) => (await real()).stored(...args),
+    forget: async (...args) => (await real()).forget(...args),
+    // Nothing is renewed before the store is asked.
+    renewed: (...args) => there?.renewed(...args) ?? false,
+    handed: async (...args) => (await real()).handed(...args),
+    sweep: async (...args) => (await real()).sweep(...args),
+  };
 }
 
 const INSTANCE_COMMANDS = new Map([["up", upCommand], ["list", listCommand], ["attach", attachCommand], ["run", runCommand], ["down", downCommand]]);
@@ -324,12 +368,25 @@ async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Pr
   // No default: ./keelson.yaml may be on a branch an agent wrote, and the manifest sets
   // what the next instance is allowed.
   if (target === undefined) return usageError("up needs a repository's URL, or a manifest's path");
-  let rules: Rules;
+  let rules: Rules | RulesAfterSignIn;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)) {
     if (source !== undefined) return usageError("--source goes with a manifest's path, not a repository's URL");
-    // As the manifest's project.repo is: no credential, no space, and no other scheme.
-    if (!/^https:\/\/[^\s#?@]+$/.test(target)) return usageError(`a repository's URL is https:// with no sign-in in it`);
-    rules = await readRules(target, pkg.version, ctx.tools);
+    // As the manifest's project.repo is: one repository on GitHub, with no sign-in in it.
+    const repo = parseRepo(target);
+    if (repo === undefined) return usageError("a repository's URL is https://github.com/<owner>/<name>, with no sign-in in it");
+    const from = ctx.github === undefined ? target : `${ctx.github.web}/${repo.owner}/${repo.name}`;
+    const read = (token?: string) => readRules(target, pkg.version, ctx.tools, from, token);
+    const again = work === undefined ? undefined : signInFor(work.labels);
+    if (again?.clientId !== undefined) {
+      // A removed instance's labels say what to sign in through, so a private repository's
+      // rules can be read: with the sign-in, which comes first.
+      rules = { request: again, read };
+    } else {
+      rules = await read().catch((e: unknown) => {
+        if (!(e instanceof Failure) || !e.message.startsWith("can't read ")) throw e;
+        throw new Failure(`${e.message}. If the repository is private, run keelson up with the path of its checkout's keelson.yaml, which names the GitHub App to sign in through`);
+      });
+    }
   } else {
     const read = readManifest(target, io);
     if ("failed" in read) return read.failed;
@@ -472,7 +529,7 @@ function readLock(manifestPath: string, io: BuildIo, hint: string): { lock: Lock
   return { lock: r.lock, path, shown };
 }
 
-async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunResult> {
+async function buildCommand(args: readonly string[], io: BuildIo & Partial<InstanceIo>): Promise<RunResult> {
   let path: string | undefined;
   let sourceDir: string | undefined;
   let update = false;
@@ -518,6 +575,16 @@ async function buildCommand(args: readonly string[], io: BuildIo): Promise<RunRe
       ...(sourceDir === undefined ? {} : { sourceDir }),
       keelsonRoot: KEELSON_ROOT,
       keelsonVersion: pkg.version,
+      signIn: async () => {
+        const tools: Tools = { ...io.tools, log: (line) => io.tools.log(escapeControls(line)) };
+        const identity = io.identity ?? signInToGitHub(tools, dockerBackend(tools), io.github ?? { web: GITHUB, api: GITHUB_API }, io.now ?? (() => new Date()), io.sleep ?? sleep);
+        const { github } = read.manifest;
+        const request = { repo: read.manifest.project.repo, ...(github === undefined ? {} : { clientId: github.app_client_id, ...(github.repository_id === undefined ? {} : { repositoryId: github.repository_id }) }) };
+        // Used for this build's clone, and kept nowhere.
+        const token = (await identity.signIn(request, io.signal)).credentials.github?.value;
+        if (token === undefined) throw new Failure("the sign-in gave no GitHub token");
+        return token;
+      },
     },
     io.tools,
   );

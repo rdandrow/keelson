@@ -36,9 +36,8 @@
         },
         "repo": {
           "type": "string",
-          "minLength": 1,
-          "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:[^/?#]*@)(?![Hh][Tt][Tt][Pp][Ss]?://[^/?#]*@)[^\\s?#]*$",
-          "description": "an address with no user name, password or token in it, and no space, ? or #"
+          "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\\.{1,2}(\\.git)?/?$)(?!\\.git/?$)[A-Za-z0-9._-]{1,100}?(\\.git)?/?$",
+          "description": "a repository on GitHub, as https://github.com/<owner>/<name>, with no user name, password or token in it"
         },
         "base_branch": {
           "type": "string",
@@ -252,6 +251,25 @@
               "exclusiveMinimum": 0
             }
           }
+        }
+      }
+    },
+    "github": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "app_client_id"
+      ],
+      "properties": {
+        "app_client_id": {
+          "type": "string",
+          "pattern": "^Iv[0-9A-Za-z.]{10,40}$",
+          "description": "a GitHub App's client ID, which starts with Iv (it is public: never the app's client secret or private key)"
+        },
+        "repository_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
         }
       }
     },
