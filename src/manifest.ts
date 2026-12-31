@@ -3,6 +3,7 @@
 // what it can't read: an unknown schema version, an unknown field, a version range
 // it can't parse.
 import schema from "../schemas/manifest.v0.schema.json" with { type: "json" };
+import { goesWhereItReads } from "./broker.ts";
 import { compileSchema, escapeControls, show } from "./schema.ts";
 import { readMapping } from "./strict-yaml.ts";
 import { checkVersionRange } from "./version-range.ts";
@@ -78,6 +79,10 @@ function check(text: string, keelsonVersion: string): ManifestResult {
   if (errors.length > 0) return { ok: false, errors };
 
   const manifest = data as unknown as Manifest;
+  const { endpoint } = manifest.agent.model;
+  if (endpoint !== "default" && !goesWhereItReads(endpoint)) {
+    return { ok: false, errors: ['agent.model.endpoint: not valid. Expected: "default", or an https:// address whose host is a name, or an IP address written in full, and whose port is at most 65535'] };
+  }
   const { warn_usd, pause_usd } = manifest.limits.budget;
   if (warn_usd !== undefined && pause_usd !== undefined && warn_usd >= pause_usd) {
     return { ok: false, errors: ["limits.budget.warn_usd: must be less than limits.budget.pause_usd"] };

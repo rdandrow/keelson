@@ -64,8 +64,16 @@ export function parseRepo(url: string): Repo | undefined {
 // rule as the manifest's schema has for agent.model.endpoint, held here too: the keeper
 // is told its addresses by whoever starts it.
 function origin(text: string | undefined): string | undefined {
-  if (text === undefined || !/^(https:\/\/[A-Za-z0-9._~\/:-]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(\/[A-Za-z0-9._~\/:-]*)?)$/.test(text) || !URL.canParse(text)) return undefined;
+  if (text === undefined || !/^(https:\/\/[A-Za-z0-9._-]+|http:\/\/(127\.0\.0\.1|localhost|\[::1\]))(:[0-9]+)?(\/[A-Za-z0-9._~\/:-]*)?$/.test(text) || !goesWhereItReads(text)) return undefined;
   return text.replace(/\/+$/, "");
+}
+
+// Whether an address can be sent to at all (a port there is), at the host written in it: a
+// number such as 2130706433 is 127.0.0.1 to a machine. A pattern can't tell, so the
+// manifest's check asks this as well.
+export function goesWhereItReads(address: string): boolean {
+  const host = /^https?:\/\/(\[[^\]]*\]|[^:/]*)/.exec(address)?.[1];
+  return host !== undefined && URL.canParse(address) && new URL(address).hostname === host.toLowerCase();
 }
 
 // The names of the variables the CLI gives a keeper's container. None is a secret.
@@ -111,7 +119,7 @@ export function instanceEnv(projectRepo: string): Record<string, string> {
 }
 
 type Refusal = { status: number; error: string };
-export type Route = { to: URL; credential: CredentialName; scheme: "x-api-key" | "basic" | "bearer"; service: string; limit: number } | Refusal;
+export type Route = { to: URL; credential: CredentialName; scheme: "x-api-key" | "basic" | "bearer"; service: string; limit: number; pages?: Repo } | Refusal;
 
 const refuse = (error: string, status = 403): Refusal => ({ status, error });
 
@@ -162,7 +170,7 @@ export function route(method: string, host: string | undefined, url: string, con
     if (method !== "GET" && method !== "HEAD") return refuse("only reading is offered yet");
     if (config.githubApi === undefined) return untold("GitHub");
     const tail = rest.slice(2).map((part) => `/${part}`).join("");
-    return { to: new URL(`${config.githubApi}/repos/${repo.owner}/${repo.name}${tail}${search}`), credential: "github", scheme: "bearer", service: "GitHub", limit: READ_LIMIT };
+    return { to: new URL(`${config.githubApi}/repos/${repo.owner}/${repo.name}${tail}${search}`), credential: "github", scheme: "bearer", service: "GitHub", limit: READ_LIMIT, pages: repo };
   }
 
   if (`/${first}` === MODEL_PATH) {
@@ -197,6 +205,15 @@ function without(headers: IncomingHttpHeaders, names: Set<string>): OutgoingHttp
   return Object.fromEntries(Object.entries(headers).filter(([name, value]) => value !== undefined && !names.has(name)));
 }
 
+// GitHub's API gives a list's other pages by the repository's number, which no route can
+// tell from another repository's. The list was the project's own, so its pages are asked
+// for under the project's own name.
+function withPages(headers: OutgoingHttpHeaders, { owner, name }: Repo): OutgoingHttpHeaders {
+  const { link } = headers;
+  if (typeof link !== "string") return headers;
+  return { ...headers, link: link.replace(/<https:\/\/api\.github\.com\/repositories\/[0-9]+(?=[/?>])/g, `<${GITHUB_API}/repos/${owner}/${name}`) };
+}
+
 function credentialHeader(scheme: Exclude<Route, Refusal>["scheme"], value: string): OutgoingHttpHeaders {
   if (scheme === "x-api-key") return { "x-api-key": value };
   // Git's own way of handing GitHub a token: as the password of a fixed name.
@@ -214,7 +231,7 @@ function answer(res: ServerResponse, status: number, body: object): void {
 const IDLE_MS = 10 * 60_000;
 
 // Handles what the agent's container sends the broker.
-export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: IncomingMessage, res: ServerResponse) => void {
+export function brokerHandler(keeper: Keeper, config: BrokerConfig, idle = IDLE_MS): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     // The body is read to its end whatever the answer: leaving off would drop the
     // connection with no answer.
@@ -246,8 +263,9 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
 
     const headers = { ...without(req.headers, NOT_SENT_ON), ...(credential === null ? {} : credentialHeader(r.scheme, credential.value)) };
     const send = r.to.protocol === "https:" ? httpsRequest : httpRequest;
-    const on = send(r.to, { method: req.method, headers, timeout: IDLE_MS }, (from) => {
-      res.writeHead(from.statusCode ?? 502, without(from.headers, NOT_SENT_BACK));
+    const on = send(r.to, { method: req.method, headers, timeout: idle }, (from) => {
+      const back = without(from.headers, NOT_SENT_BACK);
+      res.writeHead(from.statusCode ?? 502, r.pages === undefined ? back : withPages(back, r.pages));
       from.pipe(res);
       from.on("error", () => res.destroy());
     });
@@ -255,7 +273,8 @@ export function brokerHandler(keeper: Keeper, config: BrokerConfig): (req: Incom
     // Never the error's own text: it can name the address, and nothing here may repeat a
     // header.
     on.on("error", () => answer(res, 502, { error: `${r.service} couldn't be reached` }));
-    // The instance went away, or the answer is whole.
+    // The instance went away, and what it asked for would go on being billed; or the answer
+    // is whole.
     res.on("close", () => on.destroy());
     if (reads) {
       req.resume();

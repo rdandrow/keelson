@@ -138,8 +138,8 @@
           "properties": {
             "endpoint": {
               "type": "string",
-              "pattern": "^(default|https://[A-Za-z0-9._~/:-]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/[A-Za-z0-9._~/:-]*)?)$",
-              "description": "\"default\", or an https:// address made of letters, digits and . _ ~ - : / only, so with no user name, password, token, ? or # in it (http:// only for 127.0.0.1, localhost or [::1])",
+              "pattern": "^(default|(https://[A-Za-z0-9._-]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\]))(:[0-9]+)?(/[A-Za-z0-9._~/:-]*)?)$",
+              "description": "\"default\", or an https:// address with a host name, made of letters, digits and . _ ~ - : / only, so with no user name, password, token, ? or # in it (http:// only for 127.0.0.1, localhost or [::1])",
               "default": "default"
             }
           }

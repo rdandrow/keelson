@@ -254,7 +254,9 @@ In an instance, Claude Code, Git and `gh` hold a placeholder where each wants a
 credential. Model requests, a fetch of the project's repository and `gh api
 repos/<owner>/<repo>/...` go to the keeper's broker, which adds the owner's credential;
 a push, another repository and GitHub's GraphQL API (so `gh pr` and `gh issue`) are
-refused there (`docs/credentials.md`). Your model key is read each time from
+refused there (`docs/credentials.md`). Your model key is read whenever
+a keeper is handed it (at `up`, and when a keeper has restarted), and never to list or remove
+an instance, from
 `KEELSON_MODEL_KEY_COMMAND`, a command that prints it, or else from `ANTHROPIC_API_KEY`,
 and is never stored.
 
@@ -284,7 +286,7 @@ with no default and "no" under Required is simply absent when left out.
 | `agent.plugins.marketplaces` | no | none | 1.2 | Plugin marketplaces, each as `github: <owner>/<repo>`. The commit actually used is recorded in `keelson.lock` |
 | `agent.plugins.enabled` | no | none | 1.2 | Plugins to enable, each as `<plugin>@<marketplace>` |
 | `agent.mcp` | no | none | 1.2 | MCP servers, by their names in Keelson's integrations catalog. One that needs a credential goes through the broker. `github` is Keelson's own small set of tools, not the upstream server (`docs/credentials.md`) |
-| `agent.model.endpoint` | no | `default` | 1.5 | One of the seams (plan §3). `default` is the provider's own API, `https://api.anthropic.com`. Anything else is the address of a gateway that speaks the same protocol, as `https://`, made of unaccented letters, digits and `. _ ~ - : /` only, so with no credential, `?`, `#` or `%` in it and no letter that only looks like another (`http://` only for `127.0.0.1`, `localhost` or `[::1]`, which is the keeper's own container). The instance never reaches either: its keeper's broker sends each model request on there, **with the key of whoever ran `up`**, so `up` names an address that isn't the default (`docs/credentials.md`) |
+| `agent.model.endpoint` | no | `default` | 1.5 | One of the seams (plan §3). `default` is the provider's own API, `https://api.anthropic.com`. Anything else is the address of a gateway that speaks the same protocol, as `https://`, with a host name (or an IP address written in full) and a port that exists if it names one, made of unaccented letters, digits and `. _ ~ - : /` only, so with no credential, `?`, `#` or `%` in it and no letter that only looks like another (`http://` only for `127.0.0.1`, `localhost` or `[::1]`, which is the keeper's own container). The instance never reaches either: its keeper's broker sends each model request on there, **with the key of whoever ran `up`**, so `up` names an address that isn't the default (`docs/credentials.md`) |
 | `agent.context_budget_tokens` | no | | 1.7, 6.3 | `up` warns when the starting context is larger than this. No warning when absent |
 | `test_env.compose` | with `test_env` | | 2.1 | The Compose file for the test environment's services. Leave `test_env` out for a project with none |
 | `test_env.seed` | no | | 2.1 | A command that loads test data once the services are up |

@@ -205,6 +205,12 @@ of the repository the token can), and narrower in that nothing is written: a pus
 `POST` and `/graphql` are refused. A refusal isn't logged yet, and there is no policy to
 ask. With no GitHub token (the stand-in sign-in gives none) a request for the project's
 repository goes on with no credential, which serves a public one.
+
+**Tested against GitHub (1.5):** the `Link` header of a list names its other pages as
+`https://api.github.com/repositories/<number>/...`, which the broker refuses, since a
+number doesn't say whose repository it is. So the broker rewrites those addresses in the
+answer to the project's own `/repos/<owner>/<repo>/...`, and `gh api --paginate` and a long
+`gh run list` follow them.
 Responses are untrusted content like any other the agent reads: an issue's text can
 carry instructions (`docs/threat-model.md`).
 
@@ -300,7 +306,9 @@ fails.
 
 **Keelson never stores the key.** The owner names a command that prints it, or an
 environment variable that holds it, and the CLI reads it at `up` and whenever it
-unlocks a keeper. It belongs to the owner's own configuration, not the manifest, and
+unlocks a keeper, and at no other time: a command that fails (a locked password manager)
+stops neither `down` nor `list`, which shows an instance it can't unlock as locked. The key
+isn't part of the sign-in that is kept for the instance. It belongs to the owner's own configuration, not the manifest, and
 is read from the environment of the command (plan D34, `src/model-key.ts`):
 
 - `KEELSON_MODEL_KEY_COMMAND`: a command, run by `sh`, that prints the key. A password
@@ -311,7 +319,7 @@ is read from the environment of the command (plan D34, `src/model-key.ts`):
 Where the key is sent is the manifest's `agent.model.endpoint`: the provider's own API,
 or a gateway's address. The address is the project's choice and the key is the owner's,
 so `up` names an address that isn't the provider's own before the keeper is handed the
-key, and the manifest takes one only over `https://`. Asking the owner to agree to it,
+key, and the manifest takes one only over `https://`, to the host that is written in it. Asking the owner to agree to it,
 or keeping the addresses an owner accepts in their own settings, is open (part 2).
 
 ### How Claude Code reaches the broker

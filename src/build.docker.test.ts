@@ -226,10 +226,12 @@ test("keelson build makes the sample's image, and the image is what the lock fil
   // The relay is a program for this image's platform, as the toolbox is, that needs
   // nothing of the base image's. As the container's first process it carries what is
   // sent to its socket to the keeper's address and brings the answer back, for any user.
+  // The request waits for the listener too: with nothing there, the relay hangs up. (In an
+  // instance the keeper is listening before the agent's container starts.)
   const relay = inImage(
     `od -An -tx1 -j18 -N2 ${RELAY}; od -An -tx1 -j18 -N2 ${TOOLBOX}; grep -c /lib/ld- ${RELAY}; ` +
-      `node -e 'require("node:http").createServer((q,s)=>{let n=0;q.on("data",c=>n+=c.length).on("end",()=>s.end(q.method+" "+q.url+" "+q.headers.host+" "+n+" "+"y".repeat(300000)))}).listen(8080,"127.0.0.1")' & ` +
-      `${RELAY} ${GH_SOCKET} ${KEEPER_HOST} 8080 & for i in $(seq 50); do [ -S ${GH_SOCKET} ] && break; sleep 0.1; done; stat -c %a ${GH_SOCKET}; ` +
+      `node -e 'require("node:http").createServer((q,s)=>{let n=0;q.on("data",c=>n+=c.length).on("end",()=>s.end(q.method+" "+q.url+" "+q.headers.host+" "+n+" "+"y".repeat(300000)))}).listen(8080,"127.0.0.1",()=>require("node:fs").writeFileSync("/tmp/up",""))' & ` +
+      `${RELAY} ${GH_SOCKET} ${KEEPER_HOST} 8080 & for i in $(seq 100); do [ -S ${GH_SOCKET} ] && [ -e /tmp/up ] && break; sleep 0.1; done; stat -c %a ${GH_SOCKET}; ` +
       `su node -s /bin/sh -c "node -e 'const r=require(\\"node:http\\").request({socketPath:\\"${GH_SOCKET}\\",method:\\"POST\\",path:\\"/repos/a/b\\",headers:{host:\\"api.github.com\\"}},s=>{let t=\\"\\";s.on(\\"data\\",c=>t+=c).on(\\"end\\",()=>console.log(t.length,t.slice(0,40).replace(/y+$/,\\"\\")))});r.end(\\"x\\".repeat(2000000))'"`,
     ["--add-host", `${KEEPER_HOST}:127.0.0.1`],
   );

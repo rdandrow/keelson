@@ -276,10 +276,12 @@ test("each pattern in the schema holds at its edge", () => {
 
 test("agent.model.endpoint is the provider's own or an address with no credential in it, and the error doesn't repeat it", () => {
   const endpoint = (value: string) => errorsFor((t) => `${t}agent:\n  model:\n    endpoint: ${JSON.stringify(value)}\n`);
-  for (const value of ["default", "https://gateway.example", "https://gateway.example:8443/anthropic/v2", "http://127.0.0.1:9100", "http://localhost/v", "http://[::1]:9100"]) assert.deepEqual(endpoint(value), [], value);
+  for (const value of ["default", "https://gateway.example", "https://gateway.example:8443/anthropic/v2", "http://127.0.0.1:9100", "http://localhost/v", "http://[::1]:9100", "https://Gateway.example:443/v1", "https://10.0.0.5:8443", "https://gateway.example:65535"]) assert.deepEqual(endpoint(value), [], value);
   for (const value of [
     "https://user:s3cret@gateway.example", "https://s3cret@gateway.example", "https://gateway.example/?key=s3cret", "https://gateway.example/#s3cret",
     "https://gateway.example/a s3cret", "gateway.example", "http://gateway.example", "http://127.0.0.1.gateway.example", "http://127.0.0.1:9100@gateway.example", "http://localhost.gateway.example/v", "http://gateway.example/127.0.0.1", "https://api.anthropi\u0441.com", "https://api.anthropic.com%2eevil.example", "https://gateway.example\u0001", "https://gateway.example/\u00e9", "http://gateway.example:80/localhost:9100", "ftp://gateway.example", "Default", "HTTPS://gateway.example", "https://", " default",
+    // No host, a port there isn't, and numbers that a machine reads as another address.
+    "https:///gateway.example", "https:///", "https://:443", "https://a:b:c", "https://gateway.example:", "https://gateway.example:65536", "https://2130706433", "https://127.1", "https://0x7f.0.0.1", "http://127.0.0.1:99999",
   ]) {
     const errors = endpoint(value);
     assert.equal(errors.length, 1, value);

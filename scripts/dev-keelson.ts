@@ -9,10 +9,9 @@
 // Keelson only: it isn't part of a release, and the keelson command has no setting that
 // does this.
 import { createTools, runCli } from "../src/cli.ts";
-import { FAKE_OWNER, fakeIdentity } from "../src/fake-identity.test-helper.ts";
+import { fakeIdentity } from "../src/fake-identity.test-helper.ts";
 import { readModelKey } from "../src/model-key.ts";
 
 const tools = createTools(process.stderr);
-const credentials = async () => ({ github: null, model: (await readModelKey(process.env, tools)) ?? null });
 
-await runCli(process.argv.slice(2), { identity: fakeIdentity({ signIn: async () => ({ owner: FAKE_OWNER, credentials: await credentials() }), stored: credentials }) });
+await runCli(process.argv.slice(2), { identity: fakeIdentity(), modelKey: async () => (await readModelKey(process.env, tools)) ?? null });

@@ -61,6 +61,11 @@ sent. It returns where the request goes and which credential it gets, or a refus
   the service's own message. The messages are Keelson's own words.
 - **The answer's cookies are dropped**, and its body is passed on as it comes. It is
   untrusted content like anything else the agent reads.
+- **An answer can point at an address no route takes.** GitHub gives a list's next page by
+  the repository's number; `withPages()` rewrites it to the project's own name. For a new
+  route read the real service's `Link` and `Location` headers. Widening a route to take
+  such an address is the wrong fix: a number doesn't say whose repository it is.
+- **A request whose sender went away is ended at the service**, which would go on billing.
 - **Nothing is sent while the event log can't be written** (`CLAUDE.md`, rule 2).
 
 ## 3. What the instance is given
