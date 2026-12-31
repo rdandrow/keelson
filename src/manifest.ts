@@ -34,6 +34,7 @@ export interface Manifest {
     max_lifetime: string;
     budget: { warn_usd?: number; pause_usd?: number };
   };
+  github?: { app_client_id: string };
   tracker?: { kind: "github-issues" };
 }
 

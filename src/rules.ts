@@ -27,7 +27,9 @@ export function sameRepo(a: string, b: string): boolean {
   return plain(a) === plain(b);
 }
 
-export async function readRules(url: string, keelsonVersion: string, tools: Tools): Promise<Rules> {
+// `repo` is the project's repository as a manifest names it, and `url` where it is
+// fetched from: the same, unless something stands in for GitHub.
+export async function readRules(repo: string, keelsonVersion: string, tools: Tools, url = repo): Promise<Rules> {
   const dir = mkdtempSync(join(tmpdir(), "keelson-rules-"));
   try {
     const exec = execIn(tools, dir);
@@ -47,8 +49,8 @@ export async function readRules(url: string, keelsonVersion: string, tools: Tool
       }
       branch = named;
     }
-    if (!sameRepo(read.manifest.project.repo, url)) {
-      throw new Failure(`${MANIFEST_FILE} at ${escapeText(url)} is for another repository: ${escapeText(read.manifest.project.repo)}`);
+    if (!sameRepo(read.manifest.project.repo, repo)) {
+      throw new Failure(`${MANIFEST_FILE} at ${escapeText(repo)} is for another repository: ${escapeText(read.manifest.project.repo)}`);
     }
     tools.log(`rules: ${MANIFEST_FILE} and ${LOCK_FILE} from ${escapeText(branch)} at ${read.commit}`);
     return read;

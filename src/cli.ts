@@ -16,6 +16,7 @@ import { attach, down, list, listSaved, NoInstance, resume, run as runInstance, 
 import { LOCK_FILE, PLATFORMS, serializeLock, validateLock, type Lock, type Platform } from "./lock.ts";
 import { validateManifest, type Manifest } from "./manifest.ts";
 import { escapeControls, escapeText } from "./schema.ts";
+import { parseRepo } from "./broker.ts";
 import { readRules, type Rules } from "./rules.ts";
 import { holdsWork, type SavedWork } from "./saved-work.ts";
 import type { Outcome } from "./session.ts";
@@ -325,9 +326,10 @@ async function upCommand(args: readonly string[], ctx: Context, io: BuildIo): Pr
   let rules: Rules;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(target)) {
     if (source !== undefined) return usageError("--source goes with a manifest's path, not a repository's URL");
-    // As the manifest's project.repo is: no credential, no space, and no other scheme.
-    if (!/^https:\/\/[^\s#?@]+$/.test(target)) return usageError(`a repository's URL is https:// with no sign-in in it`);
-    rules = await readRules(target, pkg.version, ctx.tools);
+    // As the manifest's project.repo is: one repository on GitHub, with no sign-in in it.
+    const repo = parseRepo(target);
+    if (repo === undefined) return usageError("a repository's URL is https://github.com/<owner>/<name>, with no sign-in in it");
+    rules = await readRules(target, pkg.version, ctx.tools, ctx.github === undefined ? target : `${ctx.github.web}/${repo.owner}/${repo.name}`);
   } else {
     const read = readManifest(target, io);
     if ("failed" in read) return read.failed;

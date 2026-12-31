@@ -257,7 +257,10 @@ test("a source directory gives the build its .git only, and its commit is read i
 test("a slash at the end of project.repo doesn't change what is cloned", async (t) => {
   for (const repo of ["https://github.com/example/sample/", "https://github.com/example/sample.git//"]) {
     const f = fake();
-    const r = await build(options({ manifest: manifest("", repo) }), f.tools);
+    // The manifest's own check takes one slash; the build doesn't rely on it.
+    const m = manifest();
+    m.project.repo = repo;
+    const r = await build(options({ manifest: m }), f.tools);
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(f.calls.find((c) => c.command === "git")?.args.at(-2), "https://github.com/example/sample.git");
     assert.equal(buildArgs(f.calls.find(isBuild) as Call)["SOURCE"], `https://github.com/example/sample.git#${HEAD}`);
@@ -358,7 +361,7 @@ test("every image built gets a tag of its own, so a later build doesn't take an 
 });
 
 test("what can't be built is refused before Docker runs", async () => {
-  // The manifest's own check refuses these two first. The build doesn't rely on it.
+  // The manifest's own check refuses these repositories first. The build doesn't rely on it.
   const withRepo = (repo: string) => {
     const m = manifest();
     m.project.repo = repo;
@@ -366,9 +369,9 @@ test("what can't be built is refused before Docker runs", async () => {
   };
   const cases: [Partial<BuildOptions>, RegExp][] = [
     [{ manifest: manifest("agent:\n  mcp:\n    - github\n") }, /^agent\.mcp lists github, and Keelson's integrations catalog is empty/],
-    [{ manifest: manifest("", "git@github.com:example/sample.git") }, /^project\.repo must be an https:\/\/ URL to build from .* pass --source <directory>$/],
+    [{ manifest: withRepo("git@github.com:example/sample.git") }, /^project\.repo must be an https:\/\/ URL to build from .* pass --source <directory>$/],
     [{ manifest: withRepo("https://github.com/example/sample#main") }, /^project\.repo must be an https:\/\/ URL/],
-    [{ manifest: manifest("", "--upload-pack=touch") }, /^project\.repo must be an https:\/\/ URL/],
+    [{ manifest: withRepo("--upload-pack=touch") }, /^project\.repo must be an https:\/\/ URL/],
     [{ manifest: manifest("  registry: --output=x\n") }, /^image\.registry isn't an image name/],
     [{ manifest: withRepo("/my projects/app"), sourceDir: ROOT }, /^project\.repo can't hold a space: \/my projects\/app$/],
     [{ platforms: [] }, /^no platform to build$/],
@@ -432,7 +435,8 @@ test("a tool that fails or answers with something else ends the build with the r
 
 test("text a tool or a manifest supplied is escaped in the build's progress and error", async () => {
   const esc = String.fromCodePoint(27);
-  const m = manifest("", `"https://github.com/e/s\\u202e"`);
+  const m = manifest();
+  m.project.repo = "https://github.com/e/s\u202e";
   m.image.base = `node:24${esc}[2J`;
   m.image.registry = `ghcr.io/x${esc}[2J`;
   m.project.base_branch = `main${esc}`;

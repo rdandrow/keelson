@@ -62,7 +62,7 @@ test("the example in docs/manifest.md is valid for this Keelson", () => {
   // as unknown, and a field missing from the example fails here.
   assert.ok(r.ok);
   assert.deepEqual(Object.keys(r.manifest).sort(), [
-    "agent", "image", "keelson", "limits", "network", "policy", "project", "runtime", "test_env", "tracker", "version",
+    "agent", "github", "image", "keelson", "limits", "network", "policy", "project", "runtime", "test_env", "tracker", "version",
   ]);
   assert.deepEqual(r.manifest.limits.budget, { warn_usd: 5, pause_usd: 10 });
 });
@@ -227,7 +227,6 @@ test("every length and range limit in the schema holds at its edge", () => {
     "network.egress_allow[0] maxLength 253",
     "policy minLength 1",
     "project.base_branch minLength 1",
-    "project.repo minLength 1",
     "test_env.compose minLength 1",
     "test_env.preview_port maximum 65535",
     "test_env.preview_port minimum 1",
@@ -260,6 +259,8 @@ test("each pattern in the schema holds at its edge", () => {
       "agent:\n  plugins:\n    marketplaces:\n      - github: https://github.com/owner/repo\n",
       /^agent\.plugins\.marketplaces\[0\]\.github: not valid\. Expected: a GitHub repository/,
     ],
+    [`github:\n  app_client_id: Iv${"a".repeat(10)}\n`, `github:\n  app_client_id: Iv${"a".repeat(9)}\n`, /^github\.app_client_id: not valid/],
+    [`github:\n  app_client_id: Iv${"a".repeat(40)}\n`, `github:\n  app_client_id: Iv${"a".repeat(41)}\n`, /^github\.app_client_id: not valid/],
   ];
   for (const [accepted, refused, expected] of cases) {
     assert.deepEqual(errorsFor((t) => t + accepted), [], accepted);
@@ -291,18 +292,49 @@ test("a project.repo that holds a credential is refused, and the error doesn't r
     "https://user:s3cret@github.com/example/sample", "https://s3cret@github.com/example/sample",
     "HTTPS://s3cret@github.com/example/sample", "http://:s3cret@example.com/x", "ssh://git:s3cret@example.com/x",
     "https://example.com/x.git?private_token=s3cret", "https://example.com/x#s3cret", " https://user:s3cret@example.com/x",
-    "https://example.com/x s3cret",
+    "https://example.com/x s3cret", "https://github.com/example/sample?token=s3cret", "https://github.com/example/sample#s3cret",
+    "https://github.com:s3cret@example.com/example/sample",
   ]) {
     const errors = repo(url);
     assert.equal(errors.length, 1, `${url}: ${JSON.stringify(errors)}`);
-    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: an address with no user name, password or token/);
+    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: a repository on GitHub, as https:\/\/github\.com\/<owner>\/<name>/);
     assert.ok(!errors[0]?.includes("s3cret"), errors[0]);
   }
-  // An @ that names no credential: after the host, or a user name SSH needs.
+});
+
+test("project.repo is one repository on GitHub, written one way", () => {
+  const repo = (url: string) => errorsFor((t) => t.replace(/^ {2}repo: .*$/m, `  repo: ${JSON.stringify(url)}`));
   for (const url of [
-    "https://github.com/example/sample", "https://example.com/@scope/app", "git@github.com:example/sample.git",
-    "ssh://git@example.com:22/x", "ssh://example.com:22/a@b", "/a/path",
+    "https://github.com/example/sample", "https://github.com/example/sample.git", "https://github.com/example/sample/", "https://github.com/Example-1/a.b_c-d",
+    `https://github.com/${"a".repeat(39)}/${"b".repeat(100)}`,
   ]) assert.deepEqual(repo(url), [], url);
+  for (const url of [
+    // Another host, another way there, or a name the broker would read as another host.
+    "https://gitlab.com/example/sample", "https://example.com/@scope/app", "git@github.com:example/sample.git", "ssh://git@github.com/example/sample", "http://github.com/example/sample",
+    "/a/path", "https://github.com.example/a/b", "https://githubxcom/example/sample", "https://GitHub.com/example/sample", "https://www.github.com/example/sample", "https://api.github.com/repos/example/sample",
+    // Not one repository.
+    "https://github.com/example", "https://github.com/example/", "https://github.com/example/sample/tree/main", "https://github.com//sample", "https://github.com/example/sample//",
+    // Not names GitHub gives.
+    "https://github.com/-example/sample", "https://github.com/exa_mple/sample", "https://github.com/example/..", "https://github.com/example/.", "https://github.com/example/.git",
+    "https://github.com/example/sam%70le", "https://github.com/example/s\u0430mple", `https://github.com/${"a".repeat(40)}/sample`, `https://github.com/example/${"b".repeat(101)}`,
+  ]) {
+    const errors = repo(url);
+    assert.equal(errors.length, 1, `${url}: ${JSON.stringify(errors)}`);
+    assert.match(errors[0] ?? "", /^project\.repo: not valid\. Expected: a repository on GitHub/, url);
+  }
+});
+
+test("github.app_client_id is a GitHub App's client ID, and never a secret", () => {
+  const id = (value: string) => errorsFor((t) => `${t}github:\n  app_client_id: ${JSON.stringify(value)}\n`);
+  for (const value of ["Iv1.0123456789abcdef", "Iv23liAbCdEfGhIjKlMnOp"]) assert.deepEqual(id(value), [], value);
+  // An OAuth app's ID, a secret, a private key's start, an app's numeric ID, and odd characters.
+  for (const value of ["Ov23liAbCdEfGhIjKlMnOp", "0123456789abcdef0123", "ghs_0123456789abcdefghij0123456789abcdef", "-----BEGIN RSA PRIVATE KEY-----", "123456", "Iv1.", "Iv1.0123 456789abcdef", `Iv1.${"a".repeat(60)}`, "iv1.0123456789abcdef"]) {
+    const errors = id(value);
+    assert.equal(errors.length, 1, value);
+    assert.match(errors[0] ?? "", /^github\.app_client_id: not valid\. Expected: a GitHub App's client ID, which starts with Iv/, value);
+  }
+  assert.match(errorsFor((t) => `${t}github:\n  app_client_id: Iv1.0123456789abcdef\n  client_secret: x\n`)[0] ?? "", /^github\.client_secret: unknown field/);
+  assert.match(errorsFor((t) => `${t}github: {}\n`)[0] ?? "", /^github\.app_client_id: required/);
 });
 
 test("errors hold no control character from the file, for any caller", () => {

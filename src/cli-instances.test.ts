@@ -85,9 +85,11 @@ test("wrong arguments are usage errors, and nothing is looked at", async () => {
     [["up", "--resume", "a", "b", "c"], /unexpected argument: c/],
     [["list", "--saved", "a"], /unexpected argument: a/],
     [["up", "https://github.com/a/b", "--source", "."], /--source goes with a manifest's path/],
-    [["up", "http://github.com/a/b"], /https:\/\/ with no sign-in/],
-    [["up", "https://token@github.com/a/b"], /https:\/\/ with no sign-in/],
-    [["up", "file:///etc"], /https:\/\/ with no sign-in/],
+    [["up", "http://github.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://token@github.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "file:///etc"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://gitlab.com/a/b"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
+    [["up", "https://github.com/a/b/tree/main"], /a repository's URL is https:\/\/github\.com\/<owner>\/<name>/],
     [["up", "ext::sh://x"], /can't read|unexpected/],
     [["list", "a"], /unexpected argument: a/],
     [["list", "--all"], /unknown option: --all/],
@@ -178,6 +180,9 @@ test("down says what it saved, list --saved shows it, and up --resume looks for 
   gone.tools = { ...gone.tools, exec: async (command, args) => (ran.push([command, ...args].join(" ")), { code: args[0] === "init" ? 0 : 1, stdout: "", stderr: "no network" }) };
   assert.match((await main(["up", "--resume", "sample-1"], gone)).stderr, /no network/);
   assert.equal(ran.at(-1), "git ls-remote --symref -- https://github.com/example/sample HEAD");
+  // Where something stands in for GitHub, the rules are fetched from it.
+  await main(["up", "--resume", "sample-1"], { ...gone, github: { web: "http://127.0.0.1:9200", api: "http://127.0.0.1:9201" } });
+  assert.equal(ran.at(-1), "git ls-remote --symref -- http://127.0.0.1:9200/example/sample HEAD");
   // Or in a manifest that is named.
   assert.match((await main(["up", "--resume", "sample-1", "p/keelson.yaml"], gone)).stderr, /can't read p\/keelson\.yaml/);
   assert.match((await main(["up", "--resume", "sample-2"], gone)).stderr, /there is no instance sample-2\. keelson list shows them, and keelson list --saved the removed ones/);

@@ -125,10 +125,10 @@ test("build refuses an invalid or missing manifest before building", async () =>
 });
 
 test("a failed build exits 1 with the reason and writes no lock file", async () => {
-  const f = io({ "keelson.yaml": MANIFEST.replace("https://github.com/example/sample", "git@github.com:example/sample.git") });
+  const f = io({ "keelson.yaml": `${MANIFEST}agent:\n  mcp:\n    - github\n` });
   const r = await main(["build"], f.io);
   assert.equal(r.code, 1);
-  assert.match(r.stderr, /^keelson: build failed: project\.repo must be an https:\/\/ URL/);
+  assert.match(r.stderr, /^keelson: build failed: agent\.mcp lists github/);
   assert.equal(f.files["keelson.lock"], undefined);
   const unwritable = io({ "keelson.yaml": MANIFEST });
   unwritable.io.writeFile = () => { throw new Error("EACCES: permission denied"); };
