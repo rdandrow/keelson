@@ -14,7 +14,7 @@ ARG SOURCE_KIND=git
 
 # These run on the machine's own platform whatever platform is being built, so nothing
 # in them is emulated.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS builder
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS builder
 
 # The static tools that stay in the image, so they are the ones for the image's own
 # platform and not the builder's. apt checks the package as it does any other.
@@ -31,7 +31,7 @@ COPY --from=toolbox-package /package/files/bin/busybox /busybox
 # The relay that carries gh's socket to the keeper (relay.c). It is built for the image's
 # own platform, on that platform, and static: a project's base image may hold any C
 # library. musl's, because a static glibc can't look a name up.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS relay
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS relay
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends musl-tools \
 	&& rm -rf /var/lib/apt/lists/*
