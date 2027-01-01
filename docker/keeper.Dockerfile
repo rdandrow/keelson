@@ -4,7 +4,7 @@
 #
 # The digest pins the base. Dependabot bumps it (.github/dependabot.yml). Keep the
 # Node version the one in .nvmrc.
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 WORKDIR /opt/keelson
 COPY --from=keelson package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
